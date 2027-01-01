@@ -4,7 +4,7 @@ description: "The exceptions rusty_bacnet raises, generated from the type stub."
 ---
 
 :::note[On `dev` after the release]
-This page is generated from the type stub on the `dev` branch and tracks the next release, so it can list classes, methods and keywords merged after v0.16.0 that the released wheel doesn't have. The [v0.16.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.16.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
+This page is generated from the type stub on the `dev` branch and tracks the next release, so it can list classes, methods and keywords merged after v0.17.0 that the released wheel doesn't have. The [v0.17.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.17.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
 :::
 
 The exceptions methods raise. The [Python reference](/rusty-bacnet/reference/python/) lists every group. Each page opens with its main classes, then the other classes, the dictionaries (`TypedDict`) and the type aliases, in stub order.
@@ -79,7 +79,8 @@ Attributes:
 busy\_router: When a router on the way said it was busy for the
 device's network (its Reject-Message-To-Network gave reason 2)
 before the request timed out (#2724): that router's address in
-the link's own form. `None` otherwise.
+the link's own form, as `BacnetNetworkRejectError.router`
+writes it. `None` otherwise.
 busy\_network: The network that router was busy for, or `None`.
 
 Attributes:
@@ -116,7 +117,9 @@ to the wire value, #1816).
 busy\_router: For a `TSM_TIMEOUT` after a router on the way said
 it was busy for the device's network (its
 Reject-Message-To-Network gave reason 2, #2724): that router's
-address in the link's own form. `None` otherwise.
+address in the link's own form, as
+`BacnetNetworkRejectError.router` writes it. `None`
+otherwise.
 busy\_network: The network that router was busy for, or `None`.
 
 Attributes:
@@ -217,11 +220,27 @@ reason: The reject reason octet the router sent.
 network: The network the router named.
 router: The router's address in the link's own form, such as
 `"10.0.0.1:47808"` or `"mstp:5"`, which a `RoutedTarget`'s
-`router` takes; `None` for `routing_table()`.
-reached\_device: `False` when the request had sent one frame, so
-the device never received it; `None` once a retry or a
-segment went first: an earlier attempt may have reached the
-device, and a write may have taken effect.
+`router` takes; `"0x"` and hex, which no target takes, when
+the transport doesn't name its link or the MAC has another
+length than the link's (#2926); `None` for
+`routing_table()`.
+reached\_device: `False` when the reject was for the one frame the
+request had sent, so the device never received it. `None`
+when the device may have it, and a write may have taken
+effect: once a retry or a segment went first, and when the
+reject may have been for an earlier request to that network
+(#3240) or another message the client sent there, such as the
+acknowledgment of a notification or an unconfirmed request
+(#3244), since a reject names no request. After a request to
+that network got no answer, the ones that follow each other to
+a router that refuses it all say `None`. A client that takes
+confirmed notifications (COV or events) from behind that router
+acknowledges them all the time, so nearly every request refused
+there says `None`: the reject may have been for an
+acknowledgment, so that is no fault. A `watch()` doesn't cause
+it, however many points it has. On a node with a Device it
+is always `None`: its server sends over the same link, and the reject
+may have been for one of its messages.
 
 Attributes:
 
@@ -237,16 +256,17 @@ Attributes:
 Raised when no device could be placed for the name a call gave
 (#2561): no address in the discovery table claims the instance and none
 answered a Who-Is for it, or no router is known for a routed address's
-network. Also a `LookupError`. Nothing was sent to the device. The
-typed `_from_device` and `_to_device` calls raise it for an
-instance the table doesn't hold. `client.device(instance)` raises it
-when the one address claiming the instance, asked which device answers
-there, didn't answer as it (#2824); `at` is that address and
-`answer` says what it did. A write or relinquish through a handle
-made from an instance raises it when the device isn't taken for the
-instance at the address the handle holds (#2795): a write never goes to
-another address on its own. Read through the handle to have it look
-for the device, then write again.
+network, which the message puts down to the discovery table when that was
+full and may have dropped its answer (#3248). Also a `LookupError`.
+Nothing was sent to the device. The typed `_from_device` and
+`_to_device` calls raise it for an instance the table doesn't hold.
+`client.device(instance)` raises it when the one address claiming the
+instance, asked which device answers there, didn't answer as it (#2824);
+`at` is that address and `answer` says what it did. A write or
+relinquish through a handle made from an instance raises it when the
+device isn't taken for the instance at the address the handle holds
+(#2795): a write never goes to another address on its own. Read through
+the handle to have it look for the device, then write again.
 
 Attributes:
 target: The device as it was named: an instance (`"1234"`,
@@ -266,11 +286,12 @@ discovery table has the instance at, an unconfirmed hint, as
 the table takes I-Ams nobody asked for.
 answer: What the device at `at` did, asked which device it is:
 `"silent"`, `"another-device"` (`answer_instance` names
-it), `"no-device-object"`, `"refused"` or `"failed"`;
-None when it wasn't asked (no route to it is known), or for
-another lookup error.
-answer\_instance: The instance the device at `at` answered as, for
-`"another-device"`; else None.
+it, also when it announced itself so while a write waited for
+its turn there), `"no-device-object"`, `"refused"` or
+`"failed"`; None when it wasn't asked (no route to it is
+known), or for another lookup error.
+answer\_instance: The instance the device at `at` answered as, or
+announced, for `"another-device"`; else None.
 
 Attributes:
 
@@ -332,7 +353,7 @@ Attributes:
 Raised when the client's `write_policy` refuses the priority a
 `write` or `relinquish` names (#2561): 1, 2, 5 or 6 by default.
 Nothing was sent. The message says how to allow it:
-`BACnetClient(write_policy=WritePolicy().allow_priorities([n]))`.
+`BACnetClient.bip(write_policy=WritePolicy().allow_priorities([n]))`.
 
 Attributes:
 priority: The priority refused, 1 to 16.
@@ -388,6 +409,160 @@ Attributes:
 - `object_id: ObjectIdentifier`
 - `written: Optional[Written]`
 
+## BacnetScPortError
+
+`class BacnetScPortError(BacnetError)`
+
+Raised by a step on a BACnet/SC port's certificates (#2852): the
+`Device` calls `sc_port`, `stage_sc_certificate` and
+`validate_sc_port`, and the application's own `BACnetServer` calls.
+Each subclass says by its class what was done, so a caller never reads
+the message. A step that failed after a request went has that
+request's exception as `__cause__`; none of these classes is a
+`BacnetTimeoutError`, even when the cause is, so a retry on timeouts
+leaves a stage that may have emptied a File alone.
+
+## BacnetNotScPortError
+
+`class BacnetNotScPortError(BacnetScPortError)`
+
+The object is not a BACnet/SC Network Port of protocol revision 24
+or later. Only the read went, or nothing for another object type.
+
+Attributes:
+port: The object named.
+network\_type: Its Network\_Type in kebab case (`"ipv4"`), for a
+Network Port; else None.
+
+Attributes:
+
+- `port: ObjectIdentifier`
+- `network_type: Optional[str]`
+
+## BacnetNoCertificateFilesError
+
+`class BacnetNoCertificateFilesError(BacnetScPortError)`
+
+The port names no File for a certificate, as a device that claims
+revision 24 does.
+
+Attributes:
+port: The Network Port.
+property\_id: The property that names none.
+
+Attributes:
+
+- `port: ObjectIdentifier`
+- `property_id: PropertyIdentifier`
+
+## BacnetOtherDeviceError
+
+`class BacnetOtherDeviceError(BacnetScPortError)`
+
+Nothing was sent: the `ScPortFiles` given were read at another
+address than the handle sends to now. Read the port again.
+
+Attributes:
+read\_at: Where the port was read, as `Device.address` gives it.
+sends\_to: Where the handle sends now.
+
+Attributes:
+
+- `read_at: str`
+- `sends_to: str`
+
+## BacnetCertificateUnsendableError
+
+`class BacnetCertificateUnsendableError(BacnetScPortError)`
+
+Nothing was sent: the certificate's write could not go, so neither
+request went and the File is as it was. `__cause__` says why.
+
+Attributes:
+slot: `"operational"`, `"issuer-1"` or `"issuer-2"`.
+file: The slot's File.
+
+Attributes:
+
+- `slot: Literal["operational", "issuer-1", "issuer-2"]`
+- `file: ObjectIdentifier`
+
+## BacnetFileEmptiedError
+
+`class BacnetFileEmptiedError(BacnetScPortError)`
+
+The device took File\_Size 0, then answered the certificate's write
+with its Error or Reject, or that write never went, as when another
+device claimed the instance in between or the device there announced
+itself as another one (the `__cause__`): the File is empty, and stays
+so until a certificate is staged again.
+
+Attributes:
+slot: `"operational"`, `"issuer-1"` or `"issuer-2"`.
+file: The slot's File.
+
+Attributes:
+
+- `slot: Literal["operational", "issuer-1", "issuer-2"]`
+- `file: ObjectIdentifier`
+
+## BacnetFileMayBeEmptyError
+
+`class BacnetFileMayBeEmptyError(BacnetScPortError)`
+
+A write of the stage ended without the device's answer: no answer,
+an Abort, or a failure as it was sent (the `__cause__`). Whether the
+device carried it out is not known, so stage the certificate again.
+
+Attributes:
+slot: `"operational"`, `"issuer-1"` or `"issuer-2"`.
+file: The slot's File.
+emptied: True when the device confirmed File\_Size 0, so it is the
+certificate's write that ended so and the File is empty or holds
+the certificate; False when it is File\_Size 0 itself, the File
+then as it was or empty.
+
+Attributes:
+
+- `slot: Literal["operational", "issuer-1", "issuer-2"]`
+- `file: ObjectIdentifier`
+- `emptied: bool`
+
+## BacnetVerdictUnreadError
+
+`class BacnetVerdictUnreadError(BacnetScPortError)`
+
+The device took VALIDATE\_CHANGES, then the read of the port's
+Command\_Validation\_Result failed (the `__cause__`). Read it again.
+
+Attributes:
+port: The Network Port.
+
+Attributes:
+
+- `port: ObjectIdentifier`
+
+## BacnetScPortRefusedError
+
+`class BacnetScPortRefusedError(BacnetScPortError)`
+
+The application's own call on its BACnet/SC port was refused for the
+port's state, and changed nothing.
+
+Attributes:
+instance: The port's instance.
+reason: `"activation_off"` (the server's start decided changes
+can't be put in force: see `sc_port_activation()`),
+`"takes_no_changes"` (the port claims a revision below 24,
+shares its link, or its link can't change), `"hub_lent"` (the
+port lends a hub, whose certificates are its own configuration's)
+or `"nothing_waits"` (an activation with nothing staged).
+
+Attributes:
+
+- `instance: int`
+- `reason: Literal["activation_off", "takes_no_changes", "hub_lent", "nothing_waits"]`
+
 ## BacnetTransportError
 
 `class BacnetTransportError(BacnetError, OSError)`
@@ -395,8 +570,11 @@ Attributes:
 Raised when a transport socket or I/O operation fails.
 
 Covers a failed bind or listen (B/IP, B/IPv6, `ScHub.start`), a refused
-or failed dial, other socket errors, and an MS/TP serial port that
-doesn't open, whose message names the port. It is also an `OSError`:
+or failed dial, other socket errors, an MS/TP serial port that
+doesn't open, whose message names the port, and a router-application
+client's send to a network whose router port is down while another of
+the router's ports runs (`errno.ENETDOWN`, #2875; with none left it is
+`BacnetStateError`). It is also an `OSError`:
 `errno` is the operating system's code when it reported one, else the
 code for the failure's kind (for example `errno.EADDRINUSE`), else
 `None`; `strerror` is the message. `except OSError` and
@@ -410,7 +588,7 @@ Attributes:
 - `strerror: str | None`
 - `sc_untrusted_peer: ScUntrustedPeerInfo | None`: Untrusted certificate evidence from the actual failed outbound TLS attempt. None when unavailable at the verification observation point. This is not an authenticated peer or a history of background reconnect failures.
 - `sc_key_exchange_failure: ScKeyExchangeFailure | None`: Set when a BACnet/SC dial was refused by this end's key-exchange policy (#2871); None otherwise. The message ends with its `hint`.
-- `sc_peer_chain_refusal: ScPeerChainRefusal | None`: Set when a BACnet/SC dial was refused because the peer presented more certificates than this end's `sc_peer_chain_limit` (#2891, #2889); None otherwise.
+- `sc_peer_chain_refusal: ScPeerChainRefusal | None`: Set when a BACnet/SC dial was refused because the peer presented more certificates than this end's `peer_chain_limit` (#2891, #2889); None otherwise.
 
 ## BacnetStateError
 
@@ -421,7 +599,7 @@ Raised when a call is refused for the state its component is in
 router-application client's router closed, say), a second start, a
 channel closed under the call, or a BACnet/SC node whose hub connection
 isn't up. The bindings' own lifecycle checks raise it too (#2819): a
-client, server, endpoint, router or hub called before its start, while
+client, server, node, router or hub called before its start, while
 or after it stops, or started twice, with the message those checks
 have always given. Nothing was done, and the link did not fail:
 `except BacnetTransportError` does not catch it. Also a

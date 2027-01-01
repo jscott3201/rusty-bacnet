@@ -47,7 +47,7 @@ use bacnet_types::error::Error;
 use bacnet_types::primitives::{Date, ObjectIdentifier, PropertyValue, StatusFlags, Time};
 use bytes::BytesMut;
 
-use crate::clock::{ClockReader, UNSPECIFIED_DATETIME, local_moment};
+use crate::clock::{ClockReader, UNSPECIFIED_DATE_TIME, local_moment};
 use crate::common::{self, read_common_properties};
 use crate::traits::BACnetObject;
 
@@ -158,7 +158,7 @@ impl LoadControlObject {
             shed_duration: 0,
             duty_window: 0,
             agreed_duty_window: 0,
-            start_time: UNSPECIFIED_DATETIME,
+            start_time: UNSPECIFIED_DATE_TIME,
             enable: true,
             shed_levels: Vec::new(),
             shed_level_descriptions: Vec::new(),
@@ -459,7 +459,7 @@ fn shed_levels_write(
 
 /// Refuse a Start_Time that names no moment and isn't wholly unspecified.
 fn check_start_time(start_time: (Date, Time)) -> Result<(), Error> {
-    if start_time != UNSPECIFIED_DATETIME && local_moment(start_time).is_none() {
+    if start_time != UNSPECIFIED_DATE_TIME && local_moment(start_time).is_none() {
         return Err(common::value_out_of_range_error());
     }
     Ok(())

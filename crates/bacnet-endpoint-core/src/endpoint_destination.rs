@@ -3,8 +3,7 @@
 
 use bacnet_types::MacAddr;
 
-/// Network-layer destination for one hidden endpoint APDU send.
-#[doc(hidden)]
+/// Network-layer destination for one endpoint APDU send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EndpointApduDestination {
     /// Direct unicast on the local data link. A MAC that reaches a group of

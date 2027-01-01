@@ -1,21 +1,22 @@
-//! [`PyWatchUpdate`], [`PyWatchReason`] and [`PyWatchMove`]: what a
-//! `Watch` hands out (#2561), one `bacnet-ops` watch [`Update`] decoded for
-//! Python: the point, its latest value, how its watch goes, with the reason
-//! when it isn't subscribed, and where a followed device moved (#2795).
+//! [`PyWatchUpdate`], [`PyWatchReason`], [`PyWatchMove`] and
+//! [`PyWatchRestart`]: what a `Watch` hands out (#2561), one `bacnet-ops`
+//! watch [`Update`] decoded for Python: the point, its latest value, how its
+//! watch goes, with the reason when it isn't subscribed, where a followed
+//! device moved (#2795), and that the device restarted (#3233).
 
-use bacnet_ops::format::{Floats, StateTexts, ValueFormat};
+use bacnet_ops::format::{Floats, StateTexts, ValueFormat, timestamp_text};
 use bacnet_ops::label::{kebab, object_label};
 use bacnet_ops::target::AddressStyle;
-use bacnet_ops::watch::{Mark, Moved, State, Update, Via, Why};
+use bacnet_ops::watch::{Binding, Mark, Moved, Restarted, State, ToldBy, Update, Via, Why};
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
-use bacnet_types::primitives::{ObjectIdentifier, StatusFlags};
+use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier, StatusFlags};
 use pyo3::prelude::*;
 use pyo3::types::PyString;
 
 use super::points::cov_label;
 use super::readings::row_error;
 use super::value::PyValue;
-use crate::types::{PyObjectIdentifier, PyPropertyIdentifier};
+use crate::types::{PyBACnetTimeStamp, PyObjectIdentifier, PyPropertyIdentifier};
 
 #[cfg(test)]
 #[path = "watch_update_tests.rs"]
@@ -51,6 +52,17 @@ fn via_name(via: Via) -> &'static str {
         Via::First => "read",
         Via::Notification => "cov",
         Via::Poll => "poll",
+        Via::Check => "check",
+    }
+}
+
+/// What made the hub look, when it found a restart, by name.
+fn told_by_name(told_by: ToldBy) -> &'static str {
+    match told_by {
+        ToldBy::Poll => "poll",
+        ToldBy::IAm => "i-am",
+        ToldBy::RestartNotification => "restart-notification",
+        _ => "other",
     }
 }
 
@@ -63,17 +75,20 @@ pub(crate) struct PyWatchUpdate {
     address: String,
     instance: Option<u32>,
     moved: Option<Py<PyWatchMove>>,
+    restarted: Option<Py<PyWatchRestart>>,
     object: ObjectIdentifier,
     property: PropertyIdentifier,
     index: Option<u32>,
     state: &'static str,
     why: Option<Py<PyWatchReason>>,
+    note: Option<String>,
     value: Option<Py<PyValue>>,
     error: Option<Py<PyAny>>,
     status_flags: Option<Py<PyValue>>,
     via: Option<&'static str>,
     timestamp: Option<f64>,
     cov_support: &'static str,
+    check_failures: u64,
     /// Which of its watch's points it was taken for, so one put back after
     /// its point's removal is dropped.
     mark: Mark,
@@ -90,9 +105,19 @@ impl PyWatchUpdate {
             .as_ref()
             .map(|moved| Py::new(py, PyWatchMove::new(moved, style)))
             .transpose()?;
+        let restarted = update
+            .restarted
+            .as_ref()
+            .map(|restarted| Py::new(py, PyWatchRestart::new(restarted)))
+            .transpose()?;
         let (state, why) = state_name(&update.state);
         let why = why
-            .map(|why| Py::new(py, PyWatchReason::new(why, &address, style)))
+            .map(|why| {
+                Py::new(
+                    py,
+                    PyWatchReason::new(why, &update.point.device, &address, style),
+                )
+            })
             .transpose()?;
         let value = update
             .value
@@ -119,17 +144,20 @@ impl PyWatchUpdate {
             address,
             instance: update.instance,
             moved,
+            restarted,
             object,
             property,
             index,
             state,
             why,
+            note: update.note.clone(),
             value,
             error: update.error.as_ref().map(|error| row_error(py, error)),
             status_flags,
             via: update.via.map(via_name),
             timestamp: update.updated.map(crate::frames::posix_seconds),
             cov_support: cov_label(update.cov),
+            check_failures: update.check_failures,
             mark: update.mark(),
         })
     }
@@ -170,6 +198,20 @@ impl PyWatchUpdate {
         self.moved.as_ref().map(|moved| moved.clone_ref(py))
     }
 
+    /// The latest restart of the point's device that the watch found, a
+    /// `WatchRestart`: what was commanded there may be lost. Each point of the
+    /// device has an update that brings it, and it stays set in every later
+    /// one: a `count` that differs from the last one seen for the point tells
+    /// a new restart. A point that another watch with the same settings already
+    /// holds has its last restart in the first update: the `count` to compare
+    /// with, and news only for what was commanded before its `timestamp`. None
+    /// before any, and always from a device whose restarts can't be told.
+    #[getter]
+    fn restarted(&self, py: Python<'_>) -> Option<Py<PyWatchRestart>> {
+        let restarted = self.restarted.as_ref();
+        restarted.map(|restarted| restarted.clone_ref(py))
+    }
+
     /// The object.
     #[getter]
     fn object_id(&self) -> PyObjectIdentifier {
@@ -194,22 +236,33 @@ impl PyWatchUpdate {
     /// How the point's watch goes: `"starting"` (its first read and
     /// subscription haven't finished), `"subscribed"` (values come as COV
     /// notifications), `"polled"` (read with the device's other polled
-    /// points, `why` says why), `"unreachable"` (the device didn't answer
-    /// the last request; polled again after a backoff) or `"gone"` (given
-    /// up: nothing more is sent for it and nothing its address sends is
-    /// taken as its own; `why` says whether the device moved or another
-    /// device took its address). `"other"` for a state this version
-    /// doesn't name.
+    /// points, `why` says why), `"unreachable"` (the device is silent, and
+    /// asked again after a wait, its subscribed points included; or it
+    /// answers but not for this point) or `"gone"` (given up: nothing more
+    /// is sent for it and nothing its address sends is taken as its own;
+    /// `why` says whether the device moved or another device took its
+    /// address). `"other"` for a state this version doesn't name.
     #[getter]
     fn state(&self) -> &'static str {
         self.state
     }
 
-    /// Why the point isn't subscribed, a `WatchReason`; None while it is
-    /// subscribed or starting.
+    /// Why the point isn't subscribed, or why a subscribed one is
+    /// unreachable, a `WatchReason`; None while it is `"subscribed"` or
+    /// `"starting"`.
     #[getter]
     fn why(&self, py: Python<'_>) -> Option<Py<PyWatchReason>> {
         self.why.as_ref().map(|why| why.clone_ref(py))
+    }
+
+    /// Why the point is polled or not live, in words for a person to read;
+    /// None when there is nothing to say. It can say more than `why`, which
+    /// is the one to act on: that the latest poll failed, or that a device
+    /// behind a router isn't found while the client's discovery table is
+    /// full (4,096 addresses).
+    #[getter]
+    fn note(&self) -> Option<&str> {
+        self.note.as_deref()
     }
 
     /// The value as last read or notified, a `Value` whose text names the
@@ -239,8 +292,11 @@ impl PyWatchUpdate {
     }
 
     /// How the value came: `"read"` (the watch's first read, or the read
-    /// before a retried subscription), `"cov"` (a COV notification) or
-    /// `"poll"`; None before any value.
+    /// before a retried subscription), `"cov"` (a COV notification),
+    /// `"poll"` or `"check"` (a read of a subscribed point: the first
+    /// after its device was silent, one `Watch.read_again` asked for, or a
+    /// check read, which the Rust watch settings can ask for); None before
+    /// any value.
     #[getter]
     fn via(&self) -> Option<&'static str> {
         self.via
@@ -259,6 +315,15 @@ impl PyWatchUpdate {
     #[getter]
     fn cov_support(&self) -> &'static str {
         self.cov_support
+    }
+
+    /// Reads of the subscribed point, `Watch.read_again`'s or check reads,
+    /// that gave no value, though the device is there: an update comes with
+    /// each, and the point stays as it was. A silent device's points are
+    /// `"unreachable"` instead.
+    #[getter]
+    fn check_failures(&self) -> u64 {
+        self.check_failures
     }
 
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
@@ -298,8 +363,9 @@ pub(crate) struct PyWatchReason {
 }
 
 impl PyWatchReason {
-    /// `why`, for a point at `address`, an address in it shown in `style`.
-    pub(super) fn new(why: &Why, address: &str, style: AddressStyle) -> Self {
+    /// `why`, for a point bound to `device` that is at `address`, an address
+    /// in it shown in `style`.
+    pub(super) fn new(why: &Why, device: &Binding, address: &str, style: AddressStyle) -> Self {
         let reason = |kind, error: Option<&String>, text: String| Self {
             kind,
             error: error.cloned(),
@@ -320,6 +386,11 @@ impl PyWatchReason {
                 "no-answer",
                 Some(error),
                 format!("the device didn't answer the read or the subscription: {error}"),
+            ),
+            Why::Unanswered => reason(
+                "unanswered",
+                None,
+                "the device answers, but not for this point".to_owned(),
             ),
             Why::Full(error) => reason(
                 "full",
@@ -345,20 +416,35 @@ impl PyWatchReason {
             }
             Why::Replaced { watched, found } => Self {
                 watched: Some(*watched),
-                found: Some(*found),
+                found: *found,
                 ..reason(
                     "replaced",
                     None,
-                    format!("device {found} answers at {address} now, not device {watched}"),
+                    match found {
+                        Some(found) => {
+                            format!("device {found} answers at {address} now, not device {watched}")
+                        }
+                        None => format!(
+                            "another device answers at {address} now, not device {watched}; it \
+                             doesn't say which it is"
+                        ),
+                    },
                 )
             },
             Why::Unconfirmed => reason(
                 "unconfirmed",
                 None,
-                format!(
-                    "the device at {address} refuses the read that names it, so the device \
-                     can't be confirmed there; watch it by its address"
-                ),
+                match device {
+                    Binding::Exactly { instance, .. } => format!(
+                        "the device at {address} didn't say whether it is device {instance}; it \
+                         is asked again with the next poll"
+                    ),
+                    Binding::At(_) | Binding::Follows { .. } => format!(
+                        "the device at {address} doesn't name itself when asked, so it isn't \
+                         confirmed there; it is asked again later; watch one that never does \
+                         by its address"
+                    ),
+                },
             ),
             Why::ForeignSender { sender } => Self {
                 sender: Some(*sender),
@@ -383,14 +469,18 @@ impl PyWatchReason {
     /// `subscribe=False`), `"no-answer"` (the first read or the
     /// subscription went unanswered), `"full"` (the device's subscription table was
     /// full) or `"lapsed"` (a renewal failed), each subscribed again after
-    /// a backoff; `"missing"` (no router to a remote device's network is
+    /// a backoff; `"unanswered"` (the device answers, but not for this
+    /// point, which is asked for alone until it does); `"missing"` (no router to a remote device's network is
     /// known); `"moved"` (the device answers at `to` now) or `"replaced"`
     /// (device `found` answers at the address now, not `watched`), either
     /// of which gives the point up; `"foreign-sender"` (its notifications
     /// name device `sender`, which can't be told from another device
     /// there, so it is polled); `"unconfirmed"` (a following watch's device
-    /// refuses the read that names it at its address, so nothing it answers is taken
-    /// there: watch it by its address). `"other"` for a reason this version
+    /// doesn't name itself at its address when asked, so nothing it answers is taken
+    /// there; it is asked again later, and the point starts once it does: watch a device
+    /// that never does by its address; or, for a watch of an address and an
+    /// instance, the device there didn't say whether it is that one, and is
+    /// asked again with the next poll). `"other"` for a reason this version
     /// doesn't name.
     #[getter]
     fn kind(&self) -> &'static str {
@@ -411,15 +501,15 @@ impl PyWatchReason {
         self.to.as_deref()
     }
 
-    /// For `"replaced"`: the instance an earlier answer named for the
-    /// point; else None.
+    /// For `"replaced"`: the instance the watch names, or else an earlier
+    /// answer named for the point; else None.
     #[getter]
     fn watched(&self) -> Option<u32> {
         self.watched
     }
 
-    /// For `"replaced"`: the instance the device at the address answers
-    /// for now; else None.
+    /// For `"replaced"`: the instance the device at the address names
+    /// itself by now, or None if it doesn't say which it is; else None.
     #[getter]
     fn found(&self) -> Option<u32> {
         self.found
@@ -500,6 +590,88 @@ impl PyWatchMove {
 
     fn __repr__(&self) -> String {
         format!("WatchMove({} -> {})", self.from, self.to)
+    }
+
+    /// Refuses `copy` and `pickle`. See [`crate::types::not_picklable`].
+    fn __reduce__(slf: &Bound<'_, Self>) -> PyResult<()> {
+        Err(crate::types::not_picklable(slf.as_any()))
+    }
+}
+
+/// A restart of a watched point's device, as the watch took it (#3233): the
+/// device's Time_Of_Device_Restart, which the watch read itself, isn't the
+/// one it read before. Frozen; refuses `copy` and `pickle`.
+///
+/// Not every restart is told. A device whose points are all subscribed isn't
+/// polled, and the polls of one that takes no ReadPropertyMultiple don't ask:
+/// such a device is asked only after it announced itself or sent a restart
+/// notification, or after `Watch.read_again`. So is one that doesn't say which
+/// device it is, in a watch without its `instance`; with `subscribe=False` none
+/// of its restarts is told there if the client had not heard from it before its
+/// points were added. A device whose polls fit only without its restart time is
+/// asked for it once an hour, so its restarts are told up to an hour late, and
+/// two in that hour as one. A device without that property, or without a clock
+/// that moves, tells of none. One whose restart time moves by itself, as it
+/// works it out anew for each answer, is taken to have restarted at the first
+/// four such changes, and tells of nothing after them until the time stays the
+/// same. A device that corrects its restart time once its clock was set tells
+/// of one too many, and two units with the same instance at one address tell of
+/// one with each change between them.
+#[pyclass(name = "WatchRestart", module = "rusty_bacnet", frozen)]
+pub(crate) struct PyWatchRestart {
+    count: u64,
+    timestamp: f64,
+    told_by: &'static str,
+    at: BACnetTimeStamp,
+}
+
+impl PyWatchRestart {
+    fn new(restarted: &Restarted) -> Self {
+        Self {
+            count: restarted.count,
+            timestamp: crate::frames::posix_seconds(restarted.when),
+            told_by: told_by_name(restarted.told_by),
+            at: restarted.at.clone(),
+        }
+    }
+}
+
+#[pymethods]
+impl PyWatchRestart {
+    /// How many restarts the watch has taken for the point, this one
+    /// included: one that differs from the last one seen tells a new restart.
+    #[getter]
+    fn count(&self) -> u64 {
+        self.count
+    }
+
+    /// When the watch learnt of it, as POSIX seconds by the wall clock, as
+    /// `time.time()`.
+    #[getter]
+    fn timestamp(&self) -> f64 {
+        self.timestamp
+    }
+
+    /// What made the watch look: `"poll"` (nothing but the watch itself: a
+    /// poll, a read that `Watch.read_again` asked for, or one that goes by
+    /// itself later), `"i-am"` (the device announced itself) or
+    /// `"restart-notification"`. An announcement alone is no restart, as any
+    /// station can send one. `"other"` for one this version doesn't name.
+    #[getter]
+    fn told_by(&self) -> &'static str {
+        self.told_by
+    }
+
+    /// When the device restarted, as it says itself, a `BACnetTimeStamp`: by
+    /// its own clock, which may be wrong, or as a sequence number.
+    #[getter]
+    fn at(&self) -> PyBACnetTimeStamp {
+        PyBACnetTimeStamp::from_rust(self.at.clone())
+    }
+
+    fn __repr__(&self) -> String {
+        let at = timestamp_text(&self.at);
+        format!("WatchRestart({at}, told_by={:?})", self.told_by)
     }
 
     /// Refuses `copy` and `pickle`. See [`crate::types::not_picklable`].

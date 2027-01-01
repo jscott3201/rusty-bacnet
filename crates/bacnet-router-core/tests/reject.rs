@@ -46,12 +46,13 @@ fn reject_path_follows_the_origin() {
     assert_eq!(sent_reject(&reject).2, None);
 
     // An SNET that is one of the router's networks: the SADR, on that
-    // network's port, with no DNET, even though the NPDU came in on port 0.
+    // network's port, with no DNET, even though R7 relayed it. Only
+    // through that port does such an SNET pass the source check (#2837).
     let (_, sent) = deliver(
         &mut router,
         &mut host,
-        0,
-        NODE_A,
+        1,
+        R7,
         &unknown_from(Some((2, &[0x09]))),
         at(10),
     );
@@ -63,8 +64,8 @@ fn reject_path_follows_the_origin() {
     let (outcome, sent) = deliver(
         &mut router,
         &mut host,
-        0,
-        NODE_A,
+        1,
+        R7,
         &unknown_from(Some((2, OWN_1))),
         at(20),
     );

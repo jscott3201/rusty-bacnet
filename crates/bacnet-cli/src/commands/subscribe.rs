@@ -521,7 +521,7 @@ mod tests {
         use bacnet_types::primitives::ObjectIdentifier;
 
         let transport = TestTransport::builder().build();
-        let mut client = BACnetClient::start(ClientConfig::default(), transport)
+        let client = BACnetClient::start(ClientConfig::default(), transport)
             .await
             .unwrap();
         let to = Destination {

@@ -3,7 +3,7 @@
 //! optional Tags, Profile_Location and Profile_Name rows, and the
 //! `storage_path` and `clear_written_reporting` that keep the reporting
 //! settings and Description a peer writes (#2331, #2364), and the servers'
-//! and endpoints' `device_storage_path`, which keeps what a peer writes to
+//! and nodes' `device_storage_path`, which keeps what a peer writes to
 //! the Device (#2730).
 
 use std::sync::Arc;
@@ -61,9 +61,8 @@ pub(crate) fn provision_profile(
 }
 
 /// The profile the `tags`, `profile_location` and `profile_name` keywords
-/// describe, or `None` when all three are absent. A builder that rebuilds
-/// its objects later, as the endpoints do at each start, keeps this and
-/// hands it to [`apply_profile`] then (#1867).
+/// describe, or `None` when all three are absent. The builder hands it to
+/// [`apply_profile`] (#1867).
 pub(crate) fn object_profile(
     tags: Option<&Bound<'_, PyAny>>,
     profile_location: Option<String>,

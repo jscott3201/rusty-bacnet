@@ -37,17 +37,22 @@
 //!   its Who-Is once its settle time is over.
 //!   Then each claim is asked which device answers there, all at once:
 //!   one read of its Device object by the wildcard instance, or, for a
-//!   device refusing that, of the instance's own Device object. The
+//!   device that doesn't name itself, of the instance's own Device object
+//!   (one that refuses the first isn't sent it again for an hour). The
 //!   handle goes to the one address that confirms it, while no other is
 //!   left open by an unclear answer; one claim that doesn't fails as
 //!   [`OpsError::NotConfirmed`] naming it and what it answered, and
 //!   several that don't, or two or more left open, as
 //!   [`OpsError::Ambiguous`], listing them, with nothing but the Who-Is
-//!   and those questions sent. A handle placed on a lone claim is so for
-//!   the resolve wait only provisionally: another address claiming the
-//!   instance in that time, as a device slower than the settle time does,
-//!   clears its confirmation, and the next handle made for the instance, or
-//!   write through it, is placed again (both answering: ambiguous). More
+//!   and those questions sent. A place given so is provisional until the
+//!   resolve wait after it: another address, one that wasn't asked,
+//!   claiming the instance from the placement's start until then, as a
+//!   device slower than the settle time does, contests it, and the next
+//!   handle made for the instance, or write through it, asks again first
+//!   (both answering: ambiguous). A write, relinquish or command judges its
+//!   place once more when its turn at the device comes: with a new claim
+//!   meanwhile it starts over, once, and with yet another by its second
+//!   turn it fails as [`OpsError::Ambiguous`], nothing sent (#3268). More
 //!   claims needing a question than
 //!   [`MAX_ASKED`] are ambiguous unasked, but a single row registered by
 //!   hand among them places the handle. A placement so costs about half a
@@ -55,9 +60,10 @@
 //!   claim, about the resolve wait when nothing claims the instance; a
 //!   claim that doesn't answer holds it for the client's timeout and
 //!   retries, about 24 s at the default timers. With the discovery table
-//!   full once the Who-Is settles (4,096 addresses), it fails as
-//!   [`OpsError::TableFull`], asking nothing, as the device's own answer
-//!   may have been dropped. A device's answer is remembered for its
+//!   full (4,096 addresses), the answers to the Who-Is still have rows kept
+//!   for them (#2833); once it settles with none of those left for them, it
+//!   fails as [`OpsError::TableFull`], asking nothing, as the device's own
+//!   answer may have been dropped. A device's answer is remembered for its
 //!   address (and
 //!   forgotten as the instance read for an address is), which spares its
 //!   read the next time and nothing more: once the last handle following
@@ -102,7 +108,10 @@
 //!   asks, and how a clone that sends no Who-Is decides instead);
 //! - after the read found no route to a routed address, a Who-Is for the
 //!   instance addressed to the station, then one to its network, drew no
-//!   answer as the instance (one sends the read there again).
+//!   answer as the instance (one sends the read there again). With the
+//!   discovery table full, the room kept for that answer too, and an I-Am
+//!   dropped meanwhile, that isn't known: the read fails as
+//!   [`OpsError::NoRoomForRoute`], and the next asks again (#2833).
 //!
 //! Two or more other claims fail a timed-out request as ambiguous, and
 //! otherwise its error stays as it was. Handles following one instance on
@@ -115,14 +124,15 @@
 //! What this leaves: a read moves a following handle once its old address
 //! misses one identity question (about 24 s at the default timers; about 3
 //! to 6 s for a routed address with no row) while another address names
-//! the instance, and later writes go to the new place. A routed device's
-//! path through its router is #2823. Nothing in BACnet/IP is
-//! authenticated, so a station answering the client's question as the
-//! instance at its own address, while the device itself hasn't claimed it
+//! the instance, and later writes go to the new place. The router a routed
+//! device is reached through is not the handle's to change: the client moves
+//! it by its own checks, two of them a minute apart (#2823). Nothing in
+//! BACnet/IP is authenticated, so a station answering the client's question
+//! as the instance at its own address, while the device itself hasn't claimed it
 //! by the time the claims are asked, can't be told from the device having
 //! moved there, and is placed. That class takes in: a device absent, or
 //! silent to the Who-Is; one slower to answer it than the settle time,
-//! and than the resolve wait after a lone claim's placement; one beyond
+//! and than the resolve wait after the placement; one beyond
 //! the Who-Is's reach (a bare instance asks the client's resolve scope,
 //! this network alone by default, so a device on another network isn't
 //! heard: name its network, or widen the scope); a clone that sends no
@@ -165,9 +175,9 @@ macro_rules! sent {
         {
             Some(to) => {
                 let $at = &to;
-                ($body).map_err(|error| $crate::error::OpsError::at(&to, error))
+                ($body).map_err(|error| $device.failed_at(&to, error))
             }
-            None => result.map_err(|error| $crate::error::OpsError::at(&address, error)),
+            None => result.map_err(|error| $device.failed_at(&address, error)),
         }
     }};
 }
@@ -175,6 +185,7 @@ pub(crate) use sent;
 
 mod address;
 pub(crate) mod confirm;
+mod contest;
 mod first;
 mod follow;
 mod misses;
@@ -182,6 +193,8 @@ mod raw_place;
 mod reads;
 mod resolve;
 mod route;
+mod sc_port;
+mod together;
 mod watching;
 mod writes;
 
@@ -417,7 +430,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let instance = reader
             .instance()
             .await
-            .map_err(|halt| OpsError::at(&address, crate::client::device_error(halt)))?;
+            .map_err(|halt| self.failed_at(&address, crate::client::device_error(halt)))?;
         self.client.remember(address, instance);
         Ok(instance)
     }
@@ -450,6 +463,18 @@ mod ask_tests;
 mod confirm_tests;
 
 #[cfg(test)]
+mod contest_random_tests;
+
+#[cfg(test)]
+mod contest_routed_tests;
+
+#[cfg(test)]
+mod contest_station_tests;
+
+#[cfg(test)]
+mod contest_tests;
+
+#[cfg(test)]
 mod discover_tests;
 
 #[cfg(test)]
@@ -462,10 +487,22 @@ mod first_contact_tests;
 mod follow_tests;
 
 #[cfg(test)]
+mod name_refusal_tests;
+
+#[cfg(test)]
 mod one_station_tests;
 
 #[cfg(test)]
+mod path_sends_tests;
+
+#[cfg(test)]
+mod path_turn_tests;
+
+#[cfg(test)]
 mod proxy_tests;
+
+#[cfg(test)]
+mod raw_place_tests;
 
 #[cfg(test)]
 mod resolve_scope_tests;
@@ -477,10 +514,25 @@ mod routed_tests;
 mod router_app_tests;
 
 #[cfg(test)]
+mod sc_port_tests;
+
+#[cfg(all(test, feature = "sc-tls"))]
+mod sc_port_stage_tests;
+
+#[cfg(test)]
 pub(crate) mod test_bus;
 
 #[cfg(test)]
+mod together_tests;
+
+#[cfg(test)]
+mod together_refusal_tests;
+
+#[cfg(test)]
 mod write_follow_tests;
+
+#[cfg(test)]
+mod full_table_tests;
 
 #[cfg(test)]
 mod who_is_first_tests;
@@ -488,3 +540,6 @@ mod who_is_first_tests;
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod full_table_address_tests;

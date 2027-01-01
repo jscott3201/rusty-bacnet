@@ -88,7 +88,8 @@ fn enrollments(
         priority_filter: None,
         notification_class_filter: None,
     }
-    .encode(&mut request);
+    .encode(&mut request)
+    .unwrap();
     let mut ack = BytesMut::new();
     match handle_get_enrollment_summary_budgeted(
         db,
@@ -265,7 +266,8 @@ fn a_quiet_object_left_out_by_a_class_or_type_filter_fails_nothing() {
             priority_filter: None,
             notification_class_filter,
         }
-        .encode(&mut request);
+        .encode(&mut request)
+        .unwrap();
         let mut ack = BytesMut::new();
         handle_get_enrollment_summary_budgeted(
             &db,

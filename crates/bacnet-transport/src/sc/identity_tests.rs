@@ -23,12 +23,12 @@ struct CountedSocket {
 }
 
 impl WebSocketPort for CountedSocket {
-    async fn send(&self, data: &[u8]) -> Result<(), Error> {
+    async fn send(&self, data: Bytes) -> Result<(), Error> {
         self.counts.sends.fetch_add(1, Ordering::SeqCst);
-        self.inner.send(data).await
+        self.inner.send(data.clone()).await
     }
 
-    async fn recv(&self) -> Result<Vec<u8>, Error> {
+    async fn recv(&self) -> Result<Bytes, Error> {
         self.counts.receives.fetch_add(1, Ordering::SeqCst);
         self.inner.recv().await
     }
@@ -172,9 +172,9 @@ async fn reject_identity(vmac: Vmac, uuid: Option<[u8; 16]>, expected: &str) {
         let wire = recv(&hub).await;
         assert_eq!(&wire[..2], &[1, 4]);
         assert_eq!(&wire[4..], &[0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 1, 2, 3]);
-        hub.send(&[
+        hub.send(Bytes::copy_from_slice(&[
             1, 8, 0x12, 0x34, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 4, 5, 6,
-        ])
+        ]))
         .await
         .unwrap();
         let npdu = tokio::time::timeout(Duration::from_secs(1), rx.recv())
@@ -244,7 +244,7 @@ async fn reconnect_then_heartbeat_then_identity_error_precedence() {
     assert_untouched(&transport, &counts, &states, [0; 6], [0; 16]);
 }
 
-async fn recv(ws: &impl WebSocketPort) -> Vec<u8> {
+async fn recv(ws: &impl WebSocketPort) -> Bytes {
     tokio::time::timeout(Duration::from_secs(1), ws.recv())
         .await
         .unwrap()
@@ -268,5 +268,5 @@ async fn accept_identity(ws: &impl WebSocketPort, vmac: Vmac, uuid: [u8; 16]) {
     accept.extend_from_slice(&[0x10; 6]);
     accept.extend_from_slice(&[0x48; 16]);
     accept.extend_from_slice(&[0x05, 0xc4, 0x05, 0xc4]);
-    ws.send(&accept).await.unwrap();
+    ws.send(Bytes::copy_from_slice(&accept)).await.unwrap();
 }

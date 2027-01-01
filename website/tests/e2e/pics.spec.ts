@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 const base = '/rusty-bacnet/';
 const reference = 'catalogue reference configuration';
 
-test('the PICS task page leads to the sample, which opens with its banner on the page and in the export', async ({ page, request }) => {
+test('the PICS task page leads to the sample, which opens with its banner on the page and in the export', { tag: '@one-width' }, async ({ page, request }) => {
   await page.goto(base + 'project/conformance/');
   await page.locator('main').getByRole('link', { name: 'generate a PICS', exact: true }).first().click();
   await expect(page).toHaveURL(base + 'integrate/pics/');

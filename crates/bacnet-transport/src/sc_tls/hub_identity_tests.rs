@@ -318,7 +318,7 @@ fn the_pin_refusal_reads_back_typed() {
     );
     assert_eq!(refusal(&io).map(|refused| refused.presented), Some(ours));
     assert_eq!(super::super::chain_limit::refusal(&io), None);
-    let detail = super::super::tls_failure::dial_detail(tls, &io, Some(ScHubNameCheck::Off));
+    let detail = super::super::tls_failure::dial_detail(tls, &io, Some(ScHubNameCheck::Off), None);
     assert_eq!(
         detail,
         format!(
@@ -326,21 +326,24 @@ fn the_pin_refusal_reads_back_typed() {
              of this node's 1 hub key pins"
         )
     );
-    // The name verdict on a hub dial names the setting; on a direct dial,
-    // which has none, it is the library's text.
+    // The name verdict on a hub dial names the setting; a direct dial has
+    // none.
     let name = std::io::Error::new(
         std::io::ErrorKind::InvalidData,
         Error::InvalidCertificate(CertificateError::NotValidForName),
     );
     let tls = super::super::tls_failure::classify(&name);
-    let hub = super::super::tls_failure::dial_detail(tls, &name, Some(ScHubNameCheck::Required));
-    assert!(
-        hub.ends_with("(this node's hub name check is required)"),
-        "{hub}"
+    let hub =
+        super::super::tls_failure::dial_detail(tls, &name, Some(ScHubNameCheck::Required), None);
+    assert_eq!(
+        hub,
+        "invalid peer certificate: certificate not valid for name; the hub's certificate does \
+         not name the host dialled (this node's hub name check is required)"
     );
     assert_eq!(
-        super::super::tls_failure::dial_detail(tls, &name, None),
-        name.to_string()
+        super::super::tls_failure::dial_detail(tls, &name, None, None),
+        "invalid peer certificate: certificate not valid for name; the peer's certificate does \
+         not name the host dialled"
     );
 }
 

@@ -36,8 +36,10 @@ use crate::traits::StagingSource;
 
 mod held;
 mod metadata;
+pub(crate) mod plan;
 mod source;
 use metadata::STAGING_PROPERTY_METADATA;
+pub(crate) use plan::{StagingTargetWrite, StagingWritePlan};
 
 /// Complete atomic configuration for a [`StagingObject`].
 ///
@@ -61,30 +63,6 @@ pub struct StagingConfig {
     pub target_references: Vec<BACnetDeviceObjectReference>,
     /// Optional names, exactly one per stage when present.
     pub stage_names: Option<Vec<String>>,
-}
-
-/// One server-owned local target mutation selected by a Staging transition.
-#[doc(hidden)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StagingTargetWrite {
-    /// Local target object.
-    pub object_identifier: ObjectIdentifier,
-    /// Whether the target receives ACTIVE rather than INACTIVE.
-    pub active: bool,
-}
-
-/// Guarded work emitted after a Staging source mutation.
-#[doc(hidden)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StagingWritePlan {
-    /// Staging source whose generation guards completion.
-    pub source: ObjectIdentifier,
-    /// Source generation that selected this work.
-    pub generation: u64,
-    /// BACnet priority used for every target write.
-    pub priority: u8,
-    /// Initialized local targets in configured order.
-    pub writes: Vec<StagingTargetWrite>,
 }
 
 /// BACnet Staging object with an explicit, validated stage ladder.

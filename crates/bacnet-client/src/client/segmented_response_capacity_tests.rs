@@ -43,8 +43,9 @@ struct FullCapacityFixture {
 impl FullCapacityFixture {
     async fn start() -> Self {
         let config = ClientConfig {
-            apdu_timeout_ms: 30_000,
-            apdu_retries: 0,
+            requests: crate::client::RequestSettings::new()
+                .with_apdu_timeout(Duration::from_secs(30))
+                .with_apdu_retries(0),
             ..ClientConfig::default()
         };
         let (client_transport, mut server) =
@@ -158,7 +159,7 @@ impl FullCapacityFixture {
         }
         assert_eq!(self.client.tsm.lock().pending_count(), 0);
 
-        let mut client = Arc::try_unwrap(self.client)
+        let client = Arc::try_unwrap(self.client)
             .unwrap_or_else(|_| panic!("request tasks retained the client"));
         client.stop().await.unwrap();
         self.server.stop().await.unwrap();
@@ -253,7 +254,10 @@ async fn full_receive_capacity_aborts_only_the_new_transaction_and_reclaims_its_
     };
     BACnetClient::<LoopbackTransport>::handle_segmented_complex_ack(
         &fixture.client.tsm,
-        &fixture.client.network,
+        &crate::client::dispatch_context::ReplyLink {
+            network: &fixture.client.network,
+            paths: &fixture.client.routed_path_limits,
+        },
         &mut shadow_state,
         InboundSegmentSource {
             mac: SERVER_MAC,

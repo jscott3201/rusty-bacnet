@@ -416,7 +416,7 @@ async fn read_range_client_pages_all_matches_forward_and_backward() {
         .build()
         .await
         .unwrap();
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .build()

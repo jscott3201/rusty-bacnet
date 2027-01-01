@@ -3,6 +3,8 @@
 use std::io;
 use std::net::Ipv6Addr;
 
+pub(super) use bacnet_bip_core::bip6::OnLink;
+
 with_getifaddrs! {
     mod getifaddrs;
 }
@@ -18,18 +20,46 @@ pub(super) struct SelectedLink {
 #[derive(Clone, Copy, Debug)]
 struct Candidate {
     link: SelectedLink,
+    /// The length of the address's on-link prefix, when the OS reports
+    /// one. Without one only the address itself counts as on the link.
+    prefix_length: Option<u8>,
     up: bool,
     multicast: bool,
     loopback: bool,
 }
 
 impl SelectedLink {
-    pub async fn resolve(requested: Ipv6Addr) -> io::Result<Self> {
+    /// The link `requested` selects, and the prefixes on it.
+    pub async fn resolve(requested: Ipv6Addr) -> io::Result<(Self, OnLink)> {
         let candidates = tokio::task::spawn_blocking(enumerate)
             .await
             .map_err(io::Error::other)??;
-        select(requested, &candidates)
+        let link = select(requested, &candidates)?;
+        Ok((link, on_link(link, &candidates)))
     }
+}
+
+/// The prefixes of every address on `link`'s interface that is up.
+fn on_link(link: SelectedLink, candidates: &[Candidate]) -> OnLink {
+    OnLink::new(
+        candidates
+            .iter()
+            .filter(|candidate| candidate.up && candidate.link.index == link.index)
+            .filter_map(|candidate| {
+                let length = match candidate.prefix_length.unwrap_or(128) {
+                    // No mask the OS means: taken as it reads, every source
+                    // would be on the link.
+                    0 => return None,
+                    // An address given by DHCPv6 often comes as a /128, its
+                    // on-link prefix known only to the routing table. Its
+                    // neighbours share its /64 in practice, and a duplicate
+                    // VMAC among them must not be invisible to the probe.
+                    128 if !candidate.loopback => 64,
+                    length => length,
+                };
+                Some((candidate.link.address, length))
+            }),
+    )
 }
 
 fn selection_error(message: &str) -> io::Error {

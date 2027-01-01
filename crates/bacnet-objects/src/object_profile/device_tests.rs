@@ -2,7 +2,8 @@
 use super::test_support::*;
 use super::*;
 use crate::clock::{ClockFrame, ClockReader};
-use crate::device::{AuditRecipientChangeSink, AuditWriteSource, DeviceConfig, DeviceObject};
+use crate::device::{DeviceConfig, DeviceObject};
+use crate::host::{AuditRecipientChangeSink, AuditWriteSource, DeviceRuntime};
 use crate::property_metadata::{PropertyConformance, PropertyWriteCapability};
 use crate::traits::BACnetObject;
 use crate::traits::Timed;
@@ -100,7 +101,7 @@ fn configured(clock: bool, segmented: bool, cov: bool, audit: u8) -> (DeviceObje
     if audit >= 2 {
         let erased: Arc<dyn AuditRecipientChangeSink> = sink.clone();
         object
-            .device_authority_internal()
+            .device_authority()
             .unwrap()
             .install_audit_recipient(&erased)
             .unwrap();

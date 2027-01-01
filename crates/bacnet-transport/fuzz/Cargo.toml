@@ -13,12 +13,14 @@ cargo-fuzz = true
 [workspace]
 members = []
 
-# The transport crate without `sc-tls`, so none of the TLS stack builds: the
-# BACnet/SC frame codec and its admission checks need none of it. `ethernet`
-# compiles the LLC codec on every system (only its AF_PACKET port is Linux
-# only), and `test-support` reaches the admission checks (#2851), which are
-# not a stable API.
+# The BACnet/SC message codec and its admission checks are bacnet-sc-codec's
+# (#2995); the node connection that applies them is the transport's. The
+# transport builds without `sc-tls`, so none of the TLS stack does: the
+# connection needs none of it. `ethernet` compiles the LLC codec on every
+# system (only its AF_PACKET port is Linux only), and `test-support` reaches
+# the Ethernet frame classifier, which is not a stable API.
 [dependencies]
+bacnet-sc-codec = { path = "../../bacnet-sc-codec" }
 bacnet-transport = { path = "..", features = ["ethernet", "test-support"] }
 bacnet-types = { path = "../../bacnet-types" }
 bytes = "1"

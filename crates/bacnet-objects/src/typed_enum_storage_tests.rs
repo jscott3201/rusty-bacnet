@@ -25,6 +25,15 @@ use bacnet_types::primitives::{ObjectIdentifier, PropertyValue, StatusFlags};
 /// past the 16-bit vendor range, and the largest encodable Enumerated.
 const UNCHECKED_ENUMERATED: [u32; 3] = [200, 70_000, u32::MAX];
 
+/// Group_Mode is served only for a group with a Lift (#2961).
+fn lift_group() -> ElevatorGroupObject {
+    let mut group = ElevatorGroupObject::new(1, "EG-1").unwrap();
+    group
+        .add_member(ObjectIdentifier::new(ObjectType::LIFT, 1).unwrap())
+        .unwrap();
+    group
+}
+
 fn read(object: &dyn BACnetObject, property: PropertyIdentifier) -> PropertyValue {
     object
         .read_property(property, None)
@@ -356,10 +365,7 @@ fn access_and_elevator_enumerated_writes_store_any_value() {
         &mut AccessUserObject::new(1, "AU-1").unwrap(),
         PropertyIdentifier::USER_TYPE,
     );
-    assert_unchecked_enumerated_round_trip(
-        &mut ElevatorGroupObject::new(1, "EG-1").unwrap(),
-        PropertyIdentifier::GROUP_MODE,
-    );
+    assert_unchecked_enumerated_round_trip(&mut lift_group(), PropertyIdentifier::GROUP_MODE);
 }
 
 #[test]
@@ -383,7 +389,7 @@ fn retyped_access_and_elevator_defaults_keep_their_wire_values() {
         read(&user, PropertyIdentifier::USER_TYPE),
         PropertyValue::Enumerated(0)
     );
-    let group = ElevatorGroupObject::new(1, "EG-1").unwrap();
+    let group = lift_group();
     assert_eq!(
         read(&group, PropertyIdentifier::GROUP_MODE),
         PropertyValue::Enumerated(0)

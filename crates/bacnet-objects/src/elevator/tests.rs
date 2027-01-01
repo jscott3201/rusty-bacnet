@@ -11,9 +11,20 @@ mod lift_car_calls;
 mod lift_car_moving_direction;
 mod lift_car_state;
 mod lift_door_simulation;
+mod lift_group_rows;
 mod lift_properties;
 mod metadata;
 mod metadata_writes;
+
+/// A group with one Lift member, which serves Group_Mode, Landing_Calls and
+/// Landing_Call_Control (Table 12-76 footnote 1, #2961).
+fn lift_group() -> ElevatorGroupObject {
+    let mut group = ElevatorGroupObject::new(1, "EG-1").unwrap();
+    group
+        .add_member(ObjectIdentifier::new(ObjectType::LIFT, 1).unwrap())
+        .unwrap();
+    group
+}
 
 /// Escalator write-domain tests run with Out_Of_Service enabled so they do not
 /// set policy for writes while the object is in service.
@@ -107,7 +118,7 @@ fn read_direction(esc: &EscalatorObject) -> u32 {
 
 #[test]
 fn elevator_group_create_and_read_defaults() {
-    let eg = ElevatorGroupObject::new(1, "EG-1").unwrap();
+    let eg = lift_group();
     assert_eq!(eg.object_name(), "EG-1");
     assert_eq!(
         eg.read_property(PropertyIdentifier::GROUP_ID, None)
@@ -117,7 +128,9 @@ fn elevator_group_create_and_read_defaults() {
     assert_eq!(
         eg.read_property(PropertyIdentifier::GROUP_MEMBERS, None)
             .unwrap(),
-        PropertyValue::List(vec![])
+        PropertyValue::List(vec![PropertyValue::ObjectIdentifier(
+            ObjectIdentifier::new(ObjectType::LIFT, 1).unwrap()
+        )])
     );
     assert_eq!(
         eg.read_property(PropertyIdentifier::GROUP_MODE, None)
@@ -141,8 +154,8 @@ fn elevator_group_add_members() {
     let mut eg = ElevatorGroupObject::new(1, "EG-1").unwrap();
     let lift1 = ObjectIdentifier::new(ObjectType::LIFT, 1).unwrap();
     let lift2 = ObjectIdentifier::new(ObjectType::LIFT, 2).unwrap();
-    eg.add_member(lift1);
-    eg.add_member(lift2);
+    eg.add_member(lift1).unwrap();
+    eg.add_member(lift2).unwrap();
     assert_eq!(
         eg.read_property(PropertyIdentifier::GROUP_MEMBERS, None)
             .unwrap(),
@@ -156,7 +169,7 @@ fn elevator_group_add_members() {
 #[test]
 fn elevator_group_read_landing_calls() {
     // An empty BACnetLIST, not a count (#980).
-    let eg = ElevatorGroupObject::new(1, "EG-1").unwrap();
+    let eg = lift_group();
     assert_eq!(
         eg.read_property(PropertyIdentifier::LANDING_CALLS, None)
             .unwrap(),
@@ -166,7 +179,7 @@ fn elevator_group_read_landing_calls() {
 
 #[test]
 fn elevator_group_property_list() {
-    let eg = ElevatorGroupObject::new(1, "EG-1").unwrap();
+    let eg = lift_group();
     let list = crate::test_rows::listed(&eg.property_metadata());
     assert!(list.contains(&PropertyIdentifier::GROUP_ID));
     assert!(list.contains(&PropertyIdentifier::GROUP_MEMBERS));

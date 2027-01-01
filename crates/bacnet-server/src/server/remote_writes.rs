@@ -178,7 +178,7 @@ pub(super) struct RemoteWriter<'a, T: TransportPort + 'static> {
 #[derive(Clone, Copy)]
 pub(super) struct RunCheck<'a> {
     pub(super) db: &'a Arc<RwLock<ObjectDatabase>>,
-    pub(super) run: &'a bacnet_objects::command::CommandRun,
+    pub(super) run: &'a bacnet_objects::host::CommandRun,
 }
 
 impl RunCheck<'_> {
@@ -273,7 +273,7 @@ impl<T: TransportPort + 'static> RemoteWriter<'_, T> {
         };
         let invoke_id = operation.invoke_id();
         let apdu = confirmed_request(service_choice, invoke_id, self.max_apdu, parameters);
-        route.record_next_hop(&operation);
+        route.record_next_hop(self.network, &operation);
         let (apdu, route, network) = (&apdu, &route, self.network);
         let outcome = run_attempts(operation, answer, self.timeout, self.retries, |attempt| {
             // A retry is a send too: DCC and the binding's lifetime are

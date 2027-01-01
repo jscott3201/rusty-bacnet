@@ -123,8 +123,8 @@ async fn taken_run(db: &Arc<RwLock<ObjectDatabase>>) -> crate::command_lists::Ta
 /// nothing once the caller has gone, and the runs end as the task lets go.
 #[tokio::test(start_paused = true)]
 async fn runs_a_poll_holds_as_the_caller_goes_end_with_the_task() {
-    use crate::caller_waits::HeldDatabase;
     use crate::command_lists::SharedRuns;
+    use crate::host::caller_waits::HeldDatabase;
     let db = with_lists(vec![vec![
         write(ao(1), PropertyValue::Real(50.0)),
         write(ao(2), PropertyValue::Real(30.0)),
@@ -195,8 +195,8 @@ async fn taken_runs_holding_the_last_handle_let_it_go_off_the_runtime() {
 /// polled again as its caller went, drops its driver and the run with it.
 #[tokio::test(start_paused = true)]
 async fn the_task_ends_a_run_its_caller_left_to_it() {
-    use crate::caller_waits::{HeldDatabase, for_caller, on_runtime};
     use crate::command_lists::SharedRuns;
+    use crate::host::caller_waits::{HeldDatabase, for_caller, on_runtime};
     let db = database();
     let runs = SharedRuns::new(HeldDatabase::new(Arc::clone(&db)), taken_run(&db).await);
     let slot = runs.slot();

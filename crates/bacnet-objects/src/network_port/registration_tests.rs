@@ -18,7 +18,7 @@ fn a_reservation_is_refused_by_why_the_port_cannot_take_one() {
         1476,
     )
     .unwrap();
-    let refused = virtual_port.reserve_internal(&Arc::new(()));
+    let refused = virtual_port.reserve(&Arc::new(()));
     assert!(
         matches!(&refused, Err(Error::Unsupported(why)) if why.to_string() == UNAVAILABLE),
         "{refused:?}"
@@ -27,8 +27,8 @@ fn a_reservation_is_refused_by_why_the_port_cannot_take_one() {
     // Held by another owner: a one-holder resource taken.
     let mut port = NetworkPortObject::new_bip(1, "Port", BipPortConfig::default()).unwrap();
     let owner = Arc::new(());
-    port.reserve_internal(&owner).unwrap();
-    let refused = port.reserve_internal(&Arc::new(()));
+    port.reserve(&owner).unwrap();
+    let refused = port.reserve(&Arc::new(()));
     assert!(
         matches!(&refused, Err(Error::LimitReached(why)) if why.to_string() == UNAVAILABLE),
         "{refused:?}"
@@ -37,7 +37,7 @@ fn a_reservation_is_refused_by_why_the_port_cannot_take_one() {
 
     // Left Out_Of_Service by the application: its configuration refused.
     port.out_of_service = true;
-    let refused = port.reserve_internal(&Arc::new(()));
+    let refused = port.reserve(&Arc::new(()));
     assert!(
         matches!(&refused, Err(Error::InvalidConfig(why)) if why.to_string() == UNAVAILABLE),
         "{refused:?}"
@@ -45,5 +45,5 @@ fn a_reservation_is_refused_by_why_the_port_cannot_take_one() {
 
     // Back in service and unheld, it takes the reservation.
     port.out_of_service = false;
-    port.reserve_internal(&Arc::new(())).unwrap();
+    port.reserve(&Arc::new(())).unwrap();
 }

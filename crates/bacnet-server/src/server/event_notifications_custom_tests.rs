@@ -4,6 +4,7 @@ use bacnet_objects::event::{
     Duration as Delay, EventTransitionCommit, EventTransitionCommitError, Instant,
     TransitionOutcome,
 };
+use bacnet_objects::host::EventNumbers;
 use bacnet_objects::property_metadata::PropertyMetadata;
 use bacnet_services::alarm_event::NotificationParameters;
 use bacnet_types::bitstring::EventTransitionBits;

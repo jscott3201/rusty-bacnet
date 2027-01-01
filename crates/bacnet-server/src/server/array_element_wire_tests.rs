@@ -137,7 +137,7 @@ async fn array_elements_bip_wire_rp_and_rpm_serve_each_index() {
         .build()
         .await
         .unwrap();
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .build()

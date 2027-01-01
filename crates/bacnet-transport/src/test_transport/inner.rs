@@ -27,6 +27,7 @@ pub(super) trait InnerPort: Send + Sync {
     fn start(&mut self) -> BoxFuture<'_, Result<mpsc::Receiver<ReceivedNpdu>, Error>>;
     fn stop(&self) -> BoxFuture<'_, Result<(), Error>>;
     fn abort(&self);
+    fn closed_on_purpose(&self) -> bool;
     fn prepare_for_routing(&mut self);
     fn send_unicast<'a>(
         &'a self,
@@ -52,6 +53,7 @@ pub(super) trait InnerPort: Send + Sync {
     fn bip_broadcast_endpoint(&self) -> Option<SocketAddrV4>;
     fn bip_port(&self) -> Option<BipPort>;
     fn bip6_port(&self) -> Option<Bip6Port>;
+    fn sc_port_status(&self) -> Option<Arc<dyn bacnet_types::sc_port::ScPortStatus>>;
     fn number_controls(&self) -> bool;
     fn data_link(&self) -> Option<DataLink>;
     fn attached_networks(&self) -> &[u16];
@@ -71,6 +73,9 @@ impl<T: TransportPort + 'static> InnerPort for T {
     }
     fn abort(&self) {
         TransportPort::abort(self);
+    }
+    fn closed_on_purpose(&self) -> bool {
+        TransportPort::closed_on_purpose(self)
     }
     fn prepare_for_routing(&mut self) {
         TransportPort::prepare_for_routing(self);
@@ -133,6 +138,9 @@ impl<T: TransportPort + 'static> InnerPort for T {
     fn bip6_port(&self) -> Option<Bip6Port> {
         TransportPort::bip6_port(self)
     }
+    fn sc_port_status(&self) -> Option<Arc<dyn bacnet_types::sc_port::ScPortStatus>> {
+        TransportPort::sc_port_status(self)
+    }
     fn number_controls(&self) -> bool {
         TransportPort::supports_local_nonrouter_number_controls(self)
     }
@@ -153,6 +161,6 @@ impl<T: TransportPort + 'static> InnerPort for T {
         TransportPort::bip6_transport(self)
     }
     fn retain_lease(&mut self, lease: Arc<()>) -> Result<(), Error> {
-        TransportPort::retain_network_port_lease_internal(self, lease)
+        TransportPort::retain_network_port_lease(self, lease)
     }
 }

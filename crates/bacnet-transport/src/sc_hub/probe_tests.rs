@@ -39,7 +39,7 @@ pub(super) async fn start(tls: &TestTls, probe: ScHubProbePolicy) -> CountedHub 
         admission: hub.admission.clone(),
         hub,
     };
-    until(|| counted.hub.tasks.probe_scans.load(Ordering::Acquire) == 1).await;
+    until!(|| counted.hub.tasks.probe_scans.load(Ordering::Acquire) == 1).await;
     counted
 }
 
@@ -101,7 +101,7 @@ async fn configured_scan_idle_and_ack_age_are_precise_strict_exceeds() {
         0
     );
     tokio::time::advance(ms(20)).await;
-    until(|| hub.hub.tasks.probe_scans.load(Ordering::Acquire) == 2).await;
+    until!(|| hub.hub.tasks.probe_scans.load(Ordering::Acquire) == 2).await;
     assert!(
         hub.clients.lock().await[&[0x42; 6]]
             .heartbeat
@@ -131,7 +131,7 @@ async fn configured_scan_idle_and_ack_age_are_precise_strict_exceeds() {
     )
     .await
     .unwrap();
-    until(|| peer.deadline.received.load(Ordering::Acquire) == 2).await;
+    until!(|| peer.deadline.received.load(Ordering::Acquire) == 2).await;
     assert_eq!(
         hub.clients.lock().await[&[0x42; 6]]
             .last_activity
@@ -139,7 +139,7 @@ async fn configured_scan_idle_and_ack_age_are_precise_strict_exceeds() {
         0
     );
     tokio::time::advance(ms(20)).await;
-    until(|| hub.hub.tasks.probe_scans.load(Ordering::Acquire) == 3).await;
+    until!(|| hub.hub.tasks.probe_scans.load(Ordering::Acquire) == 3).await;
     assert!(
         hub.clients.lock().await.contains_key(&[0x42; 6]),
         "exact ACK age is retained"
@@ -163,7 +163,7 @@ async fn slow_sweep_skips_missed_ticks_instead_of_catch_up_burst() {
     poll_io(peer.connect(0x42)).await;
     let held = peer.sink.clone().lock_owned().await;
     tokio::time::advance(ms(30)).await;
-    until(|| hub.hub.tasks.probe_scans.load(Ordering::Acquire) == 2).await;
+    until!(|| hub.hub.tasks.probe_scans.load(Ordering::Acquire) == 2).await;
     assert!(
         hub.clients.lock().await[&[0x42; 6]]
             .heartbeat
@@ -173,7 +173,7 @@ async fn slow_sweep_skips_missed_ticks_instead_of_catch_up_burst() {
     tokio::time::advance(ms(64)).await;
     assert!(hub.clients.lock().await.contains_key(&[0x42; 6]));
     tokio::time::advance(ms(36)).await;
-    until(|| hub.hub.tasks.probe_scans.load(Ordering::Acquire) >= 3).await;
+    until!(|| hub.hub.tasks.probe_scans.load(Ordering::Acquire) >= 3).await;
     for _ in 0..20 {
         tokio::task::yield_now().await;
     }
@@ -184,7 +184,7 @@ async fn slow_sweep_skips_missed_ticks_instead_of_catch_up_burst() {
     );
     assert!(!hub.clients.lock().await.contains_key(&[0x42; 6]));
     tokio::time::advance(ms(10)).await;
-    until(|| hub.hub.tasks.probe_scans.load(Ordering::Acquire) == 4).await;
+    until!(|| hub.hub.tasks.probe_scans.load(Ordering::Acquire) == 4).await;
     poll_io(hub.hub.stop()).await;
     drop(held);
 }
@@ -198,7 +198,7 @@ async fn configured_blocked_probe_is_owned_by_forceful_and_graceful_shutdown() {
         poll_io(peer.connect(0x42)).await;
         let held = peer.sink.clone().lock_owned().await;
         tokio::time::advance(ms(30)).await;
-        until(|| hub.hub.tasks.probe_scans.load(Ordering::Acquire) == 2).await;
+        until!(|| hub.hub.tasks.probe_scans.load(Ordering::Acquire) == 2).await;
         assert!(
             hub.clients.lock().await[&[0x42; 6]]
                 .heartbeat

@@ -219,7 +219,7 @@ pub(super) fn response(
     request: &GetEnrollmentSummaryRequest,
 ) -> Result<GetEnrollmentSummaryAck, Error> {
     let mut encoded_request = BytesMut::new();
-    request.encode(&mut encoded_request);
+    request.encode(&mut encoded_request).unwrap();
     let mut encoded_ack = BytesMut::new();
     let legacy = handle_get_enrollment_summary(db, &encoded_request, &mut encoded_ack);
     let mut bounded_ack = BytesMut::new();

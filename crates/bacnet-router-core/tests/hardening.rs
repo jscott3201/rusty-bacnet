@@ -137,12 +137,21 @@ fn dup_router() -> TestRouter {
     router(|options| options.duplicates = Some(Duplicates::DEFAULT))
 }
 
+/// A node on network 50, which the table doesn't hold, whose broadcasts a
+/// router on port 0 ([`RELAY`]) passes on. A copy come back round a loop
+/// through R7 still names network 50, which the source check passes
+/// (#2837); one naming a network the table holds behind port 0 would be
+/// dropped before the duplicate record is read (source_port.rs).
+const FAR: (u16, &[u8]) = (50, &[0x05]);
+/// The router on port 0 that relays [`FAR`]'s broadcasts.
+const RELAY: &[u8] = &[10, 0, 0, 5, 0xBA, 0xC0];
+
 #[test]
 fn duplicates_are_kept_by_default() {
     let mut router = router(|_| {});
-    let first = global(UNCONFIRMED, None);
-    let looped = global(UNCONFIRMED, Some((1, NODE_A)));
-    for (port, source, frame) in [(0, NODE_A, &first), (1, R7, &looped), (0, NODE_A, &first)] {
+    let first = global(UNCONFIRMED, Some(FAR));
+    for (port, source) in [(0, RELAY), (1, R7), (0, RELAY)] {
+        let frame = &first;
         let (outcome, sent) =
             deliver_broadcast(&mut router, &mut Permissive, port, source, frame, at(1));
         assert!(matches!(outcome, Outcome::Local { .. }));
@@ -154,14 +163,13 @@ fn duplicates_are_kept_by_default() {
 #[test]
 fn a_looped_copy_within_the_ttl_is_dropped() {
     let mut router = dup_router();
-    // Node A's Who-Is, then the same come back round a loop through R7
-    // with node A as its origin.
-    let first = global(UNCONFIRMED, None);
-    let (outcome, sent) =
-        deliver_broadcast(&mut router, &mut Permissive, 0, NODE_A, &first, at(10));
+    // FAR's Who-Is, relayed on port 0, then the same come back round a
+    // loop through R7.
+    let first = global(UNCONFIRMED, Some(FAR));
+    let (outcome, sent) = deliver_broadcast(&mut router, &mut Permissive, 0, RELAY, &first, at(10));
     assert!(matches!(outcome, Outcome::Local { .. }));
     assert_eq!(sent.len(), 1);
-    let looped = global(UNCONFIRMED, Some((1, NODE_A)));
+    let looped = first.clone();
     let (outcome, sent) =
         deliver_broadcast(&mut router, &mut Permissive, 1, R7, &looped, at_ms(10_999));
     assert_eq!(outcome, Outcome::Discarded(Discard::Duplicate));
@@ -174,7 +182,7 @@ fn a_looped_copy_within_the_ttl_is_dropped() {
         &mut router,
         &mut Permissive,
         0,
-        NODE_A,
+        RELAY,
         &first,
         at_ms(11_500),
     );

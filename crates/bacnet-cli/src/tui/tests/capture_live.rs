@@ -47,7 +47,7 @@ fn filter(app: &mut App, text: &str) {
 async fn a_read_property_over_bip_shows_the_tapped_request_and_response() {
     let mut server = lab_server(4321).await;
     let target = server.local_mac().to_vec();
-    let mut client = crate::transport::build_bip_client(&plan(None).args)
+    let client = crate::transport::build_bip_client(&plan(None).args)
         .await
         .unwrap();
     let (sink, mut events) = EventSink::channel(EVENT_CHANNEL_CAPACITY);
@@ -83,7 +83,7 @@ async fn a_read_property_over_bip_shows_the_tapped_request_and_response() {
         directions,
         [Direction::Out, Direction::In, Direction::Out, Direction::In]
     );
-    let server_address = bacnet_ops::target::format_mac(&target);
+    let server_address = AddressStyle::Bip.format(&target);
     assert_eq!(frames[0].destination, server_address);
     assert_eq!(frames[1].source, server_address);
     let pdus: Vec<_> = frames

@@ -8,32 +8,53 @@
 //! takes no other; the registry's list of watches is a leaf. A watch is
 //! woken only once the entry's lock is let go ([`release`]).
 
-use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::task::Waker;
 use std::time::{Duration, SystemTime};
 
 use bacnet_client::client::{CovEvent, Station};
+use bacnet_types::MacAddr;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::sync::MutexExt;
 use tokio::sync::{broadcast, watch};
 use tokio::time::Instant;
 
 use super::control::{Core, Listener};
+use super::device::Known;
 use super::hub::{Phase, Snapshot, Source};
 use super::options::MAX_ROWS;
 use super::sample::{Sample, Via};
 pub(super) use super::slot::{Alias, DeviceSlot};
-use super::{Moved, Point, Why, dispatch};
+use super::{Moved, Point, PointOptions, Watched, Why, dispatch};
+use crate::client::batch::{When, when};
 use crate::device::{DeviceAddress, FollowKey, Followed};
 use crate::format::{PropertyError, RawRow};
+
+mod again;
+mod check;
+mod heard;
+mod outage;
+mod restarted;
+mod unproven;
+mod whose;
+pub(super) use check::{Checks, Verdict, by_increment, take_increment};
 
 /// One entry's state, shared by its scheduler, its leases and the
 /// dispatcher.
 pub(super) struct Shared {
     pub(super) point: Point,
     pub(super) process: u32,
+    /// Where the hub's first ask to watch the point falls among its
+    /// others: the earlier ranks first for a capped device's
+    /// subscriptions, among points of one priority (#3138).
+    pub(super) order: u64,
+    /// The highest priority a lease gave it ([`PointOptions::priority`]).
+    priority: AtomicU32,
+    /// The increment of its own it is subscribed with, if any
+    /// ([`PointOptions::cov_increment`]).
+    pub(super) increment: Option<f32>,
     state: Mutex<EntryState>,
     /// Carries the hub's counter at each change it signals.
     pub(super) signal: watch::Sender<u64>,
@@ -41,6 +62,8 @@ pub(super) struct Shared {
     pub(super) samples: broadcast::Sender<Sample>,
     /// Set once to stop the entry.
     stop: watch::Sender<bool>,
+    /// The last call that asked for a read of the point ([`again`]).
+    again: AtomicU64,
 }
 
 pub(super) struct EntryState {
@@ -58,9 +81,13 @@ pub(super) struct EntryState {
     /// Bounded by the rows, as only a row's property is merged, and emptied
     /// by each first read's fold.
     notified: HashMap<PropertyIdentifier, Instant>,
+    /// What a check read is judged against (#3137).
+    pub(super) reference: check::Reference,
     last_signal: Option<Instant>,
     /// A change waits for the end of the coalescing window.
     pending: bool,
+    /// The snapshot's restart is told to nobody yet ([`restarted`]).
+    untold: bool,
     /// The device's error for the whole object at the last read that
     /// failed so ([`Phase::Failed`]), for an update's `error`; `None` once
     /// a read answers, a notification carries the watched property, or a
@@ -81,8 +108,15 @@ pub(super) struct EntryState {
     /// instance is its own and never replaced: another is another device
     /// (`fixed`).
     pub(super) confirmed: bool,
+    /// Some of the snapshot's rows are from a device that hadn't named
+    /// itself, nor did since at that address: they may be another's.
+    doubtful: bool,
     /// The point follows `identity`, its own instance (#2795).
     fixed: bool,
+    /// The device didn't say whether it is the point's when it was last
+    /// asked, which is why the point is unreachable; the reason it had
+    /// before, if it had one, for as long as it says so ([`unproven`]).
+    unproven: Option<Option<Why>>,
     /// The note the point had before a claim of another device at its
     /// address put its own: given back once the claim is settled.
     held: Option<Option<String>>,
@@ -121,24 +155,39 @@ impl EntryState {
 impl Shared {
     /// The entry of `point`, watched at `at` (its own address, or where its
     /// followed device is): a following point's device is its instance
-    /// from the start, unconfirmed until the device names itself so.
-    pub(super) fn new(point: Point, process: u32, samples: usize, at: DeviceAddress) -> Self {
-        let follows = point.device.instance();
+    /// from the start, unconfirmed until the device names itself so. So is
+    /// that of a point that names it with its address, and nothing is taken
+    /// for its but what proves to be of that device (#3234).
+    pub(super) fn new(
+        (point, options): (Point, PointOptions),
+        (process, order): (u32, u64),
+        samples: usize,
+        at: DeviceAddress,
+    ) -> Self {
+        let named = point.device.instance();
+        let exact = point.device.exact().is_some();
         Self {
             point,
             process,
+            order,
+            priority: AtomicU32::new(options.priority),
+            increment: options.cov_increment,
             state: Mutex::new(EntryState {
                 snapshot: Snapshot::new(),
                 at,
                 target: None,
                 notified: HashMap::new(),
+                reference: check::Reference::default(),
                 last_signal: None,
                 pending: false,
+                untold: false,
                 failure: None,
                 wall: None,
-                identity: follows,
-                confirmed: false,
-                fixed: follows.is_some(),
+                identity: named,
+                confirmed: exact,
+                doubtful: false,
+                fixed: named.is_some(),
+                unproven: None,
                 held: None,
                 listeners: Vec::new(),
                 wakers: Vec::new(),
@@ -146,11 +195,35 @@ impl Shared {
             signal: watch::Sender::new(0),
             samples: broadcast::Sender::new(samples),
             stop: watch::Sender::new(false),
+            again: AtomicU64::new(0),
         }
     }
 
     pub(super) fn lock(&self) -> MutexGuard<'_, EntryState> {
         self.state.locked()
+    }
+
+    /// The highest priority a lease on it gave.
+    pub(super) fn priority(&self) -> u32 {
+        self.priority.load(Ordering::Relaxed)
+    }
+
+    /// A lease gave `priority`: whether that raised it.
+    pub(super) fn raise(&self, priority: u32) -> bool {
+        self.priority.fetch_max(priority, Ordering::Relaxed) < priority
+    }
+
+    /// What its subscription asks for: the point's own, but a property
+    /// subscription to an object watch's Present_Value when it carries an
+    /// increment of its own (#3138), which only SubscribeCOVProperty takes.
+    pub(super) fn sends(&self) -> Watched {
+        match (self.point.watched, self.increment) {
+            (Watched::Object, Some(_)) => Watched::Property {
+                property: PropertyIdentifier::PRESENT_VALUE,
+                index: None,
+            },
+            (watched, _) => watched,
+        }
     }
 
     pub(super) fn snapshot(&self) -> Snapshot {
@@ -167,8 +240,13 @@ impl Shared {
 
     /// Hand a sample to the leases that asked for samples, if any.
     pub(super) fn sample(&self, values: Result<Vec<RawRow>, String>, via: Via) {
+        self.sample_of(values, via, when());
+    }
+
+    /// The same, of values that `came` then.
+    fn sample_of(&self, values: Result<Vec<RawRow>, String>, via: Via, (at, time): When) {
         if self.samples.receiver_count() > 0 {
-            let _ = self.samples.send(Sample::new(values, via));
+            let _ = self.samples.send(Sample::at(values, via, at, time));
         }
     }
 
@@ -234,16 +312,19 @@ impl Shared {
         if leaves {
             return;
         }
-        let snapshot = &mut entry.snapshot;
-        let new_source = source.is_some() && snapshot.source != source;
-        if !new_source && snapshot.state == state && snapshot.note == note {
+        if matches!(state, Phase::Gone | Phase::Stopped) {
+            // Nothing settles a claim for it any more.
+            entry.held = None;
+        }
+        let new_source = source.is_some() && entry.snapshot.source != source;
+        if !new_source && entry.snapshot.state == state && *entry.own_note() == note {
             return;
         }
         if source.is_some() {
-            snapshot.source = source;
+            entry.snapshot.source = source;
         }
-        snapshot.state = state;
-        snapshot.note = note;
+        entry.snapshot.state = state;
+        *entry.own_note() = note;
         self.changed(&mut entry, seq, Duration::ZERO);
         release(entry);
     }
@@ -251,60 +332,6 @@ impl Shared {
     /// The address the point is watched at now.
     pub(super) fn at(&self) -> DeviceAddress {
         self.lock().at.clone()
-    }
-
-    /// The instance of the point's device: `found` when none was known, or
-    /// when the device itself named `found` (`confirmed`, an answer to a
-    /// request) and nothing it answered named the point's device before. A
-    /// following point's own instance is never replaced.
-    pub(super) fn learn(&self, found: Option<u32>, confirmed: bool) -> Option<u32> {
-        let mut entry = self.lock();
-        let take = match (entry.identity, found) {
-            (_, None) => false,
-            // Its own instance: the device's word confirms it, and no other
-            // replaces it.
-            (Some(own), Some(found)) if entry.fixed => {
-                entry.confirmed |= confirmed && own == found;
-                false
-            }
-            (None, Some(_)) => true,
-            (Some(_), Some(_)) => confirmed && !entry.confirmed,
-        };
-        if take {
-            entry.identity = found;
-            entry.confirmed = confirmed;
-        }
-        entry.identity
-    }
-
-    /// The instance of the point's device, if known.
-    pub(super) fn identity(&self) -> Option<u32> {
-        self.lock().identity
-    }
-
-    /// The point's device, when the device itself named it in an answer.
-    pub(super) fn confirmed(&self) -> Option<u32> {
-        let entry = self.lock();
-        entry.identity.filter(|_| entry.confirmed)
-    }
-
-    /// The device at the address named itself `found`: the point's device
-    /// from now on unless the device itself had named another for it, or
-    /// the point follows another, which is returned (another device is
-    /// there now).
-    pub(super) fn named(&self, found: u32, confirm: bool) -> Option<u32> {
-        let mut entry = self.lock();
-        match entry.identity {
-            Some(own) if own != found && (entry.confirmed || entry.fixed) => Some(own),
-            own => {
-                if own != Some(found) {
-                    entry.confirmed = false;
-                }
-                entry.identity = Some(found);
-                entry.confirmed |= confirm;
-                None
-            }
-        }
     }
 
     /// Note why the point's values may be held, keeping the note it had,
@@ -334,9 +361,11 @@ impl Shared {
 
     /// Give the watch up `why` at its address, unless it stopped: its
     /// notifications are no longer taken (nothing from its address is the
-    /// point's now), and a point given up before takes the newer reason. A
-    /// pinned point is [`Phase::Gone`]; a following one
-    /// [`Phase::Unreachable`] while the hub looks for its device (#2795).
+    /// point's now), and a point given up before takes the newer reason, or
+    /// the newer `note` for the same one. A pinned point is [`Phase::Gone`];
+    /// a following one [`Phase::Unreachable`] while the hub looks for its
+    /// device (#2795), as is one that names its instance with its address,
+    /// which waits for the device there (#3234).
     pub(super) fn gone(&self, seq: &AtomicU64, why: Why, note: String) {
         let phase = match self.point.device.instance() {
             Some(_) => Phase::Unreachable,
@@ -345,15 +374,20 @@ impl Shared {
         let mut entry = self.lock();
         entry.target = None;
         let snapshot = &entry.snapshot;
-        let same = snapshot.state == phase && snapshot.why.as_ref() == Some(&why);
-        if same || snapshot.state == Phase::Stopped {
+        let same = (snapshot.state, snapshot.why.as_ref()) == (phase, Some(&why));
+        if (same && snapshot.note.as_ref() == Some(&note)) || snapshot.state == Phase::Stopped {
             return;
         }
         // Values read before another device was found at the address may
-        // be that device's: none is kept as the point's.
-        if matches!(why, Why::Replaced { .. }) {
-            entry.snapshot.rows.clear();
-            entry.failure = None;
+        // be that device's: none is kept as the point's. Nor are those of a
+        // following point that ran with no answer naming its device.
+        match why {
+            Why::Replaced { .. } => entry.drop_rows(),
+            Why::Unconfirmed if !entry.confirmed => {
+                entry.failure = None;
+                entry.drop_doubtful();
+            }
+            _ => {}
         }
         // A claim's note held back is no longer the point's.
         entry.held = None;
@@ -361,6 +395,7 @@ impl Shared {
         snapshot.state = phase;
         snapshot.why = Some(why);
         snapshot.note = Some(note);
+        entry.unproven = None;
         self.changed(&mut entry, seq, Duration::ZERO);
         release(entry);
     }
@@ -374,9 +409,9 @@ impl Shared {
 
     /// The hub follows the point's device from `from` to `to` (#2795):
     /// nothing from `from` is the point's from now on, and it starts again
-    /// at `to`, keeping its values (the same device) and its subscriber
-    /// process identifier. Signalled at once. Called under the table's
-    /// lock.
+    /// at `to`, keeping its subscriber process identifier and its values (the
+    /// same device), unless the one that gave them there never said which it
+    /// was. Signalled at once. Called under the table's lock.
     pub(super) fn handed(&self, seq: &AtomicU64, from: &DeviceAddress, to: &DeviceAddress) {
         let mut entry = self.lock();
         if entry.snapshot.state == Phase::Stopped {
@@ -385,6 +420,7 @@ impl Shared {
         entry.at = to.clone();
         entry.target = None;
         entry.held = None;
+        entry.drop_doubtful();
         entry.confirmed = false;
         entry.notified.clear();
         let moved = Moved {
@@ -411,6 +447,7 @@ impl Shared {
     /// its device's address answers for its instance again.
     pub(super) fn revive(&self, seq: &AtomicU64) {
         let mut entry = self.lock();
+        entry.unproven = None;
         let snapshot = &mut entry.snapshot;
         snapshot.state = Phase::Starting;
         snapshot.source = None;
@@ -438,13 +475,19 @@ impl Shared {
     /// it before its answer to the read, so the read wins. A datagram
     /// reordered past that answer can at worst leave the read's value
     /// shown until the next change. The notes are then dropped: a later
-    /// start's read is newer than all of them.
+    /// start's read is newer than all of them. What it keeps of the watched
+    /// property is what check reads are judged against from then
+    /// ([`check::Reference`], #3137).
+    ///
+    /// The values `came` then, which is earlier than now if a proof of their
+    /// device had to follow (#3234).
     pub(super) fn read(
         &self,
         seq: &AtomicU64,
         rows: Vec<RawRow>,
         poll: bool,
         first_at: Option<Instant>,
+        came: When,
     ) {
         let mut guard = self.lock();
         if guard.ended() {
@@ -458,14 +501,14 @@ impl Shared {
                     .filter(|(p, _)| !state.notified.get(p).is_some_and(|n| *n >= at))
                     .cloned()
                     .collect();
-                fold(&mut state.snapshot.rows, &kept);
+                state.reference.first(self.point.property().0, &kept);
+                state.answered(&kept);
                 state.notified.clear();
             }
-            None => fold(&mut state.snapshot.rows, &rows),
+            None => state.answered(&rows),
         }
-        state.snapshot.updated = Some(Instant::now());
-        state.wall = Some(SystemTime::now());
-        state.snapshot.state = Phase::Live;
+        state.updated(came);
+        state.lives(poll);
         state.snapshot.via = Some(if poll { Via::Poll } else { Via::First });
         state.failure = None;
         if poll {
@@ -475,7 +518,7 @@ impl Shared {
         self.changed(state, seq, Duration::ZERO);
         release(guard);
         if poll {
-            self.sample(Ok(rows), Via::Poll);
+            self.sample_of(Ok(rows), Via::Poll, came);
         }
     }
 }
@@ -489,7 +532,7 @@ pub(super) struct FirstSample<'a> {
     pub(super) values: Option<Result<Vec<RawRow>, String>>,
     /// When the read ended: the sample keeps that time, so a notification
     /// that came in meanwhile still sorts after it.
-    pub(super) read_at: (Instant, SystemTime),
+    pub(super) read_at: When,
 }
 
 impl Drop for FirstSample<'_> {
@@ -541,8 +584,12 @@ impl Drop for Running {
 /// watch is gone; their wakers wait for [`release`].
 fn post(state: &mut EntryState) {
     let EntryState {
-        listeners, wakers, ..
+        listeners,
+        wakers,
+        untold,
+        ..
     } = state;
+    *untold = false;
     listeners.retain(|listener| listener.post(wakers));
 }
 
@@ -550,6 +597,9 @@ fn post(state: &mut EntryState) {
 pub(super) struct Arrival {
     pub(super) shared: Arc<Shared>,
     pub(super) running: Running,
+    /// When the device last restarted, as far as was known where the point
+    /// comes from (#3233).
+    pub(super) restarted: Option<Known>,
 }
 
 /// Where the hub follows one instance on one network (#2795), for its
@@ -572,13 +622,27 @@ pub(super) struct Table {
     pub(super) entries: HashMap<Point, Slot>,
     pub(super) by_process: HashMap<u32, Arc<Shared>>,
     pub(super) devices: HashMap<DeviceAddress, Arc<DeviceSlot>>,
+    /// The schedulers of the points that name an instance with their
+    /// address, by both ([`place`](super::place)).
+    pub(super) exact: BTreeMap<(DeviceAddress, u32), Arc<DeviceSlot>>,
+    /// The router the last announcement from each network with a watched
+    /// device came through ([`ways`](super::ways)).
+    pub(super) routers: HashMap<u16, Option<MacAddr>>,
+    /// A device answered by another way than that since.
+    pub(super) strayed: Arc<AtomicBool>,
     /// Where the hub follows each instance its following points follow.
     pub(super) follows: HashMap<FollowKey, Follow>,
     /// The addresses whose points are given up for another device there,
     /// by the instance given up: one announcing itself anywhere else tells
     /// those schedulers to look for it there (#2603).
     pub(super) replaced: HashMap<u32, BTreeSet<DeviceAddress>>,
+    /// The subscriptions a scheduler that ended may have left on its
+    /// device, by subscriber process, each until it lapses: the next
+    /// scheduler there counts them against a cap (#3138).
+    pub(super) lapsing: HashMap<(DeviceAddress, Option<u32>), BTreeMap<u32, Instant>>,
     pub(super) next_process: u32,
+    /// The next entry's [`Shared::order`].
+    pub(super) next_order: u64,
     pub(super) shut: bool,
 }
 
@@ -625,6 +689,8 @@ impl Table {
 pub(super) struct Registry {
     pub(super) table: Mutex<Table>,
     pub(super) seq: AtomicU64,
+    /// Counts the calls that asked for reads ([`again`]).
+    calls: AtomicU64,
     pub(super) lagged: AtomicU64,
     /// COV-multiple notifications the receiver left alone
     /// ([`HubStats::cov_multiple_ignored`](super::hub::HubStats::cov_multiple_ignored)).
@@ -657,6 +723,9 @@ pub(super) struct Registry {
     /// on for a move: a test adds a point in that window.
     #[cfg(test)]
     pub(super) before_move: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// How often the hub's schedulers went round their loops (#3188).
+    #[cfg(test)]
+    pub(super) turns: super::test_lab::Turns,
 }
 
 impl Registry {
@@ -671,12 +740,18 @@ impl Registry {
                 entries: HashMap::new(),
                 by_process: HashMap::new(),
                 devices: HashMap::new(),
+                exact: BTreeMap::new(),
+                routers: HashMap::new(),
+                strayed: Arc::default(),
                 follows: HashMap::new(),
                 replaced: HashMap::new(),
+                lapsing: HashMap::new(),
                 next_process: first_process,
+                next_order: 0,
                 shut: false,
             }),
             seq: AtomicU64::new(0),
+            calls: AtomicU64::new(0),
             lagged: AtomicU64::new(0),
             cov_multiple_ignored: AtomicU64::new(0),
             foreign: AtomicU64::new(0),
@@ -692,6 +767,8 @@ impl Registry {
             before_end: Mutex::new(None),
             #[cfg(test)]
             before_move: Mutex::new(None),
+            #[cfg(test)]
+            turns: super::test_lab::Turns::default(),
         }
     }
 
@@ -720,94 +797,12 @@ impl Registry {
             // Where the point is watched now: its scheduler there takes it
             // or hands it on under this lock, so the address and the
             // scheduler agree.
-            let device = table.devices.get(&shared.at()).cloned();
+            let device = table.slot_of(shared);
             drop(table);
             shared.stop();
             if let Some(device) = device {
                 device.wake.notify_one();
             }
-        }
-    }
-
-    /// A handle following `instance` moved it from `from` to `to`: tell
-    /// the scheduler of the device at `from`, if it has one.
-    pub(super) fn moved(&self, instance: u32, from: &DeviceAddress, to: DeviceAddress) {
-        let device = self.table().devices.get(from).cloned();
-        if let Some(device) = device {
-            *device.moved.locked() = Some((instance, to));
-            device.wake.notify_one();
-        }
-    }
-
-    /// A device at `at` announced itself as `instance`, by an I-Am the
-    /// table took at `when`: tell that address's scheduler, if it has one,
-    /// and those that gave points up for `instance` at another address.
-    pub(super) fn announced(
-        &self,
-        at: &DeviceAddress,
-        instance: u32,
-        when: Option<std::time::Instant>,
-    ) {
-        let (device, others) = {
-            let table = self.table();
-            let others: Vec<Arc<DeviceSlot>> = table
-                .replaced
-                .get(&instance)
-                .into_iter()
-                .flatten()
-                .filter(|address| *address != at)
-                .filter_map(|address| table.devices.get(address).cloned())
-                .collect();
-            (table.devices.get(at).cloned(), others)
-        };
-        if let Some(device) = device
-            && device.hear(instance, when)
-        {
-            device.wake.notify_one();
-        }
-        for other in others {
-            other.elsewhere(instance);
-            other.wake.notify_one();
-        }
-    }
-
-    /// The device at `at`, `instance`, said it restarted.
-    pub(super) fn restarted(&self, at: &DeviceAddress, instance: u32) {
-        let device = self.table().devices.get(at).cloned();
-        if let Some(device) = device.filter(|device| device.restarted(instance)) {
-            device.wake.notify_one();
-        }
-    }
-
-    /// Points at `at` are given up for another device there: `instance`
-    /// announcing itself elsewhere is told to `at`'s scheduler.
-    pub(super) fn index_replaced(&self, instance: u32, at: &DeviceAddress) {
-        let mut table = self.table();
-        table
-            .replaced
-            .entry(instance)
-            .or_default()
-            .insert(at.clone());
-    }
-
-    /// `at` has no point given up for `instance` any more (`None`: for any).
-    pub(super) fn unindex_replaced(&self, instance: Option<u32>, at: &DeviceAddress) {
-        let mut table = self.table();
-        table.replaced.retain(|known, addresses| {
-            if instance.is_none_or(|instance| instance == *known) {
-                addresses.remove(at);
-            }
-            !addresses.is_empty()
-        });
-    }
-
-    /// Announcements may have been missed (the receiver fell behind): every
-    /// scheduler reads the discovery table at its address again.
-    pub(super) fn missed(&self) {
-        let devices: Vec<Arc<DeviceSlot>> = self.table().devices.values().cloned().collect();
-        for device in devices {
-            device.miss();
-            device.wake.notify_one();
         }
     }
 
@@ -824,7 +819,7 @@ impl Registry {
         let (shared, device) = {
             let table = self.table();
             let shared = Arc::clone(table.by_process.get(&process)?);
-            let device = table.devices.get(&shared.at()).cloned();
+            let device = table.slot_of(&shared);
             (shared, device)
         };
         let identity = {
@@ -856,6 +851,9 @@ impl Registry {
             }
             return None;
         }
+        if let Some(device) = device.filter(|device| device.exact.is_some()) {
+            device.named();
+        }
         let mut state = shared.lock();
         if state.identity != identity
             || !dispatch::belongs(&shared.point, state.target.as_ref(), event, own)
@@ -872,6 +870,9 @@ impl Registry {
             self.property_flags,
             received,
         );
+        if !merged.is_empty() {
+            state.valued();
+        }
         let now = Instant::now();
         let watched = shared.point.property().0;
         for (property, _) in &merged {
@@ -882,11 +883,19 @@ impl Registry {
                 state.failure = None;
             }
         }
+        state.reference.notified(watched, &merged);
         state.snapshot.notifications += 1;
         state.snapshot.updated = Some(now);
         state.wall = Some(SystemTime::now());
         state.snapshot.via = Some(Via::Notification);
-        let due = shared.changed(&mut state, &self.seq, self.coalesce);
+        // Its value is current again, which listeners are told at once, as of
+        // any change of state.
+        let valued = merged.iter().any(|(property, _)| *property == watched);
+        let window = match valued && state.restored() {
+            true => Duration::ZERO,
+            false => self.coalesce,
+        };
+        let due = shared.changed(&mut state, &self.seq, window);
         release(state);
         if !merged.is_empty() {
             shared.sample(Ok(merged), Via::Notification);

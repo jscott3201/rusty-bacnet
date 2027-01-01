@@ -30,7 +30,9 @@ use tokio::time::{Instant, MissedTickBehavior};
 ///
 /// A Timer that expires in the pass leaves the writes its transition makes
 /// (#2206). They are taken under the pass's guard, as a write's runs are,
-/// and started through `runner` once the guard is dropped.
+/// and started through `runner` once the guard is dropped. So are the
+/// forwards of held Audit notifications the pass stored in the server's
+/// Audit Log sink (#3088).
 ///
 /// It wakes once a second, at the earliest deadline it gathered, and when an
 /// object arms a deadline in a write (`MonotonicClocks::deadline_armed`), so
@@ -67,7 +69,7 @@ pub(super) fn spawn_binary_lighting_operation_task<T: TransportPort + 'static>(
                 }
                 let now = Instant::now().saturating_duration_since(monotonic_origin);
                 let mut settle = Settle::default();
-                let (changed, sampled, runs) = {
+                let (changed, sampled, runs, held_forward) = {
                     let mut database = fanout.db.write().await;
                     let database = &mut *database;
                     // Sampling first steps each due schedule, so the deadlines
@@ -138,10 +140,16 @@ pub(super) fn spawn_binary_lighting_operation_task<T: TransportPort + 'static>(
                         crate::command_lists::TakenRuns::take(&fanout.db, database, &advanced);
                     let (db, table) = (&fanout.db, &fanout.cov_table);
                     let sampled = sampled.finish(db, database, table, &mut transition).await;
-                    (changed, sampled, runs)
+                    // Held Audit notifications the pass stored, owed their
+                    // parent log (#3088).
+                    let held_forward = fanout.held_audit_forward(database);
+                    (changed, sampled, runs, held_forward)
                 };
 
                 runner.start(runs);
+                if let Some(forward) = held_forward {
+                    fanout.start_audit_forward(forward);
+                }
                 // The samples' fanout, then each changed object's from its
                 // frozen copy, behind the pass's event notifications.
                 tail.hand_off(settle, sampled, changed).await;

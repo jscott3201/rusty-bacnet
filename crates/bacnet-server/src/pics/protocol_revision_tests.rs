@@ -260,30 +260,6 @@ async fn the_server_pics_and_the_served_device_state_the_identitys_claim() {
     }
 }
 
-/// A PICS configuration that declares BACnet/SC is refused beside a claim
-/// of 24, with the refusal a start on that link gives; other links take
-/// any claim (#2852).
-#[test]
-fn a_pics_configuration_is_checked_against_the_claim() {
-    use crate::pics::DataLinkSupport;
-    let secure = PicsConfig {
-        data_link_layers: vec![DataLinkSupport::BipV4, DataLinkSupport::BacnetSc],
-        ..PicsConfig::default()
-    };
-    secure.check_claim(ProtocolRevision::R22).unwrap();
-    secure.check_claim(ProtocolRevision::R23).unwrap();
-    assert_eq!(
-        secure.check_claim(ProtocolRevision::R24),
-        Err(RevisionError::SecureConnectPort {
-            claimed: ProtocolRevision::R24,
-            highest: ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT,
-        })
-    );
-    PicsConfig::default()
-        .check_claim(ProtocolRevision::HIGHEST)
-        .unwrap();
-}
-
 /// A database or a Device of another claim than the identity's refuses the
 /// start, naming both revisions (#2846).
 #[tokio::test]
@@ -339,11 +315,13 @@ async fn a_start_refuses_a_database_or_device_of_another_claim() {
     .unwrap();
 }
 
-/// A device on a BACnet/SC link can't claim revision 24 yet (#2852): the
-/// start refuses it, naming the highest claim such a device can make, and
-/// hands the database back. Any other link takes every step.
+/// Any link takes every step of the ladder for a device with no BACnet/SC
+/// port, but a BACnet/SC link: from 24 its certificates are changed through
+/// its port (#2852), so the start refuses a database without one, and
+/// hands it back. What such a port then needs is
+/// `server/sc_port_claim_tests.rs`'s.
 #[tokio::test]
-async fn a_start_refuses_a_claim_of_24_on_a_secure_connect_link() {
+async fn a_secure_connect_link_at_24_needs_its_network_port() {
     use bacnet_types::data_link::DataLink;
     for link in [DataLink::Sc, DataLink::Bip, DataLink::Mstp] {
         for &claimed in ProtocolRevision::LADDER {
@@ -355,13 +333,10 @@ async fn a_start_refuses_a_claim_of_24_on_a_secure_connect_link() {
                 .await;
             if link == DataLink::Sc && claimed > ProtocolRevision::R23 {
                 let (error, db) = started.err().expect("refused").into_parts();
+                let said = error.to_string();
                 assert!(
-                    matches!(
-                        error,
-                        Error::Revision(RevisionError::SecureConnectPort { claimed: c, highest })
-                            if c == claimed && highest == ProtocolRevision::R23
-                    ),
-                    "{error:?}"
+                    said.contains("needs the link's Network Port object"),
+                    "{said}"
                 );
                 assert!(db.is_some(), "the database comes back");
             } else {

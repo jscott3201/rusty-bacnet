@@ -34,8 +34,8 @@ async fn bbmd_client() -> BACnetClient<BipTransport> {
 
 #[tokio::test]
 async fn bip_client_transport_counters_change_after_a_read_bdt_exchange() {
-    let mut bbmd = bbmd_client().await;
-    let mut client = BACnetClient::bip_builder()
+    let bbmd = bbmd_client().await;
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .apdu_timeout_ms(2000)
@@ -82,10 +82,10 @@ async fn bip_client_transport_counters_change_after_a_read_bdt_exchange() {
 
 #[tokio::test]
 async fn any_transport_bip_variant_runs_the_bbmd_helpers_against_an_in_process_bbmd() {
-    let mut bbmd = bbmd_client().await;
+    let bbmd = bbmd_client().await;
     let bbmd_mac = bbmd.local_mac().to_vec();
     let transport = BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST);
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(AnyTransport::from(transport))
         .apdu_timeout_ms(2000)
         .build()
@@ -129,7 +129,7 @@ async fn any_transport_bip_variant_runs_the_bbmd_helpers_against_an_in_process_b
 async fn bbmd_helpers_on_a_non_bip_any_transport_fail_typed_before_sending() {
     let (ours, mut peer) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
     let mut peer_rx = peer.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(AnyTransport::Loopback(ours))
         .build()
         .await
@@ -174,7 +174,7 @@ async fn a_bip6_client_with_a_foreign_registration_registers_at_start() {
     let bbmd = tokio::net::UdpSocket::bind((Ipv6Addr::LOCALHOST, 0))
         .await
         .unwrap();
-    let mut client = BACnetClient::bip6_builder()
+    let client = BACnetClient::bip6_builder()
         .interface(Ipv6Addr::LOCALHOST)
         .port(0)
         .device_instance(0x12_3456)

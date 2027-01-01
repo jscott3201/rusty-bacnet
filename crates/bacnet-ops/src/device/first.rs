@@ -14,15 +14,19 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
+use bacnet_client::host::device_table_full_for;
 use bacnet_services::who_is::DeviceInstanceRange;
 use bacnet_transport::port::TransportPort;
+// The discovery table's clock, which is Tokio's: a paused test clock moves it.
+use bacnet_transport::runtime_clock::now;
 use tokio::sync::OwnedMutexGuard;
 
 use super::DeviceAddress;
 use super::confirm::{Answer, every, left_silence, over_cap, placed};
 use super::follow::{FollowKey, Joining, keep_room};
+use super::raw_place::alone;
 use super::resolve::SETTLE;
-use crate::client::{Client, RESOLVE_WAIT, ResolveScope, Scope, lock};
+use crate::client::{Client, ResolveScope, Scope, lock};
 use crate::error::OpsError;
 
 /// The turns of the resolutions of each instance, by follow key, while one
@@ -35,6 +39,13 @@ pub(crate) type Resolving = HashMap<FollowKey, Weak<tokio::sync::Mutex<Option<In
 /// went out, set by the resolution that sent one once its settle time is
 /// over, so one cancelled before that leaves the next its own.
 pub(super) type Turn = OwnedMutexGuard<Option<Instant>>;
+
+/// When the Who-Is whose answers a resolution that began at `since` goes by
+/// went out, by its `turn`: its own, or the one it shared. `since` when it
+/// sent and shared none.
+fn asked_at(turn: &Turn, since: Instant) -> Instant {
+    turn.map_or(since, |sent| sent.max(since))
+}
 
 /// Where a watch hub's following point stands after its place is settled
 /// ([`Client::settle_place`]).
@@ -51,13 +62,17 @@ pub(crate) enum Settled {
     /// The Who-Is for the instance couldn't be sent: nothing settled the
     /// place, so nothing is watched there.
     Unsent,
-    /// The discovery table was full once the Who-Is settled: the device's
-    /// own claim may have been dropped, so nothing is watched there.
+    /// The discovery table was full once the Who-Is settled, and had no
+    /// row left for an answer to it: the device's own claim may have been
+    /// dropped, so nothing is watched there.
     TableFull,
 }
 
 impl<T: TransportPort + 'static> Client<T> {
     /// The turn of one resolution of `key`'s instance; the others wait.
+    /// One among requests kept together (#3231) doesn't: the resolution
+    /// that runs may itself wait for the device they hold. It goes beside
+    /// it, as if alone.
     pub(super) async fn resolving(&self, key: FollowKey) -> Turn {
         let gate = {
             let mut gates = lock(&self.shared.resolving);
@@ -71,6 +86,12 @@ impl<T: TransportPort + 'static> Client<T> {
                 }
             }
         };
+        if crate::limits::kept_together() {
+            if let Ok(turn) = gate.try_lock_owned() {
+                return turn;
+            }
+            return Arc::new(tokio::sync::Mutex::new(None)).lock_owned().await;
+        }
         gate.lock_owned().await
     }
 
@@ -94,55 +115,6 @@ impl<T: TransportPort + 'static> Client<T> {
             return SETTLE;
         }
         self.resolve_wait().map_or(SETTLE, |wait| wait.max(SETTLE))
-    }
-
-    /// The window during which a placement of `instance` at `address`, with
-    /// what each claim `asked` answered, by a resolution that began at
-    /// `since`, stays provisional (#2824): for one on a lone claim not
-    /// registered by hand, from `since` until the resolve wait after now,
-    /// as a device slower than the settle time may claim the instance
-    /// elsewhere yet.
-    pub(super) async fn provisional(
-        &self,
-        instance: u32,
-        address: &DeviceAddress,
-        asked: &[(DeviceAddress, Answer)],
-        since: Instant,
-    ) -> Option<(Instant, Instant)> {
-        if asked.len() != 1 || self.registered(address, instance).await {
-            return None;
-        }
-        let window = self.resolve_wait().unwrap_or(RESOLVE_WAIT);
-        Some((since, now() + window))
-    }
-
-    /// Place `key`'s instance (named on `named`) again, for a write through
-    /// handles whose place lost its confirmation ([`Place::provisional`]),
-    /// as a new handle is placed, under the instance's turn: it never moves
-    /// the handles.
-    ///
-    /// # Errors
-    ///
-    /// As a new handle's placement: [`OpsError::Ambiguous`] when another
-    /// address answers as the instance too, [`OpsError::NotConfirmed`] when
-    /// the device at the handles' place doesn't.
-    ///
-    /// [`Place::provisional`]: super::follow::Place
-    pub(super) async fn reconfirm(
-        &self,
-        key: FollowKey,
-        named: Option<u16>,
-    ) -> Result<(), OpsError> {
-        let since = now();
-        let mut turn = self.resolving(key).await;
-        if let Joining::Ask(live) = self.joining(key).await {
-            let (address, asked) = self
-                .resolve_claims((key, named), live, (&mut turn, since))
-                .await?;
-            let provisional = self.provisional(key.1, &address, &asked, since).await;
-            self.place_confirmed(key, address, &asked, provisional)?;
-        }
-        Ok(())
     }
 
     /// Whether any of `claims` is [`registered`](Self::registered) for
@@ -230,18 +202,27 @@ impl<T: TransportPort + 'static> Client<T> {
     /// claims alone are asked, and no Who-Is is sent. A claim whose device
     /// confirmed it before, or a row registered by hand, isn't asked again;
     /// over [`MAX_ASKED`](super::MAX_ASKED) claims, only a row registered by
-    /// hand places it.
+    /// hand places it. `claims` are all that the discovery table has, on
+    /// `network` where the device is named on one: another that it has by
+    /// the end came meanwhile, and is told of rather than asked (#3268).
     ///
     /// # Errors
     ///
     /// As [`placed`]: [`OpsError::NotConfirmed`] for one claim that didn't
-    /// confirm it, [`OpsError::Ambiguous`] for several.
+    /// confirm it, [`OpsError::Ambiguous`] for several, or for the one that
+    /// did and a claim that isn't among them; [`OpsError::TableFull`] when
+    /// the table had no room for such a claim.
     pub async fn confirm_among(
         &self,
         instance: u32,
+        network: Option<u16>,
         claims: &[DeviceAddress],
     ) -> Result<DeviceAddress, OpsError> {
-        self.confirm(instance, claims, None).await.0
+        let since = now();
+        let at = self.confirm(instance, claims, None).await.0?;
+        let named = (instance, network);
+        alone(self.low_level(), named, (&at, claims.iter()), since).await?;
+        Ok(at)
     }
 
     /// The instance the device at `address` confirmed to one of this
@@ -269,7 +250,8 @@ impl<T: TransportPort + 'static> Client<T> {
     /// ([`settle_time`](Self::settle_time)); with no claim at all, the
     /// resolve wait for a first answer ([`Client::find_instance`]). An
     /// answer only remembered sends it all the same. Settled with the
-    /// discovery table full, it fails as [`OpsError::TableFull`]. Then
+    /// discovery table full, and no row left there for an answer to it
+    /// (#2833), it fails as [`OpsError::TableFull`]. Then
     /// [`confirm`](Self::confirm). With what each claim answered.
     pub(super) async fn resolve_claims(
         &self,
@@ -282,11 +264,14 @@ impl<T: TransportPort + 'static> Client<T> {
         let known = live.and_then(|(here, answer)| Some((here, answer?)));
         let mut claims = self.claims_and(instance, network, held.as_ref()).await;
         if !self.any_registered(&claims, instance).await {
-            let looked = self.look_once((key, named), &claims, (turn, since)).await;
-            // A full table drops an I-Am from an address it holds no row
-            // for: the device's own answer may be missing from the claims.
+            let looked = self
+                .look_once((key, named), &claims, (&mut *turn, since))
+                .await;
+            // A full table keeps room for the answers to a Who-Is for one
+            // instance (#2833), but not without end: with none left, the
+            // device's own answer may be missing from the claims.
             if matches!(looked, Ok(()) | Err(OpsError::UnknownDevice { .. }))
-                && self.low_level().device_table_full()
+                && device_table_full_for(self.low_level(), instance, asked_at(turn, since))
             {
                 return Err(OpsError::TableFull { instance });
             }
@@ -314,7 +299,8 @@ impl<T: TransportPort + 'static> Client<T> {
     ///
     /// The send's own, when the Who-Is couldn't be sent: no claim is asked
     /// then. With no claim, [`OpsError::UnknownDevice`] when nothing
-    /// answered. Its caller checks the discovery table isn't full after.
+    /// answered. Its caller checks after that the discovery table had room
+    /// for the answers.
     async fn look_once(
         &self,
         (key, named): (FollowKey, Option<u16>),
@@ -380,8 +366,8 @@ impl<T: TransportPort + 'static> Client<T> {
     /// hub's own reads move its points. It counts as settled only once
     /// this ends: a start cancelled meanwhile leaves the next to settle it.
     /// A Who-Is that couldn't be sent settles nothing ([`Settled::Unsent`]),
-    /// nor does one settled with the discovery table full
-    /// ([`Settled::TableFull`]).
+    /// nor does one settled with the discovery table full and no row left
+    /// there for an answer to it ([`Settled::TableFull`]).
     pub(crate) async fn settle_place(&self, key: FollowKey, here: &DeviceAddress) -> Settled {
         let since = now();
         let mut turn = self.resolving(key).await;
@@ -402,25 +388,26 @@ impl<T: TransportPort + 'static> Client<T> {
         }
         let (network, instance) = key;
         let claims = self.claims_and(instance, network, Some(here)).await;
-        if !self.any_registered(&claims, instance).await
-            && let Err(error) = self
+        if !self.any_registered(&claims, instance).await {
+            let looked = self
                 .look_once((key, key.0), &claims, (&mut turn, since))
-                .await
-        {
-            tracing::warn!("looking for device {instance} before watching it at {here}: {error}");
-            return Settled::Unsent;
-        }
-        if self.low_level().device_table_full() {
-            return Settled::TableFull;
+                .await;
+            if let Err(error) = looked {
+                tracing::warn!(
+                    "looking for device {instance} before watching it at {here}: {error}"
+                );
+                return Settled::Unsent;
+            }
+            if device_table_full_for(self.low_level(), instance, asked_at(&turn, since)) {
+                return Settled::TableFull;
+            }
         }
         let settled = if self.claims_and(instance, network, Some(here)).await == [here.clone()] {
             Settled::Open
         } else {
-            let resolved = self
-                .resolve_claims((key, key.0), live, (&mut turn, since))
+            let placed = self
+                .place_by_asking((key, key.0), live, (&mut turn, since))
                 .await;
-            let placed = resolved
-                .and_then(|(address, asked)| self.place_confirmed(key, address, &asked, None));
             match placed {
                 Ok(place) if self.place_of(&place) == *here => Settled::Here,
                 Err(OpsError::Ambiguous { .. }) => Settled::Ambiguous,
@@ -431,9 +418,4 @@ impl<T: TransportPort + 'static> Client<T> {
         lock(&place).settled = true;
         settled
     }
-}
-
-/// Now on the discovery table's clock, which is tokio's.
-fn now() -> Instant {
-    tokio::time::Instant::now().into_std()
 }

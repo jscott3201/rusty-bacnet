@@ -59,7 +59,6 @@ pub use event_information::{
     handle_get_event_information, handle_get_event_information_configured,
 };
 #[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
 pub use event_information::{
     handle_get_event_information_configured_reading_every_object,
     handle_get_event_information_with_budget,

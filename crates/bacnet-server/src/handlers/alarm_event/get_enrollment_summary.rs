@@ -17,7 +17,7 @@
 
 use super::super::*;
 use bacnet_objects::event::{EnrollmentSummaryCapability, EventTransition};
-use bacnet_objects::notification_class::resolve_enrollment_summary_class_internal;
+use bacnet_objects::host::resolve_enrollment_summary_class;
 use bacnet_objects::property_metadata::has_property;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_services::enrollment_summary::{
@@ -186,7 +186,7 @@ fn visit_entries<E: From<Error>>(
         {
             continue;
         }
-        let class_projection = resolve_enrollment_summary_class_internal(
+        let class_projection = resolve_enrollment_summary_class(
             db,
             notification_class,
             transition,

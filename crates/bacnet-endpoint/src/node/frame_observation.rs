@@ -1,0 +1,78 @@
+//! Observation of the node's own link, without another socket or reader.
+
+use super::Node;
+use bacnet_transport::port::TransportPort;
+use bacnet_transport::tap::FrameTapReceiver;
+
+impl<T: TransportPort + 'static> Node<T> {
+    /// Subscribe to raw frames on the node's own link.
+    ///
+    /// Returns `None` outside the running state or when the link gave no
+    /// tap ([`link`](Self::link)). Each receiver has its own bounded queue; full queues
+    /// discard new frames and count them in [`FrameTapReceiver::dropped`].
+    /// The receiver does not keep the transport alive. As with the transport's
+    /// tap, stopping alone does not end it: drop it when observation is over.
+    pub fn frames(&self, capacity: usize) -> Option<FrameTapReceiver> {
+        self.is_running()
+            .then(|| {
+                self.link
+                    .frame_tap
+                    .as_ref()
+                    .map(|tap| tap.subscribe_with_capacity(capacity))
+            })
+            .flatten()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+
+    use bacnet_test_support::bounded;
+    use bacnet_transport::loopback::LoopbackTransport;
+    use bacnet_transport::tap::{TapDirection, TapPeer};
+
+    use bacnet_transport::link::{BipLink, Prebuilt};
+
+    use crate::node::Node;
+
+    /// A B/IP link's node hands out receivers on its own socket's tap
+    /// while it runs, malformed datagrams included, and none before start
+    /// or after stop. Real UDP on loopback, so real time.
+    #[tokio::test]
+    async fn a_running_bip_node_observes_its_own_socket() {
+        let mut node = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST))
+            .silent_client()
+            .build()
+            .await
+            .unwrap();
+        assert!(node.frames(4).is_none(), "not started");
+        node.start().await.unwrap();
+        let mut frames = node.frames(4).expect("running");
+        let to = node.bip_local_address().unwrap();
+        let peer = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        peer.send_to(b"not a BVLL message", SocketAddr::V4(to))
+            .unwrap();
+        let frame = bounded(frames.recv()).await.unwrap();
+        assert_eq!(frame.direction, TapDirection::Inbound);
+        assert_eq!(frame.peer, TapPeer::Udp(peer.local_addr().unwrap()));
+        assert_eq!(&frame.bytes[..], b"not a BVLL message");
+        assert_eq!(frame.missed_before, 0);
+        node.stop().await.unwrap();
+        assert!(node.frames(4).is_none(), "stopped");
+    }
+
+    /// A node over a transport given with no handles has no tap to hand out, running or not.
+    #[tokio::test(start_paused = true)]
+    async fn a_node_without_a_tap_hands_out_none() {
+        let (transport, _peer) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
+        let mut node = Node::builder(Prebuilt::new(transport))
+            .silent_client()
+            .build()
+            .await
+            .unwrap();
+        node.start().await.unwrap();
+        assert!(node.frames(4).is_none());
+        node.stop().await.unwrap();
+    }
+}

@@ -12,8 +12,7 @@ Applications that need a complete client/server lifecycle can use
 
 This hosted crate requires `std` and allocating state. It depends on Tokio,
 `bacnet-network` and `bacnet-transport`, including when only the synchronous
-coordinator is used. It has no public Cargo features, alloc-only profile or
-no-heap profile.
+coordinator is used. It has no alloc-only or no-heap profile.
 
 ## Quickstart from development source
 
@@ -123,7 +122,8 @@ device, and does not establish BACnet conformance.
 
 ## Features and documentation
 
-There are no public Cargo features. The docs.rs profile uses
+The one Cargo feature, `test-support`, holds hooks for other crates' tests
+and is not for production builds. The docs.rs profile uses
 `--no-default-features` on `x86_64-unknown-linux-gnu`; this does not remove the
 crate's hosted `std`, Tokio or allocation requirements. This README is also the
 crate landing page, so its Rust program is checked as a doctest.

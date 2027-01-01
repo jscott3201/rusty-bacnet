@@ -203,7 +203,7 @@ fn print_found(found: &[FoundObject], format: OutputFormat) {
         }
         OutputFormat::Json => println!(
             "{}",
-            serde_json::to_string_pretty(found).expect("serialize found objects")
+            bacnet_ops::format::json::pretty(found).expect("serialize found objects")
         ),
     }
 }
@@ -239,7 +239,7 @@ mod tests {
     async fn discover_without_a_scope_flag_is_a_local_broadcast() {
         let port = TestTransport::builder().local_mac(&BIP_LOCAL_MAC).build();
         let sent = port.sent();
-        let mut client = BACnetClient::start(ClientConfig::default(), port)
+        let client = BACnetClient::start(ClientConfig::default(), port)
             .await
             .unwrap();
         let cases: [(&[&'static str], Option<u16>, bool); 4] = [
@@ -298,7 +298,7 @@ mod tests {
 
         let port = TestTransport::builder().local_mac(&BIP_LOCAL_MAC).build();
         let sent = port.sent();
-        let mut client = BACnetClient::start(ClientConfig::default(), port)
+        let client = BACnetClient::start(ClientConfig::default(), port)
             .await
             .unwrap();
         let cases: [(&[&'static str], Option<u16>, bool); 4] = [

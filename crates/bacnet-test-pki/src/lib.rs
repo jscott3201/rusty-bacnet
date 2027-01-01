@@ -78,6 +78,8 @@ pub enum KeyAlg {
     P256,
     /// ECDSA on P-384, signing with SHA-384.
     P384,
+    /// ECDSA on P-521, signing with SHA-512.
+    P521,
     /// RSA with a 2048-bit modulus, signing with PKCS #1 v1.5 and SHA-256.
     Rsa2048,
     /// RSA with a 3072-bit modulus, signing with PKCS #1 v1.5 and SHA-256.
@@ -97,6 +99,7 @@ impl KeyAlg {
         match self {
             Self::P256 => KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256),
             Self::P384 => KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384),
+            Self::P521 => KeyPair::generate_for(&rcgen::PKCS_ECDSA_P521_SHA512),
             Self::Rsa2048 => KeyPair::generate_rsa_for(&rcgen::PKCS_RSA_SHA256, RsaKeySize::_2048),
             Self::Rsa3072 => KeyPair::generate_rsa_for(&rcgen::PKCS_RSA_SHA256, RsaKeySize::_3072),
             Self::Ed25519 => KeyPair::generate_for(&rcgen::PKCS_ED25519),
@@ -302,7 +305,7 @@ impl Key {
 
     /// The key as a PKCS #8 PEM block (`PRIVATE KEY`).
     pub fn pem(&self) -> String {
-        self.pair.serialize_pem()
+        unix_lines(self.pair.serialize_pem())
     }
 
     /// The key's PKCS #8 DER.
@@ -402,6 +405,18 @@ impl Ca {
         }
     }
 
+    /// A certificate this CA issues for `key`, a key that exists already,
+    /// as `spec` describes (its key algorithm is not used): what a CA
+    /// answers a device's signing request with, when the device keeps its
+    /// key and gets a new certificate or a new issuer.
+    pub fn certify(&self, key: &Key, spec: Spec) -> Certified {
+        let cert = spec
+            .params(Role::Leaf)
+            .signed_by(&key.pair, &self.issuer())
+            .expect("a certificate for an existing key");
+        Certified { cert }
+    }
+
     /// This CA's certificate.
     pub fn der(&self) -> CertificateDer<'static> {
         self.cert.der().clone()
@@ -409,11 +424,35 @@ impl Ca {
 
     /// This CA's certificate as PEM.
     pub fn pem(&self) -> String {
-        self.cert.pem()
+        unix_lines(self.cert.pem())
     }
 
     fn issuer(&self) -> Issuer<'_, &KeyPair> {
         Issuer::from_params(&self.params, &self.key.pair)
+    }
+}
+
+/// `pem` with `\n` line ends on every platform. rcgen ends lines with `\r\n`
+/// on Windows, and a test that compares PEM text would see other octets
+/// there; one that wants `\r\n` asks for it.
+fn unix_lines(pem: String) -> String {
+    pem.replace("\r\n", "\n")
+}
+
+/// A leaf certificate issued for a key held elsewhere ([`Ca::certify`]).
+pub struct Certified {
+    cert: Certificate,
+}
+
+impl Certified {
+    /// The certificate.
+    pub fn der(&self) -> CertificateDer<'static> {
+        self.cert.der().clone()
+    }
+
+    /// The certificate as PEM.
+    pub fn pem(&self) -> String {
+        unix_lines(self.cert.pem())
     }
 }
 
@@ -448,7 +487,7 @@ impl Leaf {
 
     /// The certificate as PEM.
     pub fn pem(&self) -> String {
-        self.cert.pem()
+        unix_lines(self.cert.pem())
     }
 
     /// The chain a peer presents: this certificate, then the intermediates
@@ -464,7 +503,7 @@ impl Leaf {
     pub fn chain_pem(&self) -> String {
         std::iter::once(&self.cert)
             .chain(&self.above)
-            .map(Certificate::pem)
+            .map(|cert| unix_lines(cert.pem()))
             .collect()
     }
 

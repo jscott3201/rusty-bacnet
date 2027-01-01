@@ -15,6 +15,10 @@ use bacnet_types::enums::{ErrorClass, ErrorCode};
 use bacnet_types::error::{Error, NetworkReject, RemoteError};
 use serde_json::{Value, json};
 
+/// The longest message a ledger refusal carries, in characters: room for
+/// a long workspace path and the reason (#2985).
+const LEDGER_MESSAGE: usize = 1_000;
+
 /// Why a tool call failed.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ToolError {
@@ -36,9 +40,10 @@ pub(crate) enum ToolError {
         busy: Option<NetworkReject>,
     },
     /// A router on the way refused the request to `device` at the network
-    /// layer (#2724). The device never received it when the request sent
-    /// one frame; after a retry or a segment, an earlier attempt may have
-    /// reached it.
+    /// layer (#2724). The device never received it when the reject was for
+    /// the one frame the request sent; after a retry or a segment, or when
+    /// the reject may have been for an earlier request (#3240) or another
+    /// frame of the client's (#3244), it may have.
     NetworkReject { device: u32, reject: NetworkReject },
     /// The policy refused the call. Nothing was sent, but, for a device
     /// named by its instance, the question of which device answers at each
@@ -104,6 +109,21 @@ impl ToolError {
             claims: Some(Value::Array(claims)),
             retry_after_s: None,
         }
+    }
+
+    /// The workspace's ledger file couldn't be used (#2985): refused
+    /// (`ledger-refused`: it isn't a ledger this release could have
+    /// written, so nothing is reverted from it and no write recorded in
+    /// it), or unreadable (`ledger-unreadable`). The message names the file
+    /// and why, never what the file holds, cleaned and cut to
+    /// [`LEDGER_MESSAGE`] characters; the file is left as it is either way.
+    pub(crate) fn ledger(error: &bacnet_tool::safety::ledger::OpenError) -> Self {
+        let reason = match error.refusal() {
+            Some(_) => "ledger-refused",
+            None => "ledger-unreadable",
+        };
+        let (message, _) = crate::untrusted::clean(&error.to_string(), LEDGER_MESSAGE);
+        Self::refused(reason, message)
     }
 
     /// Why a revert of a ledger entry kept by its instance alone (written
@@ -355,7 +375,9 @@ fn unconfirmed_text(target: &str, did: String, listed: &str) -> String {
 /// for another device, and the words for it.
 fn answered(answer: Option<Answer>) -> (Option<&'static str>, Option<u32>, String) {
     let (kind, found) = match answer {
-        Some(Answer::Is(found) | Answer::Has(found)) => (Some("another-device"), Some(found)),
+        Some(Answer::Is(found) | Answer::Has(found) | Answer::Announced(found)) => {
+            (Some("another-device"), Some(found))
+        }
         Some(Answer::Not) => (Some("no-device-object"), None),
         Some(Answer::Unclear) => (Some("refused"), None),
         Some(Answer::Silent) => (Some("silent"), None),
@@ -363,6 +385,9 @@ fn answered(answer: Option<Answer>) -> (Option<&'static str>, Option<u32>, Strin
         None => (None, None),
     };
     let did = match (kind, found) {
+        (_, Some(found)) if matches!(answer, Some(Answer::Announced(_))) => {
+            format!("announced itself as device {found} meanwhile")
+        }
         (Some("another-device"), Some(found)) => format!("answered as device {found}"),
         (Some("silent"), _) => "didn't answer".into(),
         (Some("no-device-object"), _) => "has no such Device object".into(),
@@ -508,15 +533,16 @@ mod tests {
         };
         let tool = ToolError::device(9, &sorted(reject));
         assert_eq!(tool, ToolError::NetworkReject { device: 9, reject });
-        // After a retry, an earlier attempt may have reached the device.
+        // Not known to be for the request's one frame: it may have
+        // reached the device.
         assert_eq!(
             tool.json(),
             json!({ "error": "network-reject", "device": 9, "router": "10.0.0.1:47808",
                     "refused_by": null, "network": 7, "reason": "not-directly-connected",
                     "reason_number": 1, "reached_device": "unknown",
                     "message": "Reject-Message-To-Network from router 10.0.0.1:47808: no \
-                                route to network 7 (not-directly-connected, reason 1); an \
-                                earlier attempt may have reached the device" })
+                                route to network 7 (not-directly-connected, reason 1); the \
+                                request may have reached the device" })
         );
         assert!(
             tool.summary()

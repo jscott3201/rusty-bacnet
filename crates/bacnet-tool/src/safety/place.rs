@@ -20,7 +20,7 @@ use bacnet_transport::port::TransportPort;
 use bacnet_types::error::Error;
 
 use super::ledger::Entry;
-use bacnet_ops::device::{Answer, Gate, Look, Withheld, place_instance};
+use bacnet_ops::device::{Answer, Gate, Look, Placement, Withheld, place_instance};
 use bacnet_ops::limits::{RequestLimits, Turn};
 use bacnet_ops::raw::{self, Halt, Reader};
 use bacnet_ops::target::AddressStyle;
@@ -36,7 +36,9 @@ const FIND_FOR: Duration = Duration::from_secs(3);
 pub enum Unsent {
     /// The client has no way there: a routed address the discovery table
     /// has no row for (so no router), or a device a Who-Is found no row
-    /// for.
+    /// for. Or [`Error::Together`]: the question of which device is there,
+    /// or the change's turn, was held back from requests kept together
+    /// (#3231).
     Client(Error),
     /// Another device is at the address now: the discovery table's row
     /// there, or the device's own answer to a read of its Device object's
@@ -110,8 +112,10 @@ pub enum Unsent {
         why: String,
     },
     /// A revert of an entry kept without an address whose device couldn't
-    /// be placed, nothing asked: the Who-Is for it couldn't be sent, or the
-    /// discovery table was full once it settled (#2824).
+    /// be placed: the Who-Is for it couldn't be sent, or the discovery table
+    /// was full once it settled (#2824), nothing asked then; or a question
+    /// of which device answers at a claim was held back from requests kept
+    /// together ([`OpsError::Together`], #3231).
     Unplaced(OpsError),
 }
 
@@ -188,6 +192,7 @@ impl From<Error> for Unsent {
 
 /// What the devices at addresses with no row said they are, in one call
 /// of the desk: a revert of several entries at one such address asks once.
+/// A question held back (#3231) got no answer, so the next entry asks.
 #[derive(Debug, Default)]
 pub(super) struct Asked(Vec<(DeviceAddress, Result<u32, String>)>);
 
@@ -205,7 +210,7 @@ impl Asked {
         let answer = match self.0.iter().find(|(at, _)| *at == key) {
             Some((_, answer)) => answer.clone(),
             None => {
-                let answer = ask(client, rate, address).await;
+                let answer = ask(client, rate, address).await?;
                 self.0.push((key, answer.clone()));
                 answer
             }
@@ -229,12 +234,18 @@ impl Asked {
 }
 
 /// Ask the device at `address` which it is, by the wildcard instance (the
-/// read the device handles use, #2560): one unicast, no Who-Is.
+/// read the device handles use, #2560): one unicast, no Who-Is. What it
+/// said, or why it said nothing usable.
+///
+/// # Errors
+///
+/// [`Error::Together`] when the question was held back (#3231): it wasn't
+/// asked.
 async fn ask<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     rate: &RequestLimits,
     address: &DeviceAddress,
-) -> Result<u32, String> {
+) -> Result<Result<u32, String>, Error> {
     let never = AtomicBool::new(false);
     let mut reader = Reader {
         client,
@@ -244,10 +255,12 @@ async fn ask<T: TransportPort + 'static>(
         cancel: &never,
         rpm: true,
     };
-    reader.instance().await.map_err(|halt| match halt {
-        Halt::Device(error) => error.to_string(),
-        Halt::Cancelled => "the read was cancelled".into(),
-    })
+    match reader.instance().await {
+        Ok(found) => Ok(Ok(found)),
+        Err(Halt::Device(held @ Error::Together(_))) => Err(held),
+        Err(Halt::Device(error)) => Ok(Err(error.to_string())),
+        Err(Halt::Cancelled) => Ok(Err("the read was cancelled".into())),
+    }
 }
 
 /// The turn at the gate of `address`, the one its reads take too (#2560),
@@ -262,12 +275,16 @@ async fn ask<T: TransportPort + 'static>(
 /// device it is first, with one ReadProperty; while a row exists, nothing
 /// is sent to check. A routed address with no row has no route.
 ///
+/// Send each request of the change with [`Turn::send`], so that the limits
+/// know whether the device answered.
+///
 /// # Errors
 ///
 /// [`Unsent::OtherDevice`] when the row at the address, or the device's
 /// answer, names another instance; [`Unsent::Unidentified`] when a local
 /// address with no row doesn't answer that; and [`Unsent::Client`] with
-/// [`Error::UnknownDevice`] for a routed address the table has no row for.
+/// [`Error::UnknownDevice`] for a routed address the table has no row for,
+/// or with [`Error::Together`] when the question or the turn was held back.
 /// The caller reports the change as not sent.
 pub async fn turn<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
@@ -300,8 +317,66 @@ pub(super) async fn turn_asking<T: TransportPort + 'static>(
     }
     let held = raw::turn(client, rate, address).await?;
     // Again once the turn is held: the row may have changed while it waited.
-    claimed(client, address, instance, style).await?;
+    still_there(client, address, instance).await?;
     Ok(held)
+}
+
+/// Whether nothing says that another device than `instance` is at `address`
+/// by now, asked after the last wait before a write goes there. Sends
+/// nothing: a row that is gone, or never was, says nothing.
+///
+/// # Errors
+///
+/// [`Unsent::OtherDevice`] when the row there claims another instance.
+async fn still_there<T: TransportPort + 'static>(
+    client: &BACnetClient<T>,
+    address: &DeviceAddress,
+    instance: u32,
+) -> Result<(), Unsent> {
+    let style = AddressStyle::of(client.transport());
+    claimed(client, address, instance, style).await.map(drop)
+}
+
+/// Where a revert goes ([`revert_address`]).
+#[derive(Debug)]
+pub struct RevertTo {
+    /// The address, in its local form once the client knows its own
+    /// network's number.
+    pub at: DeviceAddress,
+    /// For an entry kept without an address: how its device was placed.
+    placed: Option<Placement>,
+}
+
+impl RevertTo {
+    /// Whether `instance` is still to be found there: [`still_there`], and
+    /// for an entry kept without an address no other address claims it by
+    /// now that wasn't asked, as which of them the entry changed is unknown
+    /// then (#3268). Sends nothing.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`still_there`]; [`Unsent::Contested`] with both addresses;
+    /// and [`Unsent::Unplaced`] when the full discovery table dropped such a
+    /// claim.
+    pub(super) async fn stands<T: TransportPort + 'static>(
+        &self,
+        client: &BACnetClient<T>,
+        instance: u32,
+    ) -> Result<(), Unsent> {
+        still_there(client, &self.at, instance).await?;
+        let Some(placed) = &self.placed else {
+            return Ok(());
+        };
+        let contested = placed.uncontested(client).await;
+        contested.map_err(|error| match error {
+            OpsError::Ambiguous { candidates, .. } => Unsent::Contested {
+                instance,
+                claims: candidates,
+                style: AddressStyle::of(client.transport()),
+            },
+            error => Unsent::Unplaced(error),
+        })
+    }
 }
 
 /// Whether the discovery table has a row at `address` claiming `instance`:
@@ -337,7 +412,8 @@ async fn claimed<T: TransportPort + 'static>(
 /// placed as a handle by instance is (#2824), each address claiming its
 /// instance asked which device answers there (each at its gate under
 /// `rate`), after one Who-Is for it on every network when `look` and no
-/// row registered by hand claims it.
+/// row registered by hand claims it. The desk looks again, as the revert's
+/// turn comes, whether another address has claimed it since.
 ///
 /// # Errors
 ///
@@ -345,7 +421,8 @@ async fn claimed<T: TransportPort + 'static>(
 /// Who-Is when `look` is false, [`Unsent::Contested`] for an entry without
 /// an address whose instance two or more addresses may be,
 /// [`Unsent::Unconfirmed`] for one whose one claim didn't answer as it,
-/// [`Unsent::Withheld`] for an address `gate` refused, and
+/// [`Unsent::Withheld`] for an address `gate` refused,
+/// [`Unsent::Unplaced`] when the Who-Is or a question couldn't be sent, and
 /// [`Unsent::Client`] when a Who-Is found nothing.
 ///
 /// [`Caller::may_look`]: super::desk::Caller::may_look
@@ -355,7 +432,7 @@ pub async fn revert_address<T: TransportPort + 'static>(
     entry: &Entry,
     look: bool,
     gate: Gate<'_>,
-) -> Result<DeviceAddress, Unsent> {
+) -> Result<RevertTo, Unsent> {
     let own = client.network_number();
     let style = AddressStyle::of(client.transport());
     let instance = entry.device;
@@ -369,7 +446,10 @@ pub async fn revert_address<T: TransportPort + 'static>(
             .map_err(|Withheld { at, why }| Unsent::Withheld { at, why })?;
         let said = placement.refusal(&instance.to_string(), &|at| at.styled(style));
         return match placement.placed {
-            Ok(at) => Ok(at.localized(own)),
+            Ok(ref at) => Ok(RevertTo {
+                at: at.clone().localized(own),
+                placed: Some(placement),
+            }),
             Err(OpsError::Ambiguous { candidates, .. }) => Err(Unsent::Contested {
                 instance,
                 claims: candidates,
@@ -386,9 +466,12 @@ pub async fn revert_address<T: TransportPort + 'static>(
                     device: format!("device {instance}"),
                 })
             }
-            Err(error @ (OpsError::Client(_) | OpsError::TableFull { .. })) => {
-                Err(Unsent::Unplaced(error))
-            }
+            Err(
+                error @ (OpsError::Client(_)
+                | OpsError::TableFull { .. }
+                | OpsError::NoRoomForRoute { .. }
+                | OpsError::Together(_)),
+            ) => Err(Unsent::Unplaced(error)),
             Err(_) => Err(Unsent::Client(Error::UnknownDevice {
                 device: instance.to_string(),
             })),
@@ -406,7 +489,7 @@ pub async fn revert_address<T: TransportPort + 'static>(
         }
         reach(client, &at, instance).await;
     }
-    Ok(at)
+    Ok(RevertTo { at, placed: None })
 }
 
 /// Make sure the client has a route to `address` before a write to the

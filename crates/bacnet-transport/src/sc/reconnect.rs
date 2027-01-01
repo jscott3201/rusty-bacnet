@@ -53,6 +53,15 @@ impl Default for ScReconnectConfig {
 }
 
 impl ScReconnectConfig {
+    /// Say in `settings`, a BACnet/SC port's view of its link, how a link
+    /// given this reconnects: whether it does (not with `max_retries:
+    /// Some(0)`), and the shortest and longest wait.
+    pub fn describe(&self, settings: &mut bacnet_types::sc_port::ScPortSettings) {
+        settings.reconnects = self.max_retries != Some(0);
+        settings.minimum_reconnect = std::time::Duration::from_millis(self.initial_delay_ms);
+        settings.maximum_reconnect = std::time::Duration::from_millis(self.max_delay_ms);
+    }
+
     /// The largest `max_delay_ms` [`validate`](Self::validate) accepts:
     /// 600,000 ms, ten minutes. Annex AB.6.1 lets the wait between reconnect
     /// attempts grow after each failure, but never past 600 seconds, and the

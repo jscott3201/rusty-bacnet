@@ -3,6 +3,7 @@
 use super::*;
 use crate::analog::AnalogValueObject;
 use crate::device::{DeviceConfig, DeviceObject};
+use crate::host::HostedDatabase;
 use bacnet_types::enums::EngineeringUnits;
 
 fn device(instance: u32) -> ObjectIdentifier {
@@ -117,7 +118,7 @@ fn a_bound_device_stays_local_beside_a_lower_one_and_while_missing() {
     // The server binds its identity's Device 813 at start; the application
     // then adds Device 5 (#2227).
     let mut db = database(&[813]);
-    db.bind_local_device_internal(Some(device(813)));
+    db.bind_local_device(Some(device(813)));
     db.add(Box::new(
         DeviceObject::new(DeviceConfig {
             identity: crate::DeviceIdentity::new(5, 0).unwrap(),
@@ -135,6 +136,6 @@ fn a_bound_device_stays_local_beside_a_lower_one_and_while_missing() {
     db.remove(&device(813)).unwrap();
     assert_eq!(db.local_device().identifier(), Some(device(813)));
     // Released, the database falls back to its lowest Device.
-    db.bind_local_device_internal(None);
+    db.bind_local_device(None);
     assert_eq!(db.local_device().identifier(), Some(device(5)));
 }

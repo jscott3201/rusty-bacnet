@@ -22,7 +22,7 @@ async fn hub_accept(ws_hub: &LoopbackWebSocket, hub_vmac: Vmac) {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &accept);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 }
 
 async fn wait_for_state_notification(
@@ -45,7 +45,7 @@ async fn wait_for_state_notification(
 async fn send_message(ws: &LoopbackWebSocket, msg: &ScMessage) {
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, msg);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
 }
 
 fn bvlc_result_nak(message_id: u16) -> ScMessage {

@@ -95,14 +95,15 @@ async def test_sc_mtls_preflight(sc_hub, certs):
 async def sc_server(sc_hub, certs):
     """SC BACnet server connecting to the hub."""
     hub_url = await sc_hub.url()
-    server = BACnetServer(
-        3000, "SC-BenchServer", "127.0.0.1", 47900, "127.0.0.255", "sc",
-        sc_hub=hub_url,
-        sc_vmac=b"\x00\x01\x02\x03\x04\x05",
-        sc_device_uuid=bytes.fromhex("8e62ac46d7084226913776a32b619315"),  # Test identity only.
-        sc_ca_cert=certs.ca_cert,
-        sc_client_cert=certs.server_cert,
-        sc_client_key=certs.server_key,
+    server = BACnetServer.sc(
+        3000,
+        device_name="SC-BenchServer",
+        hub=hub_url,
+        vmac=b"\x00\x01\x02\x03\x04\x05",
+        device_uuid=bytes.fromhex("8e62ac46d7084226913776a32b619315"),  # Test identity only.
+        ca_cert=certs.ca_cert,
+        client_cert=certs.server_cert,
+        client_key=certs.server_key,
     )
     populate_server(server)
     await server.start()
@@ -114,14 +115,14 @@ async def sc_server(sc_hub, certs):
 async def sc_client(sc_server, sc_hub, certs):
     """SC client connecting to the hub."""
     hub_url = await sc_hub.url()
-    client = BACnetClient(
-        "127.0.0.1", 47910, "127.0.0.255", 5000, "sc",
-        sc_hub=hub_url,
-        sc_vmac=b"\x00\x01\x02\x03\x04\x06",
-        sc_device_uuid=bytes.fromhex("95dfe4ef97f6490d9a2cf2b4b0c0e682"),  # Test identity only.
-        sc_ca_cert=certs.ca_cert,
-        sc_client_cert=certs.client_cert,
-        sc_client_key=certs.client_key,
+    client = BACnetClient.sc(
+        apdu_timeout_ms=5000,
+        hub=hub_url,
+        vmac=b"\x00\x01\x02\x03\x04\x06",
+        device_uuid=bytes.fromhex("95dfe4ef97f6490d9a2cf2b4b0c0e682"),  # Test identity only.
+        ca_cert=certs.ca_cert,
+        client_cert=certs.client_cert,
+        client_key=certs.client_key,
     )
     await client.__aenter__()
     # Wait for hub handshake to complete

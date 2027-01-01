@@ -1,5 +1,7 @@
-//! A write's requests and their audit fields: sending a confirmed preview
+//! A write's requests and their audit fields, a revert's too: sending a confirmed preview
 //! to the address it was planned at, in the turn [`super::place`] gives.
+
+use std::pin::pin;
 
 use bacnet_client::client::BACnetClient;
 use bacnet_client::client::Station;
@@ -11,17 +13,21 @@ use bacnet_types::error::{Error, ErrorDetail, RemoteError};
 use bacnet_types::primitives::ObjectIdentifier;
 use serde_json::{Value, json};
 
+use super::ledger::Entry;
 use super::{Outcome, Planned, Preview};
 use bacnet_ops::DeviceAddress;
-use bacnet_ops::octets::hex;
+use bacnet_ops::limits::Turn;
+use bacnet_types::hex;
 
-/// Send the preview as one WriteProperty or one WritePropertyMultiple, and
-/// give each write its outcome. A WritePropertyMultiple error names the
+/// Send the preview in the turn `held`, as one WriteProperty or one
+/// WritePropertyMultiple, and give each write its outcome. A WritePropertyMultiple error names the
 /// first write that failed: the ones before it took effect and the rest
 /// were not tried (Clause 15.10.2). A batch names each property once (the
-/// plan and the worker both refuse a repeat), so that name is unambiguous.
+/// plan and the worker both refuse a repeat, and an element with its whole
+/// array), so that name is unambiguous.
 pub(super) async fn send<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
+    held: &Turn,
     preview: &Preview,
 ) -> Vec<Outcome> {
     let items = &preview.items;
@@ -30,15 +36,14 @@ pub(super) async fn send<T: TransportPort + 'static>(
             return Vec::new();
         };
         let spec = &item.spec;
-        let result = write_property(
+        let write = write_property(
             client,
             &preview.address,
             (spec.object, spec.property, spec.index),
             item.value.bytes.clone(),
             item.priority,
-        )
-        .await;
-        return vec![Outcome::of(&result)];
+        );
+        return vec![Outcome::of(&held.send(pin!(write)).await)];
     }
     let mut specs: Vec<WriteAccessSpecification> = Vec::new();
     for item in items {
@@ -58,10 +63,9 @@ pub(super) async fn send<T: TransportPort + 'static>(
             }),
         }
     }
-    let result = client
-        .write_property_multiple(&Station::from(&preview.address), specs)
-        .await;
-    batch_outcomes(items, &result)
+    let station = Station::from(&preview.address);
+    let write = client.write_property_multiple(&station, specs);
+    batch_outcomes(items, &held.send(pin!(write)).await)
 }
 
 /// One WriteProperty of `value` to `target` (object, property and index)
@@ -129,12 +133,37 @@ pub fn item_json(item: &Planned) -> Value {
             "property": bacnet_ops::label::kebab(spec.property),
             "index": spec.index,
         },
-        "params": { "value": item.value.text, "encoded": hex(&item.value.bytes) },
+        "params": { "value": item.value.text, "encoded": hex::encode(&item.value.bytes) },
         "priority": item.priority,
         "pre_image": {
             "value": item.before.as_ref().map(|b| b.text.clone()),
-            "encoded": item.before.as_ref().map(|b| hex(&b.bytes)),
+            "encoded": item.before.as_ref().map(|b| hex::encode(&b.bytes)),
             "out_of_service": item.out_of_service,
         },
+    })
+}
+
+/// The audit fields of `item`, one write of `preview`: [`item_json`], its
+/// service and the change's tier, and its `outcome` once it has one.
+pub fn write_json(preview: &Preview, item: &Planned, outcome: Option<&Outcome>) -> Value {
+    let mut fields = item_json(item);
+    fields["service"] = json!(preview.service());
+    fields["tier"] = json!(preview.gate.name());
+    if let Some(outcome) = outcome {
+        fields["outcome"] = outcome.json();
+    }
+    fields
+}
+
+/// The audit fields of `entry`'s revert, its outcome apart.
+pub(super) fn revert_json(entry: &Entry) -> Value {
+    json!({
+        "ledger_id": entry.id,
+        "target": entry.label(),
+        "address": entry.address.as_ref().map(ToString::to_string),
+        "service": "WriteProperty",
+        "priority": entry.priority,
+        "params": { "value": entry.undo().map(|u| u.text) },
+        "pre_image": { "written": entry.written.text },
     })
 }

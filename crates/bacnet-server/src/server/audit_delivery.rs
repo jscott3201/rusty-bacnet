@@ -1,5 +1,6 @@
 //! Shared one-attempt wire delivery and configuration-fenced health.
 use super::*;
+use bacnet_objects::host::AuditStatusUpdates;
 use bacnet_types::sync::MutexExt;
 
 pub(in crate::server) fn encode_notification(
@@ -119,7 +120,7 @@ pub(in crate::server) async fn deliver_observed<T: TransportPort + 'static>(
     };
     tokio::time::timeout_at(deadline, async {
         if let Some((operation, receiver)) = reserved {
-            route.record_next_hop(&operation);
+            route.record_next_hop(network, &operation);
             run_notification_worker(operation, receiver, DELIVERY_TIMEOUT, 0, |_| send()).await
                 == NotificationWorkerResult::Ack
         } else {
@@ -133,7 +134,7 @@ pub(in crate::server) async fn deliver_observed<T: TransportPort + 'static>(
 /// Cancellation, rejected worker admission and panic also leave visible failure.
 pub(in crate::server) struct DeliveryCompletion {
     pub(in crate::server) status: Arc<AuditReporterStatus>,
-    pub(in crate::server) epoch: bacnet_objects::audit::AuditDeliveryToken,
+    pub(in crate::server) epoch: bacnet_objects::host::AuditDeliveryToken,
     pub(in crate::server) finished: bool,
 }
 

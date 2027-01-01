@@ -117,7 +117,7 @@ class SetReliabilityLocalTests(unittest.TestCase):
         await server.start()
         try:
             address = await server.local_address()
-            async with BACnetClient(
+            async with BACnetClient.bip(
                 interface="127.0.0.1",
                 port=0,
                 broadcast_address="127.0.0.1",
@@ -278,7 +278,7 @@ class SetReliabilityLocalTests(unittest.TestCase):
 
 
 def make_server() -> BACnetServer:
-    server = BACnetServer(
+    server = BACnetServer.bip(
         device_instance=2_469_001,
         device_name="Reliability Local Test",
         interface="127.0.0.1",

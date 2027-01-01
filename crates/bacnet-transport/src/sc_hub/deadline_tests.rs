@@ -78,7 +78,7 @@ async fn hub_default_deadline_releases_silent_and_partial_tls() {
         .await
         .unwrap();
     // The TLS budget starts at admission, not at TCP connect completion.
-    until(|| hub.active.load(Ordering::Acquire) == 2).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 2).await;
     tokio::time::advance(budget - Duration::from_millis(1)).await;
     settle().await;
     assert_eq!(
@@ -129,13 +129,13 @@ async fn hub_http_upgrade_has_independent_deadline_after_tls_success() {
     .unwrap();
     for (armed, partial) in [(1, false), (2, true)] {
         let tcp = poll_io(connect_loopback(hub.local_addr().unwrap())).await;
-        until(|| hub.active.load(Ordering::Acquire) == 1).await;
+        until!(|| hub.active.load(Ordering::Acquire) == 1).await;
         // More than the entire HTTP budget passes before TLS succeeds.
         tokio::time::advance(upgrade + Duration::from_millis(100)).await;
         let mut stream = poll_io(tls.connect_tls(tcp)).await;
         // TLS 1.3 completes on the hub after it does here, so wait for the
         // hub to arm the HTTP budget before moving the clock.
-        until(|| {
+        until!(|| {
             hub.admission
                 .upgrade_deadlines_armed
                 .load(Ordering::Acquire)
@@ -161,7 +161,7 @@ async fn hub_http_upgrade_has_independent_deadline_after_tls_success() {
             matches!(released, Ok(0) | Err(_)),
             "HTTP upgrade did not release stalled peer: {released:?}"
         );
-        until(|| hub.active.load(Ordering::Acquire) == 0).await;
+        until!(|| hub.active.load(Ordering::Acquire) == 0).await;
     }
     poll_io(hub.stop()).await;
     assert_eq!(

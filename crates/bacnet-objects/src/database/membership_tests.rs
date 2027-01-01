@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::analog::AnalogValueObject;
+use crate::host::MembershipChanges;
 use crate::schedule::{ScheduleObject, ScheduleTargetOutcome};
 use crate::traits::ScheduleRunner;
 use bacnet_types::calendar::SpecificDate;
@@ -57,7 +58,7 @@ fn adding_a_refused_object_queues_its_retry_and_wakes_the_server() {
     let mut db = ObjectDatabase::new();
     let wakes = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&wakes);
-    db.set_membership_waker_internal(Some(Arc::new(move || {
+    db.set_membership_waker(Some(Arc::new(move || {
         counter.fetch_add(1, Ordering::SeqCst);
     })));
     db.add(refusing_schedule()).unwrap();
@@ -73,7 +74,7 @@ fn adding_a_refused_object_queues_its_retry_and_wakes_the_server() {
         ))
         .unwrap();
     }
-    assert!(db.take_membership_work_internal().is_empty());
+    assert!(db.take_membership_work().is_empty());
     assert_eq!(wakes.load(Ordering::SeqCst), 0);
 
     db.add(Box::new(
@@ -81,14 +82,14 @@ fn adding_a_refused_object_queues_its_retry_and_wakes_the_server() {
     ))
     .unwrap();
     assert_eq!(wakes.load(Ordering::SeqCst), 1);
-    let work = db.take_membership_work_internal();
+    let work = db.take_membership_work();
     assert_eq!(work.schedule_retries, [(sch1(), av(9))]);
     assert!(work.changed.is_empty());
 
     // The database doesn't write: until the server retries, the refusal
     // stands, so a removal queues nothing and a new add queues it again.
     db.remove(&av(9)).unwrap();
-    assert!(db.take_membership_work_internal().is_empty());
+    assert!(db.take_membership_work().is_empty());
     db.add(Box::new(
         AnalogValueObject::new(9, "AV-9", EngineeringUnits::DEGREES_CELSIUS).unwrap(),
     ))
@@ -98,7 +99,7 @@ fn adding_a_refused_object_queues_its_retry_and_wakes_the_server() {
     ))
     .unwrap();
     assert_eq!(
-        db.take_membership_work_internal().schedule_retries,
+        db.take_membership_work().schedule_retries,
         [(sch1(), av(9))],
         "queued once however often it is added"
     );
@@ -109,13 +110,13 @@ fn removing_a_schedule_queues_the_slots_it_holds_and_wakes_the_server() {
     let mut db = ObjectDatabase::new();
     let wakes = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&wakes);
-    db.set_membership_waker_internal(Some(Arc::new(move || {
+    db.set_membership_waker(Some(Arc::new(move || {
         counter.fetch_add(1, Ordering::SeqCst);
     })));
     db.add(refusing_schedule()).unwrap();
     let removed = db.remove(&sch1()).unwrap().expect("SCH-1 was in");
     assert_eq!(wakes.load(Ordering::SeqCst), 1);
-    let work = db.take_membership_work_internal();
+    let work = db.take_membership_work();
     let reference = |object| {
         BACnetObjectPropertyReference::new(object, PropertyIdentifier::PRESENT_VALUE.to_raw())
     };
@@ -136,7 +137,7 @@ fn removing_a_schedule_queues_the_slots_it_holds_and_wakes_the_server() {
     // adding it back and removing it again queues nothing.
     db.add(removed).unwrap();
     db.remove(&sch1()).unwrap();
-    assert!(db.take_membership_work_internal().is_empty());
+    assert!(db.take_membership_work().is_empty());
     assert_eq!(wakes.load(Ordering::SeqCst), 1);
 }
 
@@ -149,7 +150,7 @@ fn a_replaced_schedule_queues_its_slots_and_one_removed_twice_queues_them_once()
     // queue, owes the same NULL, which is queued once.
     db.add(refusing_schedule()).unwrap();
     db.remove(&sch1()).unwrap();
-    let work = db.take_membership_work_internal();
+    let work = db.take_membership_work();
     assert_eq!(work.relinquishes.len(), 1, "{work:?}");
     assert_eq!(work.relinquishes[0].0, sch1());
     assert!(work.relinquishes[0].1.relinquish);

@@ -5,21 +5,19 @@ use std::time::Duration;
 
 pub(super) type ClientWs = WebSocketStream<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>;
 
-// Keep a paused Tokio clock from auto-advancing while real loopback I/O waits
-// for the reactor. The wall-clock bound diagnoses a broken barrier.
-pub(super) async fn poll_io<F: std::future::Future>(future: F) -> F::Output {
-    tokio::pin!(future);
-    let started = std::time::Instant::now();
-    loop {
-        if let std::task::Poll::Ready(value) = futures_util::poll!(&mut future) {
-            return value;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "loopback/barrier did not complete"
-        );
-        tokio::task::yield_now().await;
-    }
+/// How long the hub tests' waits may take on the wall clock: dev's bound
+/// before the shared helpers (#2917), and under the hub's default 10 s
+/// handshake budgets, which would otherwise end a stuck connection inside
+/// a wait and pass a test whose refusal or close never came. Under a paused
+/// clock the waits hold time still, so no budget fires inside them.
+pub(super) const UNDER_THE_HUB_BUDGETS: Duration = Duration::from_secs(5);
+
+/// [`bacnet_test_support::poll_io_for`] at [`UNDER_THE_HUB_BUDGETS`]: keeps
+/// a paused Tokio clock from auto-advancing while real loopback I/O waits
+/// for the reactor.
+#[track_caller]
+pub(super) fn poll_io<F: IntoFuture>(future: F) -> impl Future<Output = F::Output> {
+    bacnet_test_support::poll_io_for(UNDER_THE_HUB_BUDGETS, future)
 }
 
 /// Lets the tasks that the last clock advance woke run before a test checks
@@ -34,14 +32,20 @@ pub(super) async fn settle() {
     }
 }
 
-pub(super) async fn until(predicate: impl Fn() -> bool) {
-    poll_io(async {
-        while !predicate() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
+/// [`bacnet_test_support::spin_until_for`] at [`UNDER_THE_HUB_BUDGETS`] for
+/// the hub tests' plain checks, `until!(|| check)`: a failure names the test
+/// line that waited and the check, as written there.
+macro_rules! until {
+    ($predicate:expr) => {{
+        let predicate = $predicate;
+        bacnet_test_support::spin_until_for(
+            $crate::sc_hub::deadline_test_support::UNDER_THE_HUB_BUDGETS,
+            concat!("`", stringify!($predicate), "`"),
+            async move || predicate(),
+        )
+    }};
 }
+pub(super) use until;
 
 /// Binds the address a stopped hub listened on, the tests' proof that the hub
 /// closed its listener. The port is free in between, so another process can

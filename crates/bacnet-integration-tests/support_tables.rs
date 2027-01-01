@@ -7,7 +7,7 @@
 //!   in a database and read back through the PICS generator, which says
 //!   whether CreateObject and DeleteObject reach the type;
 //! - services: the full server's `EXECUTED_SERVICES` and the PICS initiator
-//!   list (an endpoint session with a server role runs that server), the
+//!   list (an endpoint node with a server role runs that server), the
 //!   client's `SENT_SERVICES`, and the Python client's methods in the type
 //!   stub, matched to services by name, with every other method on an
 //!   explicit list ([`python_services`]);
@@ -81,13 +81,19 @@ const PYTHON_METHOD_SUFFIXES: &[&str] = &[
 /// ReadProperty and ReadPropertyMultiple readers, and `device`, whose
 /// `Device` handle's calls send those two and WriteProperty, #2561); the
 /// rest send
-/// none: lifecycle, accessors (`write_policy`, `resolve_scope`, the
+/// none: the constructor per link (`bip` to `router`, #2930), lifecycle,
+/// accessors (`write_policy`, `resolve_scope`, the
 /// `watch_*` defaults a `Device.watch` takes, #2603), event
 /// streams, and BVLL or network-layer messages. Generation
 /// fails on a method that is neither here nor named after a service, and on
 /// an entry here the stub no longer has.
 const PYTHON_OTHER_METHODS: &[&str] = &[
-    "__init__",
+    "__new__",
+    "bip",
+    "ipv6",
+    "sc",
+    "mstp",
+    "router",
     "__aenter__",
     "__aexit__",
     "stop",
@@ -99,8 +105,8 @@ const PYTHON_OTHER_METHODS: &[&str] = &[
     "write_policy",
     "device",
     "resolve_scope",
-    "watch_lifetime",
-    "watch_poll_interval",
+    "watch_lifetime_ms",
+    "watch_poll_interval_ms",
     "watch_subscribe",
     "i_have_events",
     "cov_notifications",

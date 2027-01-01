@@ -4,7 +4,7 @@ use crate::command_lists::TakenRuns;
 use bacnet_device_core::write::local::LocalCommandSource;
 use bacnet_device_core::write::{Applied, WriteCommitObserver, WriteTarget};
 use bacnet_objects::access_control::AccessControlInput;
-use bacnet_objects::command::CommandRun;
+use bacnet_objects::host::CommandRun;
 use bacnet_objects::load_control::LoadControlSetting;
 use bacnet_objects::traits::not_supported;
 use bacnet_types::constructed::BACnetRecipient;
@@ -144,7 +144,8 @@ impl From<LocalWrite<'static>> for LocalInput {
 
 /// What a write saves before the object takes it: the targets of a durable
 /// property write, none for any other.
-fn durable_targets(
+fn durable_targets<T: TransportPort + 'static>(
+    network: &NetworkLayer<T>,
     oid: ObjectIdentifier,
     write: LocalWrite<'_>,
     value: &PropertyValue,
@@ -154,7 +155,10 @@ fn durable_targets(
             property,
             array_index,
             ..
-        } => super::durable_writes::DurableTarget::local(oid, property, array_index, value),
+        } => super::durable_writes::DurableTarget::local(oid, property, array_index, value)
+            .into_iter()
+            .filter(|target| !target.refused_on(network))
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -372,10 +376,17 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// configured delays and distribution policy still control delivery, and a
     /// COV_Increment still filters Present_Value reports.
     ///
-    /// Applications are denied while `Out_Of_Service` is TRUE to protect a
-    /// client's simulation value. This is local policy for Inputs and required
-    /// by the object clauses for the supported Values and Loop. NULL is an
-    /// invalid application value. Other object families fail closed; use
+    /// While `Out_Of_Service` is TRUE a client may be simulating the value,
+    /// so Present_Value doesn't move. An Input takes the update and keeps the
+    /// latest one: nothing is reported then, and the write that returns the
+    /// object to service makes Present_Value that value, with the event and
+    /// COV processing any write gets (#3156). An Input the application never
+    /// gave a value returns with the one the client left. The clauses leave
+    /// this to the device. The supported Values and the Loop refuse the
+    /// update with PROPERTY / WRITE_ACCESS_DENIED: their clauses only ask
+    /// that Present_Value not follow it (12.4.9 and 12.17.9, say), and the
+    /// refusal is this stack's choice. NULL is an invalid application value.
+    /// Other object families fail closed; use
     /// [`BACnetServer::write_local`] for network-equivalent writes and sourced
     /// commands on commandable objects. The Python binding exposes this as
     /// `BACnetServer.set_present_value_local`. A noncommandable Value that
@@ -670,9 +681,9 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         value: PropertyValue,
     ) -> Result<(), Error> {
         let runtime = local_runtime()?;
-        self.active_network()?;
+        let network = self.active_network()?;
         let (oid, write) = (*oid, write.into());
-        let durable = durable_targets(oid, write.write(), &value);
+        let durable = durable_targets(network, oid, write.write(), &value);
         let runner = super::command_runs::CommandRunner::for_server(self);
         let tasks = Arc::clone(&self.request_tasks);
         let take = async move {
@@ -855,7 +866,9 @@ impl<'a, T: TransportPort + 'static> LocalWriter<'a, T> {
         value: PropertyValue,
         run: Option<&CommandRun>,
     ) -> Result<Option<Committed>, Error> {
-        let (db, staged) = self.take(durable_targets(*oid, write, &value)).await;
+        let (db, staged) = self
+            .take(durable_targets(self.network, *oid, write, &value))
+            .await;
         self.commit_held(db, staged, oid, write, value, run)
     }
 

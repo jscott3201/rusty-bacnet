@@ -11,9 +11,7 @@ use bacnet_types::primitives::ObjectIdentifier;
 
 use crate::client::ReadVia;
 use crate::error::OpsError;
-use crate::format::{
-    Floats, PropertyError, RawRow, StateTexts, Value, ValueFormat, owned_octets, units,
-};
+use crate::format::{Floats, PropertyError, RawRow, StateTexts, Value, ValueFormat, units};
 use crate::label::kebab;
 use crate::parse::{parse_object_specifier, parse_property};
 
@@ -333,6 +331,18 @@ pub(crate) fn readings(raw: Vec<RawReading>) -> Vec<Reading> {
             }
         })
         .collect()
+}
+
+/// A row's value as octets of its own, for a [`Value`] (whose
+/// [`raw`](Value::raw) outlives the read): moved out when the value alone
+/// holds its buffer, as one read by ReadProperty does, else copied. Then
+/// trimmed to its length, so the last value left of a ReadPropertyMultiple
+/// answer, which would take over that answer's whole buffer, gives the rest
+/// back.
+pub(crate) fn owned_octets(raw: bytes::Bytes) -> Vec<u8> {
+    let mut octets = Vec::from(raw);
+    octets.shrink_to_fit();
+    octets
 }
 
 #[cfg(test)]

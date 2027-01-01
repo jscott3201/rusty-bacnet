@@ -51,7 +51,7 @@ def installed_stub_method(name: str) -> ast.FunctionDef:
 
 
 def make_server() -> BACnetServer:
-    server = BACnetServer(
+    server = BACnetServer.bip(
         device_instance=1_083_001,
         device_name="Averaging Sample Artifact Test",
         interface="127.0.0.1",
@@ -162,7 +162,7 @@ class AveragingLiveServerTests(unittest.TestCase):
 
     async def _exercise_cov(self, server: BACnetServer) -> None:
         address = await server.local_address()
-        async with BACnetClient(
+        async with BACnetClient.bip(
             interface="127.0.0.1",
             port=0,
             broadcast_address="127.0.0.1",
@@ -280,7 +280,7 @@ class AveragingWindowTests(unittest.TestCase):
         asyncio.run(self._exercise_window())
 
     async def _exercise_window(self) -> None:
-        server = BACnetServer(
+        server = BACnetServer.bip(
             device_instance=1_092_001,
             device_name="Averaging Window Artifact Test",
             interface="127.0.0.1",
@@ -317,7 +317,7 @@ class AveragingWindowTests(unittest.TestCase):
             # A peer's write of Window_Samples empties the window; one past
             # the bound is refused.
             address = await server.local_address()
-            async with BACnetClient(
+            async with BACnetClient.bip(
                 interface="127.0.0.1",
                 port=0,
                 broadcast_address="127.0.0.1",

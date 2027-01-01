@@ -13,7 +13,8 @@
 //! the device won't subscribe are polled, all of a device's together in
 //! batched ReadPropertyMultiple requests (the batches
 //! [`Device::read_many`](crate::Device::read_many) reads in), never faster
-//! than [`WatchOptions::poll_floor`]. Later leases on the point share the
+//! than [`WatchOptions::poll_floor`]. Points that will only be polled have
+//! their first reads in such batches too (#3254). Later leases on the point share the
 //! entry; the last one dropped stops it, and the scheduler cancels its
 //! subscription. A listener joining while the last one leaves gets either
 //! the running entry or a new one with its own subscriber process
@@ -38,6 +39,11 @@
 //! listeners, and notifications cost nothing. Renewals take the device's
 //! gate but no rate slot; cancels skip the hub's bucket so a shutdown
 //! isn't held to it.
+//!
+//! A cancel waits 30 seconds at most for its turn, and isn't sent if none
+//! came: the subscription ends with its lifetime then. So it can be when
+//! the last lease is dropped, or the hub shut down, while five or more
+//! devices behind the device's router have just gone silent.
 
 pub mod first;
 pub(crate) mod ranges;
@@ -50,20 +56,22 @@ use std::time::Duration;
 
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::PropertyIdentifier;
+use bacnet_types::error::Refusal;
 use bacnet_types::sync::MutexExt;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 pub use self::snapshot::{Phase, Snapshot, Source};
 pub use super::options::{
-    Backoff, Fallback, MAX_POLL, MAX_ROWS, MAX_SAMPLES, MIN_POLL, MissingDevice, POLL_FLOOR, Reads,
-    WatchOptions,
+    Backoff, Fallback, MAX_POLL, MAX_ROWS, MAX_SAMPLES, MAX_SILENT_AFTER, MIN_POLL, MissingDevice,
+    POLL_FLOOR, Reads, WatchOptions,
 };
 pub use super::sample::{Sample, Samples};
 pub use super::settings::Lifetime;
 use super::shared::{Arrival, DeviceSlot, Registry, Running, Shared};
-use super::{Binding, Point, WatchError, device, dispatch, shared};
+use super::{Binding, Point, PointOptions, WatchError, device, dispatch, shared};
 use crate::client::Client;
+use crate::client::contact::Contact;
 use crate::device::{DeviceAddress, FollowKey, Followed};
 use crate::limits::Account;
 
@@ -83,8 +91,12 @@ pub const POINT_PROPERTIES: [PropertyIdentifier; 10] = [
 ];
 
 /// Why a polled point has no reading: the device's ReadPropertyMultiple
-/// answer left its object out, or its rows don't hold the watched
-/// property.
+/// answer holds nothing for what the point reads. It left the object or
+/// the array element out, or sent a value without the array index that
+/// would tell which element it is. When the answer holds part of what the
+/// point reads, its Status_Flags without the watched property for one, the
+/// part left out is an error row instead
+/// ([`PropertyError::NoValue`](crate::format::PropertyError::NoValue)).
 pub const MISSING: &str = "missing from the device's answer";
 
 /// Subscriber process identifiers start here, clear of the small numbers
@@ -113,7 +125,7 @@ fn next_process(base: u32, process: u32) -> u32 {
     base + (process.wrapping_sub(base).wrapping_add(1)) % PROCESS_SPAN
 }
 
-/// How long before a lifetime of `secs` ends its renewal should go: a
+/// How long before a lifetime of `secs` ends its renewal should be due: a
 /// tenth of it (1 to 30 s), but never later than two `request_budget`s
 /// before the end. A budget is the time one request takes with every
 /// retry: the renewal waits at most one for the request holding the
@@ -122,7 +134,9 @@ fn next_process(base: u32, process: u32) -> u32 {
 /// one lost packet lets it lapse. Each worker queues at most one request
 /// per device behind that holder, and they rarely all coincide with a
 /// renewal, so two budgets cover the case that matters without renewing
-/// far earlier than needed. The margin stays at most half the lifetime.
+/// far earlier than needed. They don't cover the wait for a place at a request
+/// rate that many subscriptions need much of (#3241): a large site wants a
+/// longer margin. The margin stays at most half the lifetime.
 pub fn renewal_margin(secs: u32, request_budget: Duration) -> Duration {
     let tenth = Duration::from_secs(u64::from(secs / 10).clamp(1, 30));
     let half = Duration::from_secs(u64::from(secs)) / 2;
@@ -251,12 +265,50 @@ impl std::fmt::Debug for Lease {
     }
 }
 
+/// A hub's tasks: its notification receiver and its devices' schedulers.
+/// A client's pool holds them too ([`Pool`](super::settings::Pool)): a hub
+/// that ends with its last watch leaves its receiver, which holds the
+/// low-level client, to end on its next poll, and
+/// [`Client::shutdown_watches`] joins it then (#3007). Its lock is taken
+/// alone or after the pool's, and held across no await.
+pub(crate) struct Tasks {
+    handles: Vec<JoinHandle<()>>,
+    /// Set once a shutdown has taken the handles: a scheduler a racing
+    /// watch or move would start after isn't started, so none outlives the
+    /// shutdown's join. The shutdown counts out what its inbox holds.
+    closed: bool,
+}
+
+impl Tasks {
+    /// Whether every task has ended.
+    pub(crate) fn finished(&self) -> bool {
+        self.handles.iter().all(JoinHandle::is_finished)
+    }
+
+    /// Every handle, taken; none is taken in after.
+    pub(crate) fn close(&mut self) -> Vec<JoinHandle<()>> {
+        self.closed = true;
+        std::mem::take(&mut self.handles)
+    }
+}
+
+/// Abort `handles` and wait for each task to end. An aborted task ends at
+/// its next poll, so this waits on the runtime, not on the task's work.
+pub(crate) async fn abort_and_join(handles: Vec<JoinHandle<()>>) {
+    for handle in &handles {
+        handle.abort();
+    }
+    for handle in handles {
+        let _ = handle.await;
+    }
+}
+
 pub(crate) struct Inner<T: TransportPort + 'static> {
     pub(in crate::watch) client: Client<T>,
     pub(in crate::watch) options: WatchOptions,
     pub(in crate::watch) registry: Arc<Registry>,
     pub(in crate::watch) account: Arc<Account>,
-    handles: Mutex<Vec<JoinHandle<()>>>,
+    pub(in crate::watch) tasks: Arc<Mutex<Tasks>>,
     stop_dispatch: watch::Sender<bool>,
     /// The range of subscriber process identifiers the hub holds, and
     /// whether it gives it back when it goes (a test keeps one).
@@ -265,16 +317,19 @@ pub(crate) struct Inner<T: TransportPort + 'static> {
 
 impl<T: TransportPort + 'static> Inner<T> {
     /// Start the scheduler of the device at `address`, which the table
-    /// knows as `slot` from now on.
+    /// knows as `slot` from now on; none once the hub has shut down.
     pub(in crate::watch) fn spawn_device(
         self: &Arc<Self>,
         address: DeviceAddress,
         slot: Arc<DeviceSlot>,
     ) {
+        let mut tasks = self.tasks.locked();
+        if tasks.closed {
+            return;
+        }
         let task = tokio::spawn(device::run(Arc::clone(self), address, slot));
-        let mut handles = self.handles.locked();
-        handles.retain(|handle| !handle.is_finished());
-        handles.push(task);
+        tasks.handles.retain(|handle| !handle.is_finished());
+        tasks.handles.push(task);
     }
 }
 
@@ -282,7 +337,8 @@ impl<T: TransportPort + 'static> Drop for Inner<T> {
     /// The hub is gone: its last clone dropped and every task that held it
     /// ended, cancels included, so no cancel of its can still go. (A
     /// renewal of its, aborted without a join, may still finish; it is no
-    /// cancel.)
+    /// cancel.) Its receiver, which holds no clone, ends on its next poll
+    /// ([`Tasks`]).
     fn drop(&mut self) {
         if let (range, true) = self.range {
             self.client.release_range(range);
@@ -369,7 +425,10 @@ impl<T: TransportPort + 'static> Hub<T> {
                 options,
                 registry,
                 account,
-                handles: Mutex::new(vec![dispatcher]),
+                tasks: Arc::new(Mutex::new(Tasks {
+                    handles: vec![dispatcher],
+                    closed: false,
+                })),
                 stop_dispatch,
                 range: (range, release),
             }),
@@ -402,22 +461,31 @@ impl<T: TransportPort + 'static> Hub<T> {
     /// Outside a Tokio runtime, when the point's device has no scheduler
     /// yet: the scheduler is a task.
     pub fn watch(&self, point: Point) -> Result<Lease, WatchError> {
-        let mut leases = self.watch_all(vec![self.keyed(point)])?;
+        let point = (self.keyed(point), PointOptions::default());
+        let mut leases = self.watch_all(vec![point])?;
         Ok(leases.pop().expect("one lease a point"))
     }
 
     /// A lease on each of `points`, keyed ([`keyed`](Self::keyed)) and
-    /// distinct, or none: under one lock of the table, so a call that
-    /// would take the hub past [`WatchOptions::max_points`], or names a
-    /// following point whose device can't be found, takes nothing and
-    /// sends nothing.
-    pub(in crate::watch) fn watch_all(&self, points: Vec<Point>) -> Result<Vec<Lease>, WatchError> {
+    /// distinct, each with what it asks besides ([`PointOptions`]), or
+    /// none: under one lock of the table, so a call that would take the
+    /// hub past [`WatchOptions::max_points`], names a following point whose
+    /// device can't be found, or names an increment a point watched already
+    /// doesn't have, takes nothing and sends nothing.
+    pub(in crate::watch) fn watch_all(
+        &self,
+        points: Vec<(Point, PointOptions)>,
+    ) -> Result<Vec<Lease>, WatchError> {
         let registry = &self.inner.registry;
         let client = &self.inner.client;
+        for (point, options) in &points {
+            options.validate()?;
+            point.device.validate()?;
+        }
         // Where each followed instance is, before the table's lock: the
         // client's own locks are never taken under it.
         let mut places = HashMap::new();
-        for point in &points {
+        for (point, _) in &points {
             if let Some(key) = self.follow_key(point)
                 && !places.contains_key(&key)
             {
@@ -435,15 +503,26 @@ impl<T: TransportPort + 'static> Hub<T> {
             let max = self.inner.options.max_points;
             let new = points
                 .iter()
-                .filter(|point| !table.entries.contains_key(point))
+                .filter(|(point, _)| !table.entries.contains_key(point))
                 .count();
             if new > 0 && *registry.tasks.borrow() + new > max {
                 return Err(WatchError::Full { max });
             }
+            let other_increment = points.iter().any(|(point, options)| {
+                table.entries.get(point).is_some_and(|slot| {
+                    options.cov_increment.is_some()
+                        && options.cov_increment != slot.shared.increment
+                })
+            });
+            if other_increment {
+                return Err(WatchError::Settings(Refusal::new(
+                    "a point watched already has another COV increment, or none",
+                )));
+            }
             points
                 .into_iter()
                 .map(|point| {
-                    let follows = self.follow_key(&point);
+                    let follows = self.follow_key(&point.0);
                     let place = follows.and_then(|key| places.get(&key).cloned());
                     self.take(&mut table, point, place, &mut fresh)
                 })
@@ -473,18 +552,26 @@ impl<T: TransportPort + 'static> Hub<T> {
     fn take(
         &self,
         table: &mut shared::Table,
-        point: Point,
+        (point, options): (Point, PointOptions),
         place: Option<(Followed, DeviceAddress)>,
         fresh: &mut Vec<(DeviceAddress, Arc<DeviceSlot>)>,
     ) -> Arc<Shared> {
         let registry = &self.inner.registry;
         if let Some(slot) = table.entries.get_mut(&point) {
             slot.leases += 1;
-            return Arc::clone(&slot.shared);
+            let shared = Arc::clone(&slot.shared);
+            // A higher priority may take a capped device's slot: its
+            // scheduler ranks the points again.
+            if shared.raise(options.priority)
+                && let Some(device) = table.slot_of(&shared)
+            {
+                device.wake.notify_one();
+            }
+            return shared;
         }
         let follows = self.follow_key(&point);
         let at = match (&point.device, follows) {
-            (Binding::At(address), _) => address.clone(),
+            (Binding::At(address) | Binding::Exactly { address, .. }, _) => address.clone(),
             (Binding::Follows { .. }, key) => {
                 let key = key.expect("a following point has a key");
                 table.follow(key, || place.expect("placed before the table's lock"))
@@ -497,12 +584,15 @@ impl<T: TransportPort + 'static> Hub<T> {
             process = next_process(base, process);
         }
         table.next_process = next_process(base, process);
+        let order = table.next_order;
+        table.next_order += 1;
         let shared = Arc::new(Shared::new(
-            point.clone(),
-            process,
+            (point.clone(), options),
+            (process, order),
             self.inner.options.samples,
             at.clone(),
         ));
+        let exact = point.device.exact();
         table.entries.insert(
             point,
             shared::Slot {
@@ -512,14 +602,12 @@ impl<T: TransportPort + 'static> Hub<T> {
             },
         );
         table.by_process.insert(process, Arc::clone(&shared));
-        let mut started = false;
-        let device = Arc::clone(table.devices.entry(at.clone()).or_insert_with(|| {
-            started = true;
-            Arc::new(DeviceSlot::new())
-        }));
+        let contact = || Contact::of(self.inner.client.low_level(), at.clone());
+        let (device, started) = table.device((&at, exact), contact);
         device.inbox().push(Arrival {
             shared: Arc::clone(&shared),
             running: Running::new(registry),
+            restarted: None,
         });
         device.wake.notify_one();
         if started {
@@ -532,7 +620,7 @@ impl<T: TransportPort + 'static> Hub<T> {
     /// handles' (its network named, or any); `None` for a pinned point.
     pub(in crate::watch) fn follow_key(&self, point: &Point) -> Option<FollowKey> {
         match point.device {
-            Binding::At(_) => None,
+            Binding::At(_) | Binding::Exactly { .. } => None,
             Binding::Follows { instance, network } => {
                 Some(self.inner.client.key(network, instance))
             }
@@ -554,6 +642,11 @@ impl<T: TransportPort + 'static> Hub<T> {
             Binding::At(address) => {
                 let own = self.inner.client.low_level().network_number();
                 Binding::At(address.localized(own))
+            }
+            Binding::Exactly { address, instance } => {
+                let own = self.inner.client.low_level().network_number();
+                let address = address.localized(own);
+                Binding::Exactly { address, instance }
             }
             Binding::Follows { instance, network } => {
                 let (network, _) = self.inner.client.key(network, instance);
@@ -602,7 +695,10 @@ impl<T: TransportPort + 'static> Hub<T> {
     /// Every [`Watch`](super::Watch) taken from the hub ends first, its
     /// stream giving `None` at once, so none sees a point stop. True when
     /// every cancel finished in time; the subscriptions of those that
-    /// didn't lapse with their lifetime.
+    /// didn't lapse with their lifetime. One that got no turn within 30
+    /// seconds, as behind a router where five or more devices have just gone
+    /// silent, counts as finished and isn't sent: its subscription lapses so
+    /// too.
     pub async fn shutdown(&self, wait: Duration) -> bool {
         let (entries, devices): (Vec<Arc<Shared>>, Vec<Arc<DeviceSlot>>) = {
             let mut table = self.inner.registry.table();
@@ -610,7 +706,7 @@ impl<T: TransportPort + 'static> Hub<T> {
             table.by_process.clear();
             table.follows.clear();
             let entries = table.entries.drain().map(|(_, slot)| slot.shared).collect();
-            (entries, table.devices.values().cloned().collect())
+            (entries, table.slots().cloned().collect())
         };
         let watches = std::mem::take(&mut *self.inner.registry.watches.locked());
         super::stream::end_all(watches);
@@ -625,28 +721,22 @@ impl<T: TransportPort + 'static> Hub<T> {
             .await
             .is_ok();
         self.inner.stop_dispatch.send_replace(true);
-        let handles: Vec<JoinHandle<()>> = self.inner.handles.locked().drain(..).collect();
-        // Every task is aborted, so the joins below take no time and the
-        // call keeps to `wait`. Once every point is done, cancels included,
-        // a scheduler can only be running a poll of points no longer
+        let handles = self.inner.tasks.locked().close();
+        // Every task is aborted, so the joins take no time and the call
+        // keeps to `wait`. Once every point is done, cancels included, a
+        // scheduler can only be running a poll of points no longer
         // watched, which nothing needs; past the deadline, a cancel still
         // waiting is given up and its subscription lapses with its
         // lifetime.
-        for handle in &handles {
-            handle.abort();
-        }
-        for handle in handles {
-            let _ = handle.await;
-        }
+        abort_and_join(handles).await;
         // Points an aborted scheduler never took are counted out.
-        let devices: Vec<Arc<DeviceSlot>> = self
-            .inner
-            .registry
-            .table()
-            .devices
-            .drain()
-            .map(|(_, d)| d)
-            .collect();
+        let devices: Vec<Arc<DeviceSlot>> = {
+            let mut table = self.inner.registry.table();
+            let devices = table.slots().cloned().collect();
+            table.devices.clear();
+            table.exact.clear();
+            devices
+        };
         for device in devices {
             drop(std::mem::take(&mut *device.inbox()));
         }

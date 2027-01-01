@@ -1,4 +1,4 @@
-use super::dispatch_context::{AnswerSource, DispatchContext, InboundApdu};
+use super::dispatch_context::{AnswerSource, DispatchContext, InboundApdu, ReplyLink};
 use super::response_admission::{
     TerminalDispatchOutcome, TerminalResponse, admit_terminal_during_reassembly,
     complete_terminal_response, log_coordinated_mismatch, take_current_reassembly,
@@ -33,18 +33,21 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         let CanonicalPeer::Routed { network: snet, .. } = answer.canonical else {
             return false;
         };
-        let local_network = context.network.local_network_number().get();
+        let local_network = context.link.network.local_network_number().get();
         if answer.relays_for_a_direct_request(context.tsm, local_network, invoke_id) {
-            context.routed_path_limits.count_off_path_answer();
+            context.link.paths.count_off_path_answer();
             debug!(
                 invoke_id,
                 "Dropping an answer relayed for a request sent straight to its station"
             );
             return true;
         }
-        if context.network.transport().attached_networks().is_empty()
+        if (context.link.network.transport())
+            .attached_networks()
+            .is_empty()
             && !context
-                .routed_path_limits
+                .link
+                .paths
                 .answer_through(from, snet, &answer.tsm_mac, invoke_id)
         {
             debug!(
@@ -85,7 +88,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     ) {
         let DispatchContext {
             tsm,
-            network,
+            ref link,
             response_warning,
             ..
         } = *context;
@@ -138,7 +141,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     );
                     Self::abort_reassembly(
                         tsm,
-                        network,
+                        link,
                         state.abort_target(tsm_mac),
                         ack.invoke_id,
                         bacnet_types::enums::AbortReason::INVALID_APDU_IN_THIS_STATE,
@@ -171,7 +174,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     }
                     TerminalDispatchOutcome::PrematureSegmentedRequestAborted => {
                         Self::send_client_abort(
-                            network,
+                            link,
                             source_mac,
                             source_network,
                             ack.invoke_id,
@@ -185,7 +188,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 if ack.segmented {
                     Self::handle_segmented_complex_ack(
                         tsm,
-                        network,
+                        link,
                         seg_state,
                         InboundSegmentSource {
                             mac: source_mac,
@@ -220,7 +223,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                         );
                         Self::abort_reassembly(
                             tsm,
-                            network,
+                            link,
                             state.abort_target(tsm_mac),
                             ack.invoke_id,
                             bacnet_types::enums::AbortReason::INVALID_APDU_IN_THIS_STATE,
@@ -255,7 +258,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                         }
                         TerminalDispatchOutcome::PrematureSegmentedRequestAborted => {
                             Self::send_client_abort(
-                                network,
+                                link,
                                 source_mac,
                                 source_network,
                                 ack.invoke_id,
@@ -344,7 +347,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         }
         let DispatchContext {
             tsm,
-            network,
+            ref link,
             cov_tx,
             event_tx,
             confirmed_cov_ack_policy,
@@ -366,7 +369,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 Self::hand_off_segment(
                     request_reassembly::HandOff {
                         tsm,
-                        network,
+                        link,
                         cov_tx,
                         event_tx,
                         policy: confirmed_cov_ack_policy,
@@ -380,7 +383,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 return;
             }
             Self::send_server_abort(
-                network,
+                link,
                 source_mac,
                 source_network,
                 reply,
@@ -392,7 +395,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         }
         if is_confirmed_cov_notification(req.service_choice) {
             Self::receive_confirmed_cov_notification(
-                network,
+                link,
                 cov_tx,
                 confirmed_cov_ack_policy,
                 source_mac,
@@ -404,7 +407,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             .await;
         } else if req.service_choice == ConfirmedServiceChoice::CONFIRMED_EVENT_NOTIFICATION {
             Self::receive_confirmed_event_notification(
-                network,
+                link,
                 event_tx,
                 source_mac,
                 source_network,
@@ -419,7 +422,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 "Rejecting unsupported ConfirmedRequest (client mode)"
             );
             Self::send_confirmed_request_reject(
-                network,
+                link,
                 source_mac,
                 source_network,
                 reply,
@@ -441,7 +444,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     ) {
         let DispatchContext {
             device_table,
-            network,
+            ref link,
             cov_tx,
             event_tx,
             device_tx,
@@ -464,11 +467,11 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                         "Received IAm"
                     );
                     let wants = device_events::heard_i_am(
-                        &device_table.table,
+                        device_table,
                         device_events::IAmSource {
                             mac: source_mac,
                             network: source_network,
-                            this_network: network.local_network_number(),
+                            this_network: link.network.local_network_number(),
                         },
                         &i_am,
                         (device_tx, device_collision_tx),
@@ -529,29 +532,37 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// A PDU from a routed peer carries the peer's SNET/SADR; the reply must
     /// carry that pair as DNET/DADR, unicast to the router that delivered the
     /// original, or the router treats it as locally addressed and never
-    /// forwards it. Inbound direct confirmed-request replies instead use
-    /// the checked original-socket path in `inbound_replies`.
+    /// forwards it. Such a frame is noted ([`ReplyLink::sending`]), as the
+    /// router may refuse it. Inbound direct confirmed-request replies
+    /// instead use the checked original-socket path in `inbound_replies`.
     pub(super) async fn send_reply_apdu(
-        network: &Arc<NetworkLayer<T>>,
+        link: &ReplyLink<'_, T>,
         buf: &[u8],
         reply_mac: &[u8],
         reply_network: &Option<NpduAddress>,
     ) -> Result<(), Error> {
         match reply_network {
             Some(address) if !address.mac_address.is_empty() => {
-                network
-                    .send_apdu_routed(
+                let _noted = link.sending(reply_mac, Some(address));
+                let to = bacnet_network::layer::RoutedTarget {
+                    network: address.network,
+                    mac: &address.mac_address,
+                    router_mac: reply_mac,
+                };
+                // Not `send_apdu_routed`, whose future wraps this one's and
+                // is larger: the dispatch future holds it (`future_size_tests`).
+                link.network
+                    .send_apdu_routed_with_data_attributes(
                         buf,
-                        address.network,
-                        &address.mac_address,
-                        reply_mac,
+                        to,
                         false,
                         NetworkPriority::Normal,
+                        &[],
                     )
                     .await
             }
             _ => {
-                network
+                link.network
                     .send_apdu(buf, reply_mac, false, NetworkPriority::Normal)
                     .await
             }

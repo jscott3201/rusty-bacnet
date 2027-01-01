@@ -107,7 +107,7 @@ impl PyReinitializeRequest {
     }
 }
 
-/// A server's or endpoint's Python ReinitializeDevice callables.
+/// A server's Python ReinitializeDevice callables.
 pub(crate) struct PyReinitialize {
     on_reinitialize: Py<PyAny>,
     after_reinitialize: Option<Arc<Py<PyAny>>>,
@@ -156,22 +156,22 @@ enum Answer {
 }
 
 impl PyReinitialize {
-    /// Remember the running event loop for the notification. Called from
-    /// `start()` on the Python thread, so the loop is the one the owner runs
-    /// on.
-    pub(crate) fn bind_event_loop(&self, py: Python<'_>) -> PyResult<()> {
+    /// The running event loop, when there is an `after_reinitialize` to
+    /// point at it: read by a start on the Python thread, and set with
+    /// [`set_event_loop`](Self::set_event_loop) once the start's checks
+    /// have passed, so a refused start leaves a running owner's loop.
+    pub(crate) fn running_loop(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         if self.after_reinitialize.is_none() {
-            return Ok(());
+            return Ok(None);
         }
         let event_loop = py
             .import(intern!(py, "asyncio"))?
             .call_method0(intern!(py, "get_running_loop"))?;
-        self.set_event_loop(py, event_loop);
-        Ok(())
+        Ok(Some(event_loop.unbind()))
     }
 
     /// Point the notification at `event_loop`, keeping the one task set.
-    fn set_event_loop(&self, py: Python<'_>, event_loop: Bound<'_, PyAny>) {
+    pub(crate) fn set_event_loop(&self, py: Python<'_>, event_loop: Bound<'_, PyAny>) {
         let after = AfterReply {
             event_loop: event_loop.unbind(),
             tasks: self.tasks.clone_ref(py),
@@ -338,79 +338,21 @@ impl RunAfterReinitialize {
 
 /// Refuse a DCC or ReinitializeDevice password (`name` is its keyword) that
 /// is empty (#2094) or over the 20-character limit (#2060) with ValueError,
-/// at construction or before a request is sent, as the native server and
-/// endpoint refuse it at start and the encoders refuse it.
-pub(crate) fn password_limit(name: &str, password: &Option<String>) -> PyResult<()> {
+/// at construction or before a request is sent, as the native server
+/// refuses it at start and the encoders refuse it.
+pub(crate) fn password_limit(name: &str, password: Option<&str>) -> PyResult<()> {
     use bacnet_services::device_mgmt::{MAX_PASSWORD_CHARS, password_fits};
-    if password.as_deref() == Some("") {
+    if password == Some("") {
         return Err(PyValueError::new_err(format!(
             "an empty {name} is refused: give a nonempty {name}, or None for no password"
         )));
     }
-    if password.as_deref().is_some_and(|p| !password_fits(p)) {
+    if password.is_some_and(|p| !password_fits(p)) {
         return Err(PyValueError::new_err(format!(
             "{name} exceeds the {MAX_PASSWORD_CHARS}-character limit"
         )));
     }
     Ok(())
-}
-
-/// An endpoint's ReinitializeDevice settings: the callables and the
-/// password a request must carry.
-#[derive(Clone, Default)]
-pub(crate) struct EndpointReinitialize {
-    callables: Option<Arc<PyReinitialize>>,
-    password: Option<String>,
-}
-
-impl EndpointReinitialize {
-    /// Validate an endpoint constructor's keywords. A password needs
-    /// `on_reinitialize`: without a handler the server refuses every
-    /// ReinitializeDevice, so a password alone would guard nothing.
-    pub(crate) fn parse(
-        on_reinitialize: Option<&Bound<'_, PyAny>>,
-        after_reinitialize: Option<&Bound<'_, PyAny>>,
-        password: Option<String>,
-    ) -> PyResult<Self> {
-        let callables = parse(on_reinitialize, after_reinitialize)?;
-        if password.is_some() && callables.is_none() {
-            return Err(PyValueError::new_err(
-                "reinit_password needs on_reinitialize",
-            ));
-        }
-        password_limit("reinit_password", &password)?;
-        Ok(Self {
-            callables,
-            password,
-        })
-    }
-
-    /// See [`PyReinitialize::bind_event_loop`]; called by `start()`.
-    pub(crate) fn bind_event_loop(&self, py: Python<'_>) -> PyResult<()> {
-        match &self.callables {
-            Some(callables) => callables.bind_event_loop(py),
-            None => Ok(()),
-        }
-    }
-
-    /// Install the handler and password on the builder of the endpoint's
-    /// full server (#2617), as `BACnetServer`'s keywords install them.
-    pub(crate) fn install<T>(
-        &self,
-        builder: bacnet_server::server::ServerBuilder<T>,
-    ) -> bacnet_server::server::ServerBuilder<T>
-    where
-        T: bacnet_transport::port::TransportPort + 'static,
-    {
-        let Some(callables) = &self.callables else {
-            return builder;
-        };
-        let builder = builder.on_reinitialize(callables.handler());
-        match &self.password {
-            Some(password) => builder.reinit_password(password.clone()),
-            None => builder,
-        }
-    }
 }
 
 /// Register `ReinitializeRequest` with the module.

@@ -325,14 +325,21 @@ async fn a_write_whose_save_fails_is_refused() {
     let mut peer = Peer::start(Some(&path), true).await;
     peer.write(P::DESCRIPTION, text("Lobby")).await.unwrap();
     let before = std::fs::read(&path).unwrap();
-    // A directory where the save writes its temporary file.
-    let mut temporary = path.clone().into_os_string();
-    temporary.push(".tmp");
-    std::fs::create_dir(&temporary).unwrap();
+    // A directory with something in it where the file was, the file moved
+    // aside, makes the save's rename fail once its temporary file is
+    // written; that file goes, and the saved file comes back after.
+    let directory = path.parent().unwrap();
+    let aside = directory.with_extension("aside");
+    std::fs::rename(&path, &aside).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    std::fs::write(path.join("inside"), b"kept").unwrap();
     assert_eq!(
         peer.write(P::DESCRIPTION, text("Atrium")).await,
         Err((ErrorClass::DEVICE, ErrorCode::OPERATIONAL_PROBLEM))
     );
+    assert_eq!(std::fs::read_dir(directory).unwrap().count(), 1);
+    std::fs::remove_dir_all(&path).unwrap();
+    std::fs::rename(&aside, &path).unwrap();
     assert_eq!(peer.read(P::DESCRIPTION).await, text("Lobby"));
     peer.stop().await;
     assert_eq!(std::fs::read(&path).unwrap(), before);

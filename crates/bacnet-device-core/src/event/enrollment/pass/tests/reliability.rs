@@ -3,6 +3,7 @@ use super::*;
 use bacnet_encoding::primitives::decode_timestamp_choice;
 use bacnet_objects::analog::{AnalogInputObject, AnalogValueObject};
 use bacnet_objects::event_enrollment::EventEnrollmentObject;
+use bacnet_objects::host::EventNumbers;
 use bacnet_objects::property_metadata::PropertyMetadata;
 use bacnet_types::constructed::{
     BACnetDeviceObjectPropertyReference, BACnetEventParameter, BACnetPropertyStates,

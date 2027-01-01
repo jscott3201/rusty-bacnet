@@ -11,6 +11,7 @@ members = [
     "crates/bacnet-mstp-sim",
     "crates/bacnet-bip-codec",
     "crates/bacnet-bip-core",
+    "crates/bacnet-sc-codec",
     "crates/bacnet-router-core",
     "crates/bacnet-transport",
     "crates/bacnet-network",
@@ -20,6 +21,7 @@ members = [
     "crates/bacnet-device-core",
     "crates/bacnet-server",
     "crates/bacnet-endpoint",
+    "crates/bacnet-ops-core",
     "crates/bacnet-ops",
     "crates/bacnet-tool",
     # The MCP server (#2066): out of default-members, with the CLI.
@@ -28,6 +30,9 @@ members = [
     # The tests' one PKI (publish = false, #2917): a dev-dependency of the
     # published crates, and a dependency of the unpublished benchmarks only.
     "crates/bacnet-test-pki",
+    # The tests' timing helpers (publish = false, #2917): a dev-dependency
+    # only, on Tokio alone, so every crate's tests can take it.
+    "crates/bacnet-test-support",
     "crates/rusty-bacnet",
     "crates/bacnet-cli",
     "benchmarks",
@@ -52,8 +57,11 @@ members = [
 # bacnet-cli has heavy deps (clap, ratatui) — excluded from default builds, as is
 # bacnet-mcp, which brings the MCP SDK (rmcp) and only the CLI's `mcp` feature uses.
 # Use `cargo nextest run -p rusty-bacnet`. The samples, the firmware link test
-# and the no_std harness are left out too: `--workspace` runs build them, and
-# `-p` picks one.
+# and the no_std harness are left out too, and so are the benchmarks
+# (#2925): with them, a test run of the default members takes 223 packages
+# in place of 144, and a build 194 in place of 89 (criterion, sysinfo, clap
+# and more; `cargo tree` on the host, 2026-12-11). `--workspace` runs build
+# them, and `-p` picks one, as in `cargo bench -p bacnet-benchmarks`.
 default-members = [
     "crates/bacnet-time",
     "crates/bacnet-npdu",
@@ -65,6 +73,7 @@ default-members = [
     "crates/bacnet-mstp-sim",
     "crates/bacnet-bip-codec",
     "crates/bacnet-bip-core",
+    "crates/bacnet-sc-codec",
     "crates/bacnet-router-core",
     "crates/bacnet-transport",
     "crates/bacnet-network",
@@ -74,15 +83,16 @@ default-members = [
     "crates/bacnet-device-core",
     "crates/bacnet-server",
     "crates/bacnet-endpoint",
+    "crates/bacnet-ops-core",
     "crates/bacnet-ops",
     "crates/bacnet-tool",
     "crates/bacnet-integration-tests",
     "crates/bacnet-test-pki",
-    "benchmarks",
+    "crates/bacnet-test-support",
 ]
 
 [workspace.package]
-version = "0.16.0"
+version = "0.17.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -102,29 +112,33 @@ categories = ["network-programming", "embedded"]
 # bacnet-time versions on its own (#1768): this is its version, which moves
 # only when its API changes, not the workspace version below it.
 bacnet-time = { version = "0.13.1", path = "crates/bacnet-time" }
-bacnet-npdu = { version = "0.16.0", path = "crates/bacnet-npdu" }
-bacnet-types = { version = "0.16.0", path = "crates/bacnet-types", default-features = false }
-bacnet-encoding = { version = "0.16.0", path = "crates/bacnet-encoding", default-features = false }
-bacnet-services = { version = "0.16.0", path = "crates/bacnet-services", default-features = false }
-bacnet-mstp-codec = { version = "0.16.0", path = "crates/bacnet-mstp-codec", default-features = false }
-bacnet-mstp-core = { version = "0.16.0", path = "crates/bacnet-mstp-core", default-features = false }
-bacnet-bip-codec = { version = "0.16.0", path = "crates/bacnet-bip-codec", default-features = false }
-bacnet-bip-core = { version = "0.16.0", path = "crates/bacnet-bip-core" }
-bacnet-router-core = { version = "0.16.0", path = "crates/bacnet-router-core" }
-bacnet-transport = { version = "0.16.0", path = "crates/bacnet-transport" }
-bacnet-network = { version = "0.16.0", path = "crates/bacnet-network" }
-bacnet-endpoint-core = { version = "0.16.0", path = "crates/bacnet-endpoint-core" }
-bacnet-client = { version = "0.16.0", path = "crates/bacnet-client" }
-bacnet-objects = { version = "0.16.0", path = "crates/bacnet-objects", default-features = false }
-bacnet-device-core = { version = "0.16.0", path = "crates/bacnet-device-core", default-features = false }
-bacnet-server = { version = "0.16.0", path = "crates/bacnet-server" }
-bacnet-endpoint = { version = "0.16.0", path = "crates/bacnet-endpoint" }
-bacnet-ops = { version = "0.16.0", path = "crates/bacnet-ops" }
-bacnet-tool = { version = "0.16.0", path = "crates/bacnet-tool" }
-bacnet-mcp = { version = "0.16.0", path = "crates/bacnet-mcp", default-features = false }
+bacnet-npdu = { version = "0.17.0", path = "crates/bacnet-npdu" }
+bacnet-types = { version = "0.17.0", path = "crates/bacnet-types", default-features = false }
+bacnet-encoding = { version = "0.17.0", path = "crates/bacnet-encoding", default-features = false }
+bacnet-services = { version = "0.17.0", path = "crates/bacnet-services", default-features = false }
+bacnet-mstp-codec = { version = "0.17.0", path = "crates/bacnet-mstp-codec", default-features = false }
+bacnet-mstp-core = { version = "0.17.0", path = "crates/bacnet-mstp-core", default-features = false }
+bacnet-bip-codec = { version = "0.17.0", path = "crates/bacnet-bip-codec", default-features = false }
+bacnet-bip-core = { version = "0.17.0", path = "crates/bacnet-bip-core" }
+bacnet-sc-codec = { version = "0.17.0", path = "crates/bacnet-sc-codec" }
+bacnet-router-core = { version = "0.17.0", path = "crates/bacnet-router-core" }
+bacnet-transport = { version = "0.17.0", path = "crates/bacnet-transport" }
+bacnet-network = { version = "0.17.0", path = "crates/bacnet-network" }
+bacnet-endpoint-core = { version = "0.17.0", path = "crates/bacnet-endpoint-core" }
+bacnet-client = { version = "0.17.0", path = "crates/bacnet-client" }
+bacnet-objects = { version = "0.17.0", path = "crates/bacnet-objects", default-features = false }
+bacnet-device-core = { version = "0.17.0", path = "crates/bacnet-device-core", default-features = false }
+bacnet-server = { version = "0.17.0", path = "crates/bacnet-server" }
+bacnet-endpoint = { version = "0.17.0", path = "crates/bacnet-endpoint" }
+bacnet-ops-core = { version = "0.17.0", path = "crates/bacnet-ops-core" }
+bacnet-ops = { version = "0.17.0", path = "crates/bacnet-ops" }
+bacnet-tool = { version = "0.17.0", path = "crates/bacnet-tool" }
+bacnet-mcp = { version = "0.17.0", path = "crates/bacnet-mcp", default-features = false }
 # The tests' certificates (#2917). Never published, so no version: `cargo
 # publish` leaves a dev-dependency without one out of the published manifest.
 bacnet-test-pki = { path = "crates/bacnet-test-pki" }
+# The tests' deadlines and waits (#2917); never published, as above.
+bacnet-test-support = { path = "crates/bacnet-test-support" }
 thiserror = { version = "2", default-features = false }
 bitflags = "2"
 # 1.10.1: Bytes::from_owner (1.9) without its to_vec owner leak (#2743).
@@ -173,7 +187,9 @@ nix = { version = "0.31", default-features = false }
 getrandom = "0.3"
 # 0.9.0 was yanked.
 heapless = "0.9.4"
-proptest = "1"
+# Without its fork and timeout features, which no test uses: they need process
+# spawning, which the WebAssembly test build (scripts/ci/test-wasm.sh) lacks.
+proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 # Startup code for the firmware link test's images (#1626): Cortex-M and RISC-V.
 cortex-m-rt = "0.7.7"
 riscv-rt = "0.18.0"
@@ -215,7 +231,9 @@ semihosting = { version = "0.1.25", features = ["stdio"] }
 # only module-wide allow; its test `unsafe_stays_in_sys` fails on unsafe code
 # or an unsafe-code allow anywhere else in the crate. bacnet-mcp does the same
 # for its Windows named pipe: `bacnet_mcp::attach::win32` holds its only allow,
-# and `unsafe_stays_in_win32` fences the rest. The firmware runtime
+# and `unsafe_stays_in_win32` fences the rest. bacnet-types' one Windows
+# call (#3078) sits in `bacnet_types::sys`, built only for Windows with
+# `std`, and `unsafe_stays_in_sys` fences that crate too. The firmware runtime
 # hooks, and under tests/ the global allocators, keep a narrow
 # `#[allow(unsafe_code)]` on each item that needs it.
 # Clippy's `undocumented_unsafe_blocks` requires a `// SAFETY:` comment on
@@ -238,6 +256,26 @@ print_stderr = "deny"
 print_stdout = "deny"
 undocumented_unsafe_blocks = "deny"
 missing_safety_doc = "deny"
+
+# Local builds and tests keep line numbers for backtraces, and none for the
+# dependencies, but no variables or types for a debugger, which are most of
+# what a full build writes and links: the workspace's tests build from scratch
+# in 9 GB and 7.4 minutes instead of 25 GB and 10.7 (four cores, December
+# 2026). CI sets it to 0. For a build to step through, set
+# CARGO_PROFILE_DEV_DEBUG=full (`test` inherits it).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# The tests of the watch hub compute for hours of paused time: unoptimized,
+# the longest took a minute on a Linux runner of CI, and one was stopped at the
+# limit of two (#3323). Level 1 about halves the time of a run on four cores,
+# and costs about five times the user CPU to compile the crate's test binary.
+# Only builds of tests get this. Debug assertions and overflow checks stay on.
+[profile.test.package.bacnet-ops]
+opt-level = 1
 
 # The firmware link test's images (#1626, #1635), which
 # scripts/ci/check-firmware-link.sh builds for bare-metal targets with

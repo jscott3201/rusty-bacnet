@@ -15,33 +15,38 @@ OTHERS = ["macosx_10_12_x86_64", "macosx_11_0_arm64", "win_amd64"]
 
 
 class WheelSetTests(unittest.TestCase):
-    PY = ["3.11", "3.12"]
+    PY = "3.11"
 
     def names(self, version="1.2.0", platforms=LINUX):
         out = [f"rusty_bacnet-{version}.tar.gz"]
-        for py in ("cp311", "cp312"):
-            for plat in platforms:
-                out.append(f"rusty_bacnet-{version}-{py}-{py}-{plat}.whl")
+        for plat in platforms:
+            out.append(f"rusty_bacnet-{version}-cp311-abi3-{plat}.whl")
         return out
 
     def test_complete_set(self):
         errors, wheels = checks.check_wheel_set(self.names(), self.PY, LINUX, "1.2.0")
-        self.assertEqual((errors, len(wheels)), ([], 4))
+        self.assertEqual((errors, len(wheels)), ([], 2))
         everything = LINUX + OTHERS
         errors, wheels = checks.check_wheel_set(self.names(platforms=everything), self.PY, everything, "1.2.0")
-        self.assertEqual((errors, len(wheels)), ([], 10))
+        self.assertEqual((errors, len(wheels)), ([], 5))
 
     def test_missing_and_unexpected_wheels(self):
-        names = self.names()[:-1] + ["rusty_bacnet-1.2.0-cp312-cp312-manylinux_2_39_x86_64.whl"]
+        names = self.names()[:-1] + ["rusty_bacnet-1.2.0-cp311-abi3-manylinux_2_39_x86_64.whl"]
         errors, _ = checks.check_wheel_set(names, self.PY, LINUX, "1.2.0")
-        self.assertTrue(any("missing wheel for tag cp312-cp312-manylinux_2_17_aarch64" in e for e in errors))
+        self.assertTrue(any("missing wheel for tag cp311-abi3-manylinux_2_17_aarch64" in e for e in errors))
         self.assertTrue(any("unexpected wheel" in e and "2_39" in e for e in errors))
+
+    def test_a_wheel_for_one_python_is_unexpected(self):
+        errors, wheels = checks.check_wheel_set(
+            self.names() + ["rusty_bacnet-1.2.0-cp312-cp312-win_amd64.whl"], self.PY, LINUX, "1.2.0")
+        self.assertEqual(errors, ["unexpected wheel rusty_bacnet-1.2.0-cp312-cp312-win_amd64.whl"])
+        self.assertEqual(len(wheels), 2)
 
     def test_macos_tag_must_match_exactly(self):
         names = self.names(platforms=["macosx_11_0_arm64"])
         names[-1] = names[-1].replace("macosx_11_0", "macosx_13_0")
         errors, _ = checks.check_wheel_set(names, self.PY, ["macosx_11_0_arm64"], "1.2.0")
-        self.assertIn("missing wheel for tag cp312-cp312-macosx_11_0_arm64", errors)
+        self.assertIn("missing wheel for tag cp311-abi3-macosx_11_0_arm64", errors)
         self.assertTrue(any("unexpected wheel" in e and "macosx_13_0" in e for e in errors))
 
     def test_version_mismatch_and_missing_sdist(self):
@@ -103,11 +108,10 @@ class PlatformTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 checks.parse_platform(bad)
 
-    def test_extension_suffix(self):
-        self.assertEqual(checks.extension_suffix("cp314", "manylinux_2_17_aarch64.manylinux2014_aarch64"),
-                         ".cpython-314-aarch64-linux-gnu.so")
-        self.assertEqual(checks.extension_suffix("cp311", "macosx_10_12_x86_64"), ".cpython-311-darwin.so")
-        self.assertEqual(checks.extension_suffix("cp312", "win_amd64"), ".cp312-win_amd64.pyd")
+    def test_extension_name(self):
+        self.assertEqual(checks.extension_name("manylinux_2_17_aarch64.manylinux2014_aarch64"), "rusty_bacnet.abi3.so")
+        self.assertEqual(checks.extension_name("macosx_10_12_x86_64"), "rusty_bacnet.abi3.so")
+        self.assertEqual(checks.extension_name("win_amd64"), "rusty_bacnet.pyd")
 
 
 class ElfParsingTests(unittest.TestCase):
@@ -292,20 +296,21 @@ class PeTests(unittest.TestCase):
         self.assertEqual(self.check(pe_text(imports=SYSTEM)), [])
 
     def test_cli_with_crt_dll_or_python_fails(self):
-        errors = self.check(pe_text(imports=SYSTEM + CRT + ["python312.dll"]))
+        errors = self.check(pe_text(imports=SYSTEM + CRT + ["python3.dll"]))
         self.assertEqual(len(errors), 3, errors)
         self.assertEqual(sum("links the CRT statically" in e for e in errors), 2)
 
     def test_extension(self):
-        good = pe_text(dll=True, subsystem="IMAGE_SUBSYSTEM_WINDOWS_GUI", imports=SYSTEM + CRT + ["python312.dll"])
-        self.assertEqual(self.check(good, "python312.dll"), [])
-        errors = self.check(good, "python313.dll")
-        self.assertEqual(errors, ["x imports ['python312.dll'], expected python313.dll"])
+        good = pe_text(dll=True, subsystem="IMAGE_SUBSYSTEM_WINDOWS_GUI", imports=SYSTEM + CRT + ["python3.dll"])
+        self.assertEqual(self.check(good, "python3.dll"), [])
+        # One CPython's own DLL would tie the wheel to that version.
+        errors = self.check(good.replace("python3.dll", "python312.dll"), "python3.dll")
+        self.assertEqual(errors, ["x imports ['python312.dll'], expected python3.dll"])
 
     def test_serial_listing_dlls_only_in_an_extension(self):
         serial = ["SETUPAPI.dll", "CFGMGR32.dll"]
-        ext = pe_text(dll=True, imports=SYSTEM + CRT + serial + ["python312.dll"])
-        self.assertEqual(self.check(ext, "python312.dll"), [])
+        ext = pe_text(dll=True, imports=SYSTEM + CRT + serial + ["python3.dll"])
+        self.assertEqual(self.check(ext, "python3.dll"), [])
         errors = self.check(pe_text(imports=SYSTEM + serial))
         self.assertEqual(errors, ["x imports cfgmgr32.dll, which the release doesn't expect",
                                   "x imports setupapi.dll, which the release doesn't expect"])

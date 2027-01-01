@@ -44,6 +44,8 @@ use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::primitives::ObjectIdentifier;
 use bytes::{Bytes, BytesMut};
 
+use crate::counters::bump;
+
 use super::flags::PreparedFlags;
 use super::prepare::prepare_value;
 use super::reported::{PreparedReported, lead};
@@ -161,7 +163,7 @@ pub fn evaluate<L>(
             continue;
         };
         if budget.is_exhausted() {
-            table.counts.notifications_throttled_fanout += 1;
+            bump(&mut table.counts.notifications_throttled_fanout);
             continue;
         }
         let mut params = BytesMut::new();
@@ -191,7 +193,7 @@ pub fn evaluate<L>(
             continue;
         };
         if !budget.try_consume(octets) {
-            table.counts.notifications_throttled_fanout += 1;
+            bump(&mut table.counts.notifications_throttled_fanout);
             continue;
         }
         let token = match completion {

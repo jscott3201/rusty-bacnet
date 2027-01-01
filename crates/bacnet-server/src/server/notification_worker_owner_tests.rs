@@ -1,4 +1,5 @@
 use super::*;
+use bacnet_objects::host::AuditReporterState;
 use bacnet_objects::traits::BACnetObject;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::{Barrier, Semaphore};
@@ -29,18 +30,18 @@ fn failure_ticket(
     owner: &NotificationTransactions,
     reporter: &bacnet_objects::audit::AuditReporterObject,
 ) -> AuditFailureTicket<Arc<ConfirmedRecipientRoute>> {
-    let status = reporter.status_internal();
+    let status = reporter.status();
     owner
         .audit_failures
         .get_or_init(|| vec![(Arc::clone(&status), AuditFailureQueue::default())]);
     owner
-        .audit_failure_queue(&reporter.status_internal())
+        .audit_failure_queue(&reporter.status())
         .unwrap()
         .observe(AuditFailureContext {
             device: ObjectIdentifier::new(bacnet_types::enums::ObjectType::DEVICE, 10).unwrap(),
             epoch: status.auditing_failure_epoch().unwrap(),
             status,
-            confirmed: reporter.confirmed_internal(),
+            confirmed: reporter.confirmed(),
             peer: canonical_direct_peer(&[1]),
             route: Arc::new(ConfirmedRecipientRoute {
                 canonical_peer: canonical_direct_peer(&[1]),
@@ -62,7 +63,7 @@ fn record_failure(
 ) -> Option<audit_failure_queue::AuditFailureWorker<Arc<ConfirmedRecipientRoute>>> {
     let ticket = failure_ticket(owner, reporter);
     owner
-        .audit_failure_queue(&reporter.status_internal())
+        .audit_failure_queue(&reporter.status())
         .unwrap()
         .record_drop(
             owner,
@@ -375,9 +376,7 @@ async fn auditing_failure_admission_order_survives_reversed_completions_and_cont
     let mut reporter = failure_reporter();
     let first = failure_ticket(&owner, &reporter);
     let second = failure_ticket(&owner, &reporter);
-    let queue = owner
-        .audit_failure_queue(&reporter.status_internal())
-        .unwrap();
+    let queue = owner.audit_failure_queue(&reporter.status()).unwrap();
     let mut worker = queue
         .record_drop(&owner, second, BACnetTimeStamp::SequenceNumber(0), 1)
         .unwrap();
@@ -424,9 +423,7 @@ async fn auditing_failure_context_change_wakes_separately_and_never_transfers_co
     let held: Vec<_> = (0..256).map(|_| reserve(&owner)).collect();
     let mut reporter = failure_reporter();
     let old = failure_ticket(&owner, &reporter);
-    let queue = owner
-        .audit_failure_queue(&reporter.status_internal())
-        .unwrap();
+    let queue = owner.audit_failure_queue(&reporter.status()).unwrap();
     let mut worker = queue
         .record_drop(&owner, old.clone(), BACnetTimeStamp::SequenceNumber(4), 7)
         .unwrap();
@@ -479,9 +476,7 @@ async fn auditing_failure_timestamp_choice_changes_do_not_change_admission_order
         second: 0,
         hundredths: 0,
     });
-    let queue = owner
-        .audit_failure_queue(&reporter.status_internal())
-        .unwrap();
+    let queue = owner.audit_failure_queue(&reporter.status()).unwrap();
     let mut worker = queue.record_drop(&owner, second, clock_time, 1).unwrap();
     assert!(
         queue
@@ -497,19 +492,20 @@ async fn auditing_failure_timestamp_choice_changes_do_not_change_admission_order
 
 #[tokio::test]
 async fn target_reporter_loss_queues_are_isolated_with_one_global_budget_and_per_owner_aba() {
-    use bacnet_objects::audit::{AuditReporterObject, TargetAuditAssociation};
+    use bacnet_objects::audit::AuditReporterObject;
+    use bacnet_objects::host::TargetAuditAssociation;
     let owner = NotificationTransactions::new();
     let mut first = failure_reporter();
     let mut second = AuditReporterObject::new(2, "Second").unwrap();
     second
         .set_audit_level(bacnet_types::enums::AuditLevel::AUDIT_ALL)
         .unwrap();
-    let flags = first.configuration_internal().auditable_operations;
+    let flags = first.configuration().auditable_operations;
     second.set_auditable_operations(flags).unwrap();
     second.set_issue_confirmed_notifications(true).unwrap();
     owner.install_target_audit(TargetAuditAssociation::new(vec![
-        (first.object_identifier(), first.status_internal()),
-        (second.object_identifier(), second.status_internal()),
+        (first.object_identifier(), first.status()),
+        (second.object_identifier(), second.status()),
     ]));
     let permits: Vec<_> = (0..64).map(|_| owner.try_admit_audit().unwrap()).collect();
     assert!(owner.try_admit_audit().is_err());
@@ -519,19 +515,16 @@ async fn target_reporter_loss_queues_are_isolated_with_one_global_budget_and_per
     assert!(record_failure(&owner, &first, 5, 30).is_none());
     assert!(record_failure(&owner, &second, 7, 40).is_none());
     assert_eq!(owner.audit_resources(), (true, 17, 0));
-    let queue = owner.audit_failure_queue(&first.status_internal()).unwrap();
+    let queue = owner.audit_failure_queue(&first.status()).unwrap();
     for confirmed in [false, true] {
         let reservation = queue
-            .prepare_context(
-                first.status_internal().next_configuration_epoch().unwrap(),
-                true,
-            )
+            .prepare_context(first.status().next_configuration_epoch().unwrap(), true)
             .unwrap();
         first.set_issue_confirmed_notifications(confirmed).unwrap();
         reservation.publish();
     }
     let current = failure_ticket(&owner, &first);
-    let queue = owner.audit_failure_queue(&first.status_internal()).unwrap();
+    let queue = owner.audit_failure_queue(&first.status()).unwrap();
     assert!(
         queue
             .record_drop(&owner, stale, BACnetTimeStamp::SequenceNumber(0), 99)

@@ -4,11 +4,15 @@
 //! (#2839) and answers for it, and neither does the other's part,
 //! whichever started first.
 use super::*;
+use bacnet_client::client::outcome::{Service, channel};
+use bacnet_client::client::{ClientOptions, NetworkNumberSource};
 use bacnet_encoding::apdu::UnconfirmedRequest;
 use bacnet_encoding::npdu::NpduAddress;
 use bacnet_npdu::NetworkMessageType;
 use bacnet_services::who_is::IAmRequest;
 use bacnet_types::enums::UnconfirmedServiceChoice;
+use bacnet_types::error::Error;
+use std::sync::Arc;
 
 /// A router on the link, which announces network 5 and relays for it.
 const ROUTER: u8 = 9;
@@ -90,7 +94,7 @@ fn relay_an_i_am(lab: &Lab) {
 async fn relayed_row(
     client: &BACnetClient<TestTransport>,
 ) -> bacnet_client::discovery::DiscoveredDevice {
-    eventually(WAIT, "the relayed device's row", async || {
+    wait_until_for(WAIT, "the relayed device's row", async || {
         client.get_device(RELAYED_DEVICE).await.unwrap().is_some()
     })
     .await;
@@ -109,8 +113,8 @@ async fn assert_one_answer(lab: &Lab) {
 #[tokio::test(start_paused = true)]
 async fn a_client_started_before_the_number_is_known_asks_once_and_takes_the_owners_number() {
     for _ in 0..20 {
-        let lab = lab_with(SessionRole::Both, true).await;
-        let client = lab.session.client().unwrap();
+        let lab = lab_with(Kind::Device, true).await;
+        let client = lab.node.client().unwrap();
         assert_eq!(client.network_number(), None);
         // Nothing asks before the first need. The first Who-Is asks once.
         assert_eq!(sent(&lab, NetworkMessageType::WHAT_IS_NETWORK_NUMBER), 0);
@@ -147,7 +151,7 @@ async fn a_client_started_before_the_number_is_known_asks_once_and_takes_the_own
         // relayed device is on this network, at its own MAC.
         announce_the_number(&lab);
         tokio::time::sleep(Duration::from_secs(20)).await;
-        eventually(WAIT, "the relayed device made local", async || {
+        wait_until_for(WAIT, "the relayed device made local", async || {
             let row = client.get_device(RELAYED_DEVICE).await.unwrap();
             row.is_some_and(|row| row.source_network.is_none())
         })
@@ -168,12 +172,12 @@ async fn a_client_started_before_the_number_is_known_asks_once_and_takes_the_own
 #[tokio::test(start_paused = true)]
 async fn a_client_started_after_the_number_is_known_asks_nothing() {
     for _ in 0..20 {
-        let lab = lab_with(SessionRole::Both, true).await;
-        // The session alone answers the question once it has the number.
+        let lab = lab_with(Kind::Device, true).await;
+        // The node alone answers the question once it has the number.
         teach_the_number(&lab).await;
         assert_one_answer(&lab).await;
 
-        let client = lab.session.client().unwrap();
+        let client = lab.node.client().unwrap();
         assert_eq!(client.network_number(), Some(NETWORK));
         client.who_is(Broadcast::Global, None).await.unwrap();
         // A relayed device from this network is local from its first I-Am.
@@ -192,8 +196,8 @@ async fn a_client_started_after_the_number_is_known_asks_nothing() {
 
 #[tokio::test(start_paused = true)]
 async fn on_a_link_with_no_number_controls_nothing_is_asked_or_answered() {
-    let lab = lab_with(SessionRole::Both, false).await;
-    let client = lab.session.client().unwrap();
+    let lab = lab_with(Kind::Device, false).await;
+    let client = lab.node.client().unwrap();
     client.who_is(Broadcast::Global, None).await.unwrap();
     ask_the_number(&lab);
     announce_the_number(&lab);
@@ -203,11 +207,73 @@ async fn on_a_link_with_no_number_controls_nothing_is_asked_or_answered() {
     // The router's announcement still reached the client, as a report.
     let mut reports = client.network_reports();
     announce_the_number(&lab);
-    tokio::time::timeout(WAIT, reports.recv())
-        .await
-        .expect("a network report")
-        .unwrap();
+    bounded_for(WAIT, reports.recv()).await.unwrap();
 
+    drop(client);
+    stop(lab).await;
+}
+
+/// A seated client whose application does the asking (#3157) sends no
+/// question of its own; the node still asks when an announcement names a
+/// number it does not hold, for the node's one owner of the number serves
+/// the server too. The application's question goes through the client, once,
+/// and only that one is in the client's records.
+#[tokio::test(start_paused = true)]
+async fn on_a_seat_ask_on_call_stops_the_clients_questions_not_the_nodes() {
+    const ASK: NetworkMessageType = NetworkMessageType::WHAT_IS_NETWORK_NUMBER;
+    let lab = lab_with(Kind::Device, true).await;
+    let (sink, mut records) = channel(16);
+    let options = ClientOptions::default()
+        .with_network_number(NetworkNumberSource::AskOnCall)
+        .with_request_records(Arc::new(sink));
+    let client = lab.node.client_with(options).unwrap();
+    client.who_is(Broadcast::Global, None).await.unwrap();
+    relay_an_i_am(&lab);
+    let routed = relayed_row(&client).await;
+    assert_eq!(routed.source_network, Some(NETWORK));
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(sent(&lab, ASK), 0, "neither need asks");
+
+    announce_the_number(&lab);
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(sent(&lab, ASK), 1, "the node's own question");
+    assert_eq!(client.network_number(), None, "which nobody answered");
+
+    client.what_is_network_number(None).await.unwrap();
+    assert_eq!(sent(&lab, ASK), 2, "the application's");
+    announce_the_number(&lab);
+    // The window, 12 s, and the router check, the 1 s APDU timeout.
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    assert_eq!(client.network_number(), Some(NETWORK));
+    assert_eq!(relayed_row(&client).await.source_network, None);
+
+    let made: Vec<_> = std::iter::from_fn(|| records.try_recv().ok())
+        .map(|record| record.service)
+        .collect();
+    let who_is = Service::Unconfirmed(UnconfirmedServiceChoice::WHO_IS);
+    assert_eq!(made, [who_is, Service::WhatIsNetworkNumber]);
+    drop(client);
+    stop(lab).await;
+}
+
+/// A node's number is its registered Network Port's, so a client on its
+/// seat is refused one of its own (#3157), and the node still gives the
+/// next client its seat.
+#[tokio::test(start_paused = true)]
+async fn a_given_number_is_refused_on_a_seat() {
+    let lab = lab_with(Kind::Device, true).await;
+    let given = NetworkNumberSource::Given(NETWORK);
+    let options = ClientOptions::default().with_network_number(given);
+    let Err(Error::InvalidConfig(refusal)) = lab.node.client_with(options) else {
+        panic!("a given number is refused as a setting");
+    };
+    let refusal = refusal.to_string();
+    assert!(refusal.contains("registered Network Port"), "{refusal}");
+
+    let client = lab.node.client().unwrap();
+    assert_eq!(client.network_number(), None, "nothing was published");
+    client.who_is(Broadcast::Global, None).await.unwrap();
+    assert_eq!(sent(&lab, NetworkMessageType::WHAT_IS_NETWORK_NUMBER), 1);
     drop(client);
     stop(lab).await;
 }

@@ -20,6 +20,7 @@ mod properties;
 #[cfg(feature = "durable-writes")]
 mod rebind_tests;
 mod recipient_list_restart_tests;
+mod router_ports_tests;
 mod selection_tests;
 mod staging_tests;
 mod storage;

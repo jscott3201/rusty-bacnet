@@ -29,7 +29,7 @@ use super::hub::{self, Hub, Lease, Snapshot, Source};
 use super::sample::Via;
 use super::shared::Shared;
 use super::support::CovSupport;
-use super::{Moved, Point, WatchError, Why};
+use super::{Moved, Point, PointOptions, Restarted, WatchError, Why};
 use crate::device::DeviceAddress;
 use crate::format::{Floats, PropertyError, RawRow, StateTexts, Value, ValueFormat, units};
 
@@ -40,6 +40,14 @@ pub const MAX_WATCHED: usize = 4096;
 /// How a watched point's watch goes, with the reason when it isn't
 /// subscribed. One `match` says what to do: wait, read on, or watch the
 /// point somewhere else.
+///
+/// [`Subscribed`](Self::Subscribed) and [`Polled`](Self::Polled) say that
+/// the point's last request was answered, but for a subscribed point's check
+/// read ([`Update::check_failures`] counts those that gave no value). They
+/// don't say that its value is fresh: a device that answers slowly, or one
+/// with many points, is read less often than asked for, and one behind a
+/// router waits while others there go silent. [`Update::updated`] gives the
+/// value's age; compare it with the poll interval.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum State {
@@ -56,27 +64,59 @@ pub enum State {
     /// - [`Why::PollOnly`]: the watch's settings poll every point.
     /// - [`Why::ForeignSender`]: its notifications name a device that
     ///   can't be told from another at its address; subscribed again when
-    ///   the point starts again.
+    ///   the point starts again, or after a backoff if it names its
+    ///   device's instance with the address. Then the state stays until a
+    ///   notification of the new subscription names that instance.
     /// - [`Why::NoAnswer`]: the first read or the subscription had no
     ///   answer; subscribed again after a backoff.
     /// - [`Why::Full`]: the device's subscription table was full;
     ///   subscribed again after a backoff.
     /// - [`Why::Lapsed`]: a renewal failed; subscribed again after a
     ///   backoff.
+    /// - [`Why::Capped`]: the watch's settings cap the device's
+    ///   subscriptions and points ranked ahead hold them; subscribed once
+    ///   one is free for it.
+    /// - [`Why::IncrementRefused`]: the device refused the subscription
+    ///   carrying the point's own COV increment; not asked again.
+    /// - [`Why::Silent`]: a check read found the subscription silent;
+    ///   subscribed again after a backoff.
+    /// - [`Why::Unconfirmed`]: its device hasn't said yet that it is the one
+    ///   the point names with its address, and the client couldn't send the
+    ///   last poll; [`Unreachable`](Self::Unreachable) otherwise. The next
+    ///   polls ask again.
     Polled {
         /// Why it isn't subscribed.
         why: Why,
     },
-    /// The device didn't answer the last request: polled again after a
-    /// backoff that grows to a minute, then as [`Polled`](Self::Polled)
-    /// once it answers. `why` it isn't subscribed: any of the reasons a
-    /// polled point carries, or [`Why::Missing`] while no route to a
-    /// remote address is known. A following point
-    /// ([`Binding::Follows`](super::Binding::Follows)) whose address another
-    /// device answers at now is unreachable for [`Why::Replaced`] while the
-    /// hub looks for its device (#2795).
+    /// The device is silent: it answered neither a request nor the probes
+    /// sent after it, each a small read of something else
+    /// ([`WatchSettings::silent_after`](super::WatchSettings::silent_after)).
+    /// All its points are unreachable at once, and it is probed after a wait
+    /// that grows to a minute; its first answer has them read again. `why` is
+    /// the reason a polled point had, any of those it carries.
+    ///
+    /// A subscribed point is unreachable for [`Why::NoAnswer`], as no
+    /// notification can be expected, and keeps its subscription, which is
+    /// renewed as before. It is [`Subscribed`](Self::Subscribed) again, with
+    /// no new subscription, by a notification or by the first read once the
+    /// device answers. Only a renewal that fails has it polled, for
+    /// [`Why::Lapsed`].
+    ///
+    /// Or the device answers, but not for this point, which is asked for
+    /// alone until it does ([`Why::Unanswered`]).
+    ///
+    /// Or no way to a remote address is known, nor ever was
+    /// ([`Why::Missing`]). Or, for a following point
+    /// ([`Binding::Follows`](super::Binding::Follows)), another device
+    /// answers at its address now, and the hub looks for its own
+    /// ([`Why::Replaced`], #2795). Or, for a point that names its device's
+    /// instance with the address
+    /// ([`Binding::Exactly`](super::Binding::Exactly), #3234), another
+    /// device answers there (`Replaced` too, and the point goes on once its
+    /// own does), or one that doesn't say whether it is that instance
+    /// ([`Why::Unconfirmed`]).
     Unreachable {
-        /// Why it isn't subscribed.
+        /// Why it isn't subscribed, or why no notification is expected.
         why: Why,
     },
     /// Given up: nothing more is sent for it, and nothing its address
@@ -84,8 +124,8 @@ pub enum State {
     /// answers at another address now, so watch the point there (or follow
     /// its instance); [`Why::Replaced`]: another device answers at a pinned
     /// point's address now. Either way the point starts again if its
-    /// address answers for its instance again. [`Why::Missing`]: no route
-    /// to the address is known, and the hub's settings say not to wait. A
+    /// address answers for its instance again. [`Why::Missing`]: no way to
+    /// the address was ever known, and the hub's settings say not to wait. A
     /// following point is never given up for a move or for another device
     /// at its address ([`Update::moved`]).
     Gone {
@@ -141,7 +181,7 @@ pub struct Update {
     /// Where the point is watched now: a pinned point's address, or where
     /// the hub follows a following point's device (#2795).
     pub at: DeviceAddress,
-    /// The device's instance, when known: a following point's own, else
+    /// The device's instance, when known: the one the point names, else
     /// the one the device at the address named, or the discovery table's
     /// row there.
     pub instance: Option<u32>,
@@ -153,8 +193,25 @@ pub struct Update {
     /// move only: compare its `count` to tell a new one. `None` for a pinned
     /// point, and before any move.
     pub moved: Option<Moved>,
+    /// The latest restart of the point's device the hub took (#3233), told
+    /// to each of the device's points: what was commanded there may be
+    /// lost. It stays in every later update, so a `count` that differs from
+    /// the last one seen for the point is what tells a new restart. A watch
+    /// that joins a point another with the same settings already holds has
+    /// the last one in its first update: the count to compare with, and news
+    /// only for what was commanded before its `when`. `None` before any, and
+    /// from a device whose restarts can't be told ([`Restarted`]).
+    pub restarted: Option<Restarted>,
     /// How its watch goes.
     pub state: State,
+    /// Why the point is polled or not live, in words for a person to read:
+    /// the hub's [`Snapshot::note`]. While it isn't live that can say more
+    /// than the reason in `state`, which is the one to act on: that the
+    /// latest poll failed, or that a device behind a router isn't found
+    /// while the discovery table is full (4,096 addresses), so that an I-Am
+    /// from it may have been dropped. Live, it is the reason in words, or
+    /// `None`.
+    pub note: Option<String>,
     /// The property's value as last read or notified (an object watch's
     /// Present_Value), its text naming the object's units or state when
     /// the first read had them.
@@ -167,15 +224,30 @@ pub struct Update {
     /// ([`StatusFlags::IN_ALARM`], `FAULT`, `OVERRIDDEN`,
     /// `OUT_OF_SERVICE`).
     pub status_flags: Option<StatusFlags>,
-    /// How the latest values came: the first read, a COV notification or
-    /// a poll.
+    /// How the latest values came: the first read, a COV notification, a
+    /// poll or a check read.
     pub via: Option<Via>,
     /// When the latest values came, by the wall clock: what an application
     /// shows, logs or hands on with the value; `elapsed()` is its age
-    /// unless the clock was set meanwhile.
+    /// unless the clock was set meanwhile. A state of
+    /// [`Subscribed`](State::Subscribed) or [`Polled`](State::Polled)
+    /// doesn't say that the value is fresh, so an application that needs to
+    /// know compares this age with its poll interval, or with
+    /// [`check_every`](super::WatchSettings::check_every) for a subscribed
+    /// point.
     pub updated: Option<SystemTime>,
     /// What is known of this point's COV subscription.
     pub cov: CovSupport,
+    /// Check reads that gave no value of the watched property (#3137,
+    /// [`WatchSettings::check_every`](super::WatchSettings::check_every)),
+    /// those that [`read_again`](super::WatchControl::read_again) asked for
+    /// too: counted, and an update comes with each, but the point stays as it
+    /// was while its notifications are current. None goes to a silent
+    /// device, so none counts then.
+    pub check_failures: u64,
+    /// Check reads that found the point's subscription silent
+    /// ([`Why::Silent`]).
+    pub silences: u64,
     /// The point's place in its watch when the update was taken.
     mark: Mark,
 }
@@ -223,10 +295,12 @@ impl Update {
 /// other watch holds stops: a subscribed one is cancelled on the wire with
 /// the request that made it, without a lifetime (SubscribeCOV, or
 /// SubscribeCOVProperty for a property watch), sent through the device's
-/// gate. A device in its backoff, or one that leaves a cancel unanswered,
-/// is sent no further cancels: those subscriptions end with their
-/// lifetimes. A polled point is no longer polled, and nothing is sent for
-/// it. [`WatchControl::close`] does the same and waits for the cancels.
+/// gate. A device that leaves a cancel or a poll unanswered backs off: its
+/// cancels wait until it answers a poll again, or the backoff ends with no
+/// poll due, while other points of it are still watched; once none is,
+/// they are dropped, and those subscriptions end with their lifetimes. A
+/// polled point is no longer polled, and nothing is sent for it.
+/// [`WatchControl::close`] does the same and waits for the cancels.
 ///
 /// **Ending.** The stream ends (`None`, and `None` from then on) once the
 /// watch has no point and no control lives to add one, once it is closed,
@@ -328,7 +402,7 @@ pub(super) fn listen(shared: &Shared, listener: Listener) {
 fn update(shared: &Shared, mark: Mark) -> Update {
     let point = shared.point.clone();
     let (property, _) = point.property();
-    let ((rows, via, state, cov, failure, updated), (at, instance, moved)) = {
+    let ((rows, via, state, note, cov, failure, updated), (at, instance, moved, restarted), checks) = {
         let entry = shared.lock();
         let snapshot = &entry.snapshot;
         (
@@ -336,11 +410,18 @@ fn update(shared: &Shared, mark: Mark) -> Update {
                 snapshot.rows.clone(),
                 snapshot.via,
                 State::of(snapshot),
+                snapshot.note.clone(),
                 snapshot.cov,
                 entry.failure.clone(),
                 entry.wall,
             ),
-            (entry.at.clone(), entry.identity, snapshot.moved.clone()),
+            (
+                entry.at.clone(),
+                entry.identity,
+                snapshot.moved.clone(),
+                snapshot.restarted.clone(),
+            ),
+            (snapshot.check_failures, snapshot.silences),
         )
     };
     let (value, error) = match rows.iter().find(|(p, _)| *p == property) {
@@ -353,13 +434,17 @@ fn update(shared: &Shared, mark: Mark) -> Update {
         at,
         instance,
         moved,
+        restarted,
         state,
+        note,
         value,
         error,
         status_flags: status_flags(&rows),
         via,
         updated,
         cov,
+        check_failures: checks.0,
+        silences: checks.1,
         mark,
     }
 }
@@ -390,8 +475,12 @@ impl<T: TransportPort + 'static> Port for Hub<T> {
         Hub::keyed(self, point)
     }
 
-    fn watch_all(&self, points: Vec<Point>) -> Result<Vec<Lease>, WatchError> {
+    fn watch_all(&self, points: Vec<(Point, PointOptions)>) -> Result<Vec<Lease>, WatchError> {
         Hub::watch_all(self, points)
+    }
+
+    fn read_again(&self, points: &[Arc<Shared>]) {
+        self.inner.registry.read_again(points);
     }
 }
 
@@ -416,10 +505,11 @@ impl<T: TransportPort + 'static> Hub<T> {
     /// yet: the scheduler is a task.
     pub fn stream(&self, points: impl IntoIterator<Item = Point>) -> Result<Watch, WatchError> {
         let mut seen = HashSet::new();
-        let named: Vec<Point> = points
+        let named: Vec<(Point, PointOptions)> = points
             .into_iter()
             .map(|point| self.keyed(point))
             .filter(|point| seen.insert(point.clone()))
+            .map(|point| (point, PointOptions::default()))
             .collect();
         let leases = self.watch_all(named)?;
         let port: Arc<dyn Port> = Arc::new(self.clone());

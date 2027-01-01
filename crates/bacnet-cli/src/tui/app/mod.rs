@@ -538,7 +538,7 @@ impl App {
             .ctrl_c_at
             .is_some_and(|t| now.saturating_duration_since(t) < CTRL_C_WINDOW)
         {
-            self.request_quit();
+            self.request_quit(out);
             return;
         }
         if self.link == Link::Picking {
@@ -708,6 +708,9 @@ impl App {
         // An answer to a request the ended session had out is dropped by the
         // generation filter, so nothing would clear this later.
         self.safety.pending = None;
+        // A revert the exit guard started ends with the session and its
+        // dialog: a later revert-all must not quit (#2988).
+        self.safety.quitting = false;
         self.duplicates = Duplicates::default();
         self.op = None;
         self.last_spec = None;
@@ -724,6 +727,9 @@ impl App {
             )
         {
             self.link = Link::Disconnecting;
+            // Ahead of the Disconnect, so the ending session's write worker
+            // takes the decline and records it as it ends (#3022).
+            self.decline_shown(true, out);
             self.overlay = Overlay::None;
             out.push(Command::Disconnect);
         }
@@ -791,7 +797,7 @@ fn apply(app: &mut App, action: Action, out: &mut Vec<Command>) {
             app.ask_names(out);
         }
         Action::Resize => {}
-        Action::Quit => app.request_quit(),
+        Action::Quit => app.request_quit(out),
         Action::CtrlC => app.ctrl_c(out),
         Action::Escape => app.escape(out),
         Action::ToggleHelp => {

@@ -131,6 +131,22 @@ fn reply(
     }
 }
 
+/// A page is wrapped when its last record is the top of the range, or past
+/// it; one that stops a record short is not.
+#[test]
+fn a_page_is_wrapped_from_the_top_record_on() {
+    for (first, wrapped) in [(TOP - 5, false), (TOP - 4, true), (TOP - 3, true)] {
+        let page = page(
+            TREND,
+            LogCursor::Sequence(first),
+            reply(5, Some(first), (false, false, true), vec![]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(page.wrapped, wrapped, "{first}");
+    }
+}
+
 #[test]
 fn a_page_advances_by_its_first_sequence_number_plus_its_records() {
     let page = page(

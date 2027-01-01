@@ -6,14 +6,20 @@
 //! claims the instance, one Who-Is for it goes out first (when the caller
 //! may send one) and its answers are given the settle time, then every
 //! claim is asked which device answers there, all at once, and the answers
-//! decide ([`placed`]).
+//! decide ([`placed`]). A claim that comes while they are asked leaves it
+//! ambiguous, asked nothing more (#3268); one that comes later is found by
+//! [`Placement::uncontested`], for a caller that waits before it uses the
+//! place. The desk's revert calls it; the CLI and the TUI's command bar don't
+//! yet, though a person confirms their writes after the placement (#3280).
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bacnet_client::client::{BACnetClient, DeviceEventKind};
 use bacnet_client::discovery::DiscoveredDevice;
+use bacnet_client::host::{device_answer_dropped, device_table_full_for};
 use bacnet_services::who_is::DeviceInstanceRange;
 use bacnet_transport::port::TransportPort;
+use bacnet_transport::runtime_clock::now;
 use tokio::sync::broadcast::error::RecvError;
 
 use super::DeviceAddress;
@@ -30,6 +36,9 @@ pub struct Look {
     /// Where the Who-Is goes.
     pub scope: Scope,
     /// The wait for a first answer when no address claims the instance.
+    /// With the discovery table full, an answer later than 30 seconds after
+    /// the Who-Is takes no row there, as for
+    /// [`Client::with_resolve_wait`](crate::Client::with_resolve_wait).
     pub wait: Duration,
 }
 
@@ -39,8 +48,9 @@ pub struct Look {
 /// policy). `&|_| None` lets every claim be asked.
 pub type Gate<'a> = &'a (dyn Fn(&DeviceAddress) -> Option<String> + Sync);
 
-/// A claim a front end's [`Gate`] refused: [`place_instance`] asked no
-/// claim anything.
+/// A claim a front end's [`Gate`] refused: [`place_instance`] asked nothing
+/// there, nor at any other claim, unless this one came only while those were
+/// asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Withheld {
     /// The first claim refused, in address order.
@@ -57,21 +67,60 @@ pub struct Placement {
     pub asked: Vec<(DeviceAddress, Answer)>,
     /// Where the device is, or why it isn't placed.
     pub placed: Result<DeviceAddress, OpsError>,
+    /// The instance, and the network it was named on.
+    named: (u32, Option<u16>),
+    /// Since when a claim that isn't among those asked is a new one.
+    since: Instant,
 }
 
 impl Placement {
+    /// Whether the place still stands: no address that wasn't asked claims
+    /// the instance by now. Nothing is sent. A place given by a row
+    /// registered by hand is contested by no claim, and one that wasn't
+    /// given stands.
+    ///
+    /// # Errors
+    ///
+    /// [`OpsError::Ambiguous`] with the place and each such claim;
+    /// [`OpsError::TableFull`] when the discovery table had no room for one,
+    /// which tells of a claim, not of its address.
+    pub async fn uncontested<T: TransportPort + 'static>(
+        &self,
+        client: &BACnetClient<T>,
+    ) -> Result<(), OpsError> {
+        let Ok(at) = &self.placed else {
+            return Ok(());
+        };
+        let asked = self.asked.iter().map(|(at, _)| at);
+        alone(client, self.named, (at, asked), self.since).await
+    }
+
     /// Why device `name` is reached nowhere, each address as `show` writes
     /// it: each address asked and what answered there, or the error's own
     /// text. `None` once placed.
     pub fn refusal(&self, name: &str, show: &dyn Fn(&DeviceAddress) -> String) -> Option<String> {
         let error = self.placed.as_ref().err()?;
         Some(match (self.asked.as_slice(), error) {
+            (_, OpsError::Together(_)) => error.to_string(),
             ([(at, answer)], OpsError::NotConfirmed { .. }) => format!(
                 "device {name} is claimed at {}, but asked which device answers there, {}: \
                  nothing was sent to it",
                 show(at),
                 said(Some(*answer))
             ),
+            ([_, ..], OpsError::Ambiguous { candidates, .. })
+                if candidates.iter().any(|at| !self.has_asked(at)) =>
+            {
+                let (asked, new): (Vec<_>, Vec<_>) =
+                    candidates.iter().partition(|at| self.has_asked(at));
+                let each = |claims: Vec<_>| claims.into_iter().map(show).collect::<Vec<_>>();
+                format!(
+                    "device {name} answered at {}, and {} claimed it since, which wasn't asked: \
+                     nothing was sent on; name one by its address",
+                    each(asked).join(" and "),
+                    each(new).join(" and ")
+                )
+            }
             ([_, _, ..], _) => {
                 let each: Vec<String> = self
                     .asked
@@ -96,6 +145,10 @@ impl Placement {
             (_, error) => error.to_string(),
         })
     }
+
+    fn has_asked(&self, address: &DeviceAddress) -> bool {
+        self.asked.iter().any(|(at, _)| at == address)
+    }
 }
 
 /// Place device `instance` (on `network` when the target names one) from
@@ -112,6 +165,10 @@ impl Placement {
 /// before any is asked: the first it refuses is returned, with nothing
 /// asked anywhere.
 ///
+/// A claim that comes while they are asked isn't asked itself: with a place
+/// found, it makes that [`OpsError::Ambiguous`] with both addresses, or
+/// [`Withheld`] if `gate` refuses it ([`Placement::uncontested`], #3268).
+///
 /// # Errors
 ///
 /// [`Withheld`] for a claim `gate` refused.
@@ -123,9 +180,13 @@ pub async fn place_instance<T: TransportPort + 'static>(
     look: Option<Look>,
     gate: Gate<'_>,
 ) -> Result<Placement, Withheld> {
+    let mut since = now();
+    let named = (instance, network);
     let failed = |error: OpsError| Placement {
         asked: Vec::new(),
         placed: Err(error),
+        named,
+        since: now(),
     };
     let unknown = |asked: Option<Scope>| OpsError::UnknownDevice {
         target: match network {
@@ -133,6 +194,13 @@ pub async fn place_instance<T: TransportPort + 'static>(
             None => instance.to_string(),
         },
         asked,
+    };
+    let refused = |at: &DeviceAddress| {
+        let why = gate(at)?;
+        Some(Withheld {
+            at: at.clone(),
+            why,
+        })
     };
     let own = client.network_number();
     let scoped = network.map(|n| if Some(n) == own { 0 } else { n });
@@ -147,6 +215,7 @@ pub async fn place_instance<T: TransportPort + 'static>(
             Err(error) => return Ok(failed(error.into())),
         };
         let mut events = client.device_events();
+        since = now();
         // A Who-Is the link can't send places nothing: no claim is asked
         // without one, as a handle's placement asks none.
         if let Err(error) = crate::raw::who_is(client, &look.scope, Some(range)).await {
@@ -190,18 +259,16 @@ pub async fn place_instance<T: TransportPort + 'static>(
         } else {
             tokio::time::sleep(settle).await;
         }
-        // A full table drops an I-Am from an address it holds no row for:
-        // the device's own answer may be missing from the claims.
-        if client.device_table_full() {
+        // A full table keeps room for the answers to a Who-Is for one
+        // instance (#2833), but not without end: with none left, the
+        // device's own answer may be missing from the claims.
+        if device_table_full_for(client, instance, since) {
             return Ok(failed(OpsError::TableFull { instance }));
         }
         claims = self::claims(client, instance, scoped).await;
     }
-    if let Some((at, why)) = claims
-        .iter()
-        .find_map(|(at, _)| gate(at).map(|why| (at.clone(), why)))
-    {
-        return Err(Withheld { at, why });
+    if let Some(withheld) = claims.iter().find_map(|(at, _)| refused(at)) {
+        return Err(withheld);
     }
     if claims.is_empty() {
         return Ok(failed(unknown(asked)));
@@ -217,6 +284,8 @@ pub async fn place_instance<T: TransportPort + 'static>(
         return Ok(Placement {
             asked: Vec::new(),
             placed: decided,
+            named,
+            since,
         });
     }
     let asks = before.iter().map(|(at, known, _)| async move {
@@ -231,10 +300,66 @@ pub async fn place_instance<T: TransportPort + 'static>(
         .map(|(at, _, _)| at)
         .zip(answers)
         .collect();
-    Ok(Placement {
+    let mut placement = Placement {
         placed: placed(instance, &asked),
         asked,
-    })
+        named,
+        since,
+    };
+    if let Err(contested) = placement.uncontested(client).await {
+        if let OpsError::Ambiguous { candidates, .. } = &contested
+            && let Some(withheld) = candidates.iter().find_map(refused)
+        {
+            return Err(withheld);
+        }
+        placement.placed = Err(contested);
+    }
+    Ok(placement)
+}
+
+/// Whether no other address than those `asked` claims the instance `named`,
+/// on its network, by an I-Am that the discovery table took in by now, the
+/// device being placed `at` one of them. The claims asked are all that the
+/// table had before, so another is a new one. Nothing contests a place that
+/// a row registered by hand gives.
+///
+/// # Errors
+///
+/// [`OpsError::Ambiguous`] with `at` and each such claim, by address;
+/// [`OpsError::TableFull`] when the table dropped one after `since`.
+pub(super) async fn alone<'a, T: TransportPort + 'static>(
+    client: &BACnetClient<T>,
+    (instance, network): (u32, Option<u16>),
+    (at, asked): (&DeviceAddress, impl Iterator<Item = &'a DeviceAddress>),
+    since: Instant,
+) -> Result<(), OpsError> {
+    // The client may have learned its own network's number meanwhile.
+    let own = client.network_number();
+    let local = |at: &DeviceAddress| at.clone().localized(own);
+    let scoped = network.map(|n| if Some(n) == own { 0 } else { n });
+    let claims = claims(client, instance, scoped).await;
+    let at = local(at);
+    if claims.contains(&(at.clone(), true)) {
+        return Ok(());
+    }
+    let asked: Vec<DeviceAddress> = asked.map(local).collect();
+    let mut candidates: Vec<DeviceAddress> = claims
+        .into_iter()
+        .filter(|(claim, by_hand)| !by_hand && !asked.contains(claim))
+        .map(|(claim, _)| claim)
+        .collect();
+    if !candidates.is_empty() {
+        candidates.push(at);
+        candidates.sort();
+        return Err(OpsError::Ambiguous {
+            instance,
+            candidates,
+        });
+    }
+    match device_answer_dropped(client, instance, &(since..=now())) {
+        true => Err(OpsError::TableFull { instance }),
+        false => Ok(()),
+    }
 }
 
 /// The addresses whose rows claim `instance`, on `network` (as the table

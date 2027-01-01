@@ -5,6 +5,7 @@ use std::sync::Arc;
 use bacnet_encoding::apdu::{self, Apdu};
 use bacnet_encoding::npdu::decode_npdu;
 use bacnet_endpoint_core::coordinator::CanonicalPeer;
+use bacnet_test_support::spin_until;
 use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_transport::port::TransportPort;
 use bacnet_types::MacAddr;
@@ -34,16 +35,11 @@ async fn receive_invoke_id(
 }
 
 async fn wait_for_active_count(client: &BACnetClient<LoopbackTransport>, expected: usize) {
-    timeout(Duration::from_secs(2), async {
-        loop {
-            if client.tsm.lock().coordinated_active_count() == expected {
-                return;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("coordinator active count did not reach {expected}"));
+    spin_until(
+        &format!("a coordinator active count of {expected}"),
+        async || client.tsm.lock().coordinated_active_count() == expected,
+    )
+    .await;
 }
 
 async fn seed_pending_transaction(client: &BACnetClient<LoopbackTransport>) {
@@ -63,7 +59,7 @@ async fn seed_pending_transaction(client: &BACnetClient<LoopbackTransport>) {
 async fn client_stop_releases_coordinated_pending_transactions() {
     let (client_transport, _peer_transport) =
         LoopbackTransport::pair(CLIENT_MAC.to_vec(), ROUTER_MAC.to_vec());
-    let mut client = BACnetClient::start(ClientConfig::default(), client_transport)
+    let client = BACnetClient::start(ClientConfig::default(), client_transport)
         .await
         .unwrap();
     seed_pending_transaction(&client).await;
@@ -93,7 +89,7 @@ async fn initial_send_failure_cancels_the_exact_coordinated_lease() {
     let (client_transport, peer_transport) =
         LoopbackTransport::pair(CLIENT_MAC.to_vec(), ROUTER_MAC.to_vec());
     drop(peer_transport);
-    let mut client = BACnetClient::start(ClientConfig::default(), client_transport)
+    let client = BACnetClient::start(ClientConfig::default(), client_transport)
         .await
         .unwrap();
 
@@ -117,8 +113,9 @@ async fn client_uses_one_global_generation_safe_pool_across_direct_and_routed_pe
     let client = Arc::new(
         BACnetClient::start(
             ClientConfig {
-                apdu_timeout_ms: 60_000,
-                apdu_retries: 0,
+                requests: crate::client::RequestSettings::new()
+                    .with_apdu_timeout(Duration::from_secs(60))
+                    .with_apdu_retries(0),
                 ..ClientConfig::default()
             },
             client_transport,
@@ -132,7 +129,11 @@ async fn client_uses_one_global_generation_safe_pool_across_direct_and_routed_pe
     for index in 0..256u16 {
         let request_client = Arc::clone(&client);
         let request = if index % 2 == 0 {
-            let destination = index.to_be_bytes().to_vec();
+            // The first goes to the peer itself, which answers it below.
+            let destination = match index {
+                0 => ROUTER_MAC.to_vec(),
+                _ => index.to_be_bytes().to_vec(),
+            };
             tokio::spawn(async move {
                 request_client
                     .confirmed_request(&destination, ConfirmedServiceChoice::READ_PROPERTY, &[0x0C])
@@ -176,10 +177,34 @@ async fn client_uses_one_global_generation_safe_pool_across_direct_and_routed_pe
             .is_err()
     );
 
+    // An answer gives its invoke ID back at once, and the next request, to
+    // another device, takes it: one pool for every device. A request
+    // dropped by its caller would hold it for an APDU timeout (#3037).
     let released_invoke_id = 0;
+    let mut reject = bytes::BytesMut::new();
+    apdu::encode_apdu(
+        &mut reject,
+        &Apdu::Reject(apdu::RejectPdu {
+            invoke_id: released_invoke_id,
+            reject_reason: bacnet_types::enums::RejectReason::OTHER,
+        }),
+    )
+    .unwrap();
+    let mut answer = bytes::BytesMut::new();
+    bacnet_encoding::npdu::encode_npdu(
+        &mut answer,
+        &bacnet_encoding::npdu::Npdu {
+            payload: reject.freeze(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    peer_transport
+        .send_unicast(&answer, CLIENT_MAC)
+        .await
+        .unwrap();
     let first = requests.remove(0);
-    first.abort();
-    let _ = first.await;
+    assert!(first.await.unwrap().is_err(), "rejected");
     wait_for_active_count(&client, 255).await;
 
     let replacement_client = Arc::clone(&client);
@@ -191,15 +216,35 @@ async fn client_uses_one_global_generation_safe_pool_across_direct_and_routed_pe
     assert_eq!(receive_invoke_id(&mut peer_rx).await, released_invoke_id);
     wait_for_active_count(&client, 256).await;
 
+    // Dropped by their callers, the rest end at once and keep their
+    // invoke IDs for the hold.
     replacement.abort();
     let _ = replacement.await;
     for request in requests {
         request.abort();
         let _ = request.await;
     }
-    wait_for_active_count(&client, 0).await;
+    timeout(Duration::from_secs(2), async {
+        while client.tsm.lock().pending_count() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("every transaction ends");
+    assert_eq!(client.tsm.lock().coordinated_active_count(), 256);
+    // One APDU timeout on, every hold has ended. The clock is paused only
+    // here, so the waits above run on real time.
+    tokio::time::pause();
+    tokio::time::sleep(client.apdu_timeout()).await;
+    timeout(Duration::from_secs(1), async {
+        while client.tsm.lock().coordinated_active_count() != 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("every held invoke ID is given back");
 
-    let mut client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("client still shared"));
+    let client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("client still shared"));
     client.stop().await.unwrap();
     peer_transport.stop().await.unwrap();
 }

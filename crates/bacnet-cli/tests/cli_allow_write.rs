@@ -187,19 +187,16 @@ async fn lab(reinitialized: Arc<AtomicBool>) -> (BACnetServer<BipTransport>, Str
 }
 
 /// With the flags given, on either side of the subcommand, the commands
-/// run; reads never needed them.
+/// run; reads never needed them. A write also runs on a profile (#2979).
 #[tokio::test]
 async fn with_the_flags_the_commands_reach_the_device() {
     let reinitialized = Arc::new(AtomicBool::new(false));
     let (mut server, target) = lab(reinitialized.clone()).await;
     for (globals, command, rest) in [
-        (&["--allow-write"][..], "write", &["av:1", "pv", "42.5"][..]),
-        (&[], "write", &["av:1", "pv", "43.5", "--allow-write"]),
-        (&["--allow-write"], "writem", &["av:1", "pv=44.5"]),
         (
-            &["--allow-write", "--yes"],
+            &["--allow-write", "--yes"][..],
             "control",
-            &["enable", "--password", "lab-pass"],
+            &["enable", "--password", "lab-pass"][..],
         ),
         (&["--allow-write"], "reinit", &["warmstart", "--yes"]),
     ] {
@@ -216,12 +213,60 @@ async fn with_the_flags_the_commands_reach_the_device() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    let output = run(args(&["--json"], "read", &target, &["av:1", "pv"])).await;
+    #[cfg(feature = "tui")]
+    {
+        let config = support::profile::store(0, false);
+        for (globals, command, rest) in [
+            (&["--allow-write"][..], "write", &["av:1", "pv", "42.5"][..]),
+            (&[], "write", &["av:1", "pv", "43.5", "--allow-write"]),
+            (
+                &["--allow-write", "--accept-tier", "t2"],
+                "writem",
+                &["av:1", "pv=44.5"],
+            ),
+        ] {
+            let head = [command, target.as_str()];
+            let mut all = [&["--json"][..], globals, &head, rest].concat();
+            all.extend(["--profile", "lab"]);
+            let output = support::profile::run_in(config.path(), all).await;
+            assert!(
+                output.status.success(),
+                "{command}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        let output = run(args(&["--json"], "read", &target, &["av:1", "pv"])).await;
+        assert!(output.status.success());
+        let read: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(read["value"], "44.5", "{read}");
+    }
     server.stop().await.unwrap();
-    assert!(output.status.success());
-    let read: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(read["value"], "44.5", "{read}");
     assert!(reinitialized.load(Ordering::SeqCst));
+}
+
+/// Without the `tui` feature, which holds the profiles, a write is refused
+/// with nothing sent, naming the feature (#2979).
+#[cfg(not(feature = "tui"))]
+#[tokio::test]
+async fn without_the_tui_feature_a_write_is_refused_naming_it() {
+    let device = Unsent::new();
+    let (source, target) = (
+        device.source_port().to_string(),
+        format!("127.0.0.1:{}", device.port()),
+    );
+    for (command, rest) in [
+        ("write", &["av:1", "pv", "42"][..]),
+        ("writem", &["av:1", "pv=42"]),
+    ] {
+        let globals = ["--json", "--allow-write"];
+        let output = run(args_from(&source, &globals, command, &target, rest)).await;
+        assert_eq!(output.status.code(), Some(4), "{command}");
+        let refusal: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(refusal["reason"], "feature-required", "{command}");
+        let message = refusal["message"].as_str().unwrap();
+        assert!(message.contains("'tui' feature"), "{message}");
+        device.assert_nothing_sent(command);
+    }
 }
 
 /// The lab device's Active_COV_Subscriptions, as the CLI reads it. Only the

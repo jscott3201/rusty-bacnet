@@ -45,17 +45,57 @@ fn ambiguous_device_candidates_read_back() {
     assert_eq!(parsed, candidates, "{text}");
 }
 
-/// Each MAC prints as a target the CLI reads back: a B/IPv6 VMAC as
-/// `bip6:0x……`, not as hex, which no target form takes.
+/// Each MAC the guess writes prints as a target the CLI reads back: a
+/// B/IPv6 VMAC as `bip6:0x……`, not as hex, which no target form takes, and
+/// one octet as an MS/TP station, not as `07`, which reads as device 7
+/// (#2926).
 #[test]
 fn macs_print_as_targets() {
-    assert_eq!(format_mac(&[10, 0, 0, 1, 0xBA, 0xC0]), "10.0.0.1:47808");
-    assert_eq!(format_mac(&[0x00, 0x04, 0xD2]), "bip6:0x0004D2");
-    assert_eq!(format_mac(&[7]), "07");
-    for mac in [vec![10, 0, 0, 1, 0xBA, 0xC0], vec![0x40, 0xAB, 0xCD]] {
-        match parse_target(&format_mac(&mac)) {
+    let text = |mac: &[u8]| MacText::guessed(mac).to_string();
+    assert_eq!(text(&[10, 0, 0, 1, 0xBA, 0xC0]), "10.0.0.1:47808");
+    assert_eq!(text(&[0x00, 0x04, 0xD2]), "bip6:0x0004D2");
+    assert_eq!(text(&[7]), "mstp:7");
+    for mac in [
+        vec![10, 0, 0, 1, 0xBA, 0xC0],
+        vec![0x40, 0xAB, 0xCD],
+        vec![7],
+    ] {
+        match parse_target(&text(&mac)) {
             Ok(Target::Mac(parsed)) => assert_eq!(parsed, mac),
-            _ => panic!("{} does not read back", format_mac(&mac)),
+            _ => panic!("{} does not read back", text(&mac)),
+        }
+    }
+}
+
+/// Whatever the link and the length, the one MAC form (#2926) reads back
+/// as the same octets or is refused: never as another station or a device
+/// instance.
+#[test]
+fn every_mac_text_reads_back_or_is_refused() {
+    let links = [
+        None,
+        Some(DataLink::Bip),
+        Some(DataLink::Bip6),
+        Some(DataLink::Mstp),
+        Some(DataLink::Sc),
+        Some(DataLink::Ethernet),
+        Some(DataLink::Loopback),
+    ];
+    for link in links {
+        for length in 0..=19u8 {
+            // Octets whose hex is all decimal digits, which `dnet:instance`
+            // could take, and others.
+            for first in [0x00u8, 0x05, 0x12, 0x40, 0xFF] {
+                let mac: Vec<u8> = (0..length).map(|i| first.wrapping_add(i)).collect();
+                for text in [MacText::new(link, &mac), MacText::guessed(&mac)] {
+                    let text = text.to_string();
+                    match parse_target(&text) {
+                        Ok(Target::Mac(parsed)) => assert_eq!(parsed, mac, "{link:?} {text}"),
+                        Ok(other) => panic!("{link:?} {mac:02X?} as {text} reads as {other:?}"),
+                        Err(_) => {}
+                    }
+                }
+            }
         }
     }
 }
@@ -158,6 +198,18 @@ fn six_hex_octets_are_a_mac() {
     for text in ["02:00:00:00:00", "2:0:0:0:0:1", "02:00-00:00:00:01"] {
         assert!(parse_target(text).is_err(), "{text}");
     }
+    // Nor is a signed pair, which `u8::from_str_radix` read as 0x0F (#2926),
+    // nor a multi-byte character where a digit goes.
+    for text in [
+        "+f:00:00:00:00:00",
+        "+f-00-00-00-00-00",
+        "00:00:00:00:00:+f",
+        "+f0000000000",
+        "é:00:00:00:00:0",
+        "0é0000000000",
+    ] {
+        assert!(parse_target(text).is_err(), "{text}");
+    }
 }
 
 #[test]
@@ -169,10 +221,13 @@ fn addresses_format_per_transport_and_read_back() {
     // A B/IPv6 MAC is the node's VMAC (Clause U.1.3).
     assert_eq!(AddressStyle::Bip6.format(&[0, 4, 0xD2]), "bip6:0x0004D2");
     let vmac = [2, 0, 0, 0, 0, 1];
-    for style in [AddressStyle::Bip6, AddressStyle::Hex] {
-        assert_eq!(style.format(&vmac), "02:00:00:00:00:01");
-    }
+    assert_eq!(AddressStyle::Hex.format(&vmac), "02:00:00:00:00:01");
     assert_eq!(mac(parse_target(&AddressStyle::Hex.format(&vmac))), vmac);
+    // Six octets on a B/IPv6 link name no node: `0x` and hex, which the
+    // grammar refuses (#2926; colon-separated before).
+    assert_eq!(AddressStyle::Bip6.format(&vmac), "0x020000000001");
+    // An Ethernet MAC is colon-separated hex, not `ip:port` (#2926).
+    assert_eq!(AddressStyle::of_link(DataLink::Ethernet), AddressStyle::Hex);
     let bip = BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST);
     assert_eq!(AddressStyle::of(&bip), AddressStyle::Bip);
 }
@@ -243,10 +298,10 @@ fn bip6_targets_name_a_vmac() {
 #[test]
 fn bip6_vmac_text_round_trips() {
     for vmac in [[0x00, 0x04, 0xD2], [0x40, 0xAB, 0xCD], [0x3F, 0xFF, 0xFF]] {
-        let printed = format_mac(&vmac);
+        let printed = AddressStyle::Bip6.format(&vmac);
         assert_eq!(mac(parse_target(&printed)), vmac, "{printed}");
     }
-    assert_eq!(format_mac(&[0, 4, 0xD2]), "bip6:0x0004D2");
+    assert_eq!(AddressStyle::Bip6.format(&[0, 4, 0xD2]), "bip6:0x0004D2");
 }
 
 #[test]
@@ -376,8 +431,9 @@ async fn a_bip6_vmac_needs_the_bip6_transport() {
     assert_eq!(AddressStyle::of(&bip6), AddressStyle::Bip6);
 }
 
-/// An MS/TP station is `mstp:N`, decimal or `0x` hex, 0 to 254; 255 is the
-/// broadcast address. What the CLI prints for one, it reads back.
+/// An MS/TP station is `mstp:N`, decimal or `0x` and one or two hex
+/// digits, 0 to 254; 255 is the broadcast address. What the CLI prints for
+/// one, it reads back.
 #[test]
 fn mstp_targets_name_a_station() {
     assert_eq!(mac(parse_target("mstp:5")), [5]);
@@ -385,6 +441,9 @@ fn mstp_targets_name_a_station() {
     assert_eq!(mac(parse_target("mstp:254")), [254]);
     assert_eq!(mac(parse_target("mstp:0x7F")), [0x7F]);
     assert_eq!(mac(parse_target("mstp:0Xfe")), [0xFE]);
+    assert_eq!(mac(parse_target("mstp:0x05")), [5]);
+    assert_eq!(mac(parse_target("mstp:0x5")), [5]);
+    assert_eq!(mac(parse_target("mstp:0xa")), [0x0A]);
     for bad in [
         "mstp:+5",
         "mstp:0x+5",
@@ -396,6 +455,17 @@ fn mstp_targets_name_a_station() {
         "mstp:-1",
         "mstp:0x",
         "mstp:x",
+        "mstp:0xff",
+        // At most two digits after `0x` (#2926): the integer parser took
+        // any run of digits with leading zeros.
+        "mstp:0x005",
+        "mstp:0x0000FE",
+        "mstp:0xg",
+        "mstp:0x+",
+        "mstp:0x 5",
+        "mstp:0x 05",
+        "mstp:0xé",
+        "mstp:0xé5",
     ] {
         let error = parse_target(bad).unwrap_err();
         assert!(error.contains("expected 0 to 254"), "{bad}: {error}");
@@ -405,9 +475,14 @@ fn mstp_targets_name_a_station() {
         assert_eq!(printed, format!("mstp:{station}"));
         assert_eq!(mac(parse_target(&printed)), [station]);
     }
-    // A wider MAC on an MS/TP style is shown as hex, never as a station.
-    assert_eq!(AddressStyle::Mstp.format(&[1, 2]), "01:02");
-    assert_eq!(AddressStyle::Bip.format(&[7]), "07");
+    // A wider MAC on an MS/TP style is shown as hex, never as a station,
+    // and in a form the grammar refuses: `01:02` read as network 1's
+    // device 2, and `07` as device 7, before #2926.
+    assert_eq!(AddressStyle::Mstp.format(&[1, 2]), "0x0102");
+    assert_eq!(AddressStyle::Bip.format(&[7]), "0x07");
+    for text in ["0x0102", "0x07"] {
+        assert!(parse_target(text).is_err(), "{text}");
+    }
 }
 
 /// `mstp:` targets need the MS/TP transport, and MS/TP takes only them as
@@ -449,12 +524,13 @@ fn mstp_targets_need_the_mstp_transport() {
     );
 }
 
+/// The B/IP and BACnet/SC forms of each MAC length.
 #[test]
 fn mac_text_is_pinned_for_both_link_kinds() {
     let cases: [(&[u8], &str, &str); 5] = [
         (&[], "", ""),
-        (&[7], "07", "07"),
-        (&[0x00, 0x04, 0xD2], "bip6:0x0004D2", "bip6:0x0004D2"),
+        (&[7], "0x07", "0x07"),
+        (&[0x00, 0x04, 0xD2], "0x0004D2", "0x0004D2"),
         (
             &[10, 0, 0, 1, 0xBA, 0xC0],
             "10.0.0.1:47808",
@@ -462,9 +538,9 @@ fn mac_text_is_pinned_for_both_link_kinds() {
         ),
         (&[2, 0, 0, 0, 0, 1], "2.0.0.0:1", "02:00:00:00:00:01"),
     ];
-    for (mac, ip_port, sc) in cases {
-        assert_eq!(format_mac(mac), ip_port);
-        assert_eq!(format_sc_mac(mac), sc);
+    for (mac, bip, sc) in cases {
+        assert_eq!(AddressStyle::Bip.format(mac), bip);
+        assert_eq!(AddressStyle::Hex.format(mac), sc);
     }
 }
 

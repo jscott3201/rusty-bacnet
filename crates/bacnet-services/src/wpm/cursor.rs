@@ -254,9 +254,10 @@ impl<'a> WritePropertyMultipleCursor<'a> {
                 "WPM object identifier must use primitive context tag 0",
             ));
         }
-        let end = content_start
+        let data = self.data;
+        let (content, end) = content_start
             .checked_add(tag.length as usize)
-            .filter(|end| *end <= self.data.len())
+            .and_then(|end| Some((data.get(content_start..end)?, end)))
             .ok_or_else(|| {
                 self.syntax_error(
                     content_start,
@@ -275,7 +276,7 @@ impl<'a> WritePropertyMultipleCursor<'a> {
                 "WPM object identifier must contain exactly four octets",
             ));
         }
-        let oid = ObjectIdentifier::decode(&self.data[content_start..end]).map_err(|error| {
+        let oid = ObjectIdentifier::decode(content).map_err(|error| {
             self.syntax_error(
                 content_start,
                 WritePropertyMultipleDecodeStage::ObjectIdentifier,
@@ -334,14 +335,13 @@ impl<'a> WritePropertyMultipleCursor<'a> {
             PropertyValueDecodeStage::Value => WritePropertyMultipleDecodeStage::Value,
             PropertyValueDecodeStage::Priority => WritePropertyMultipleDecodeStage::Priority,
         };
+        // A complete reference has a property.
         let reference = error
-            .reference_complete
-            .then(|| BACnetObjectPropertyReference {
+            .property_identifier
+            .filter(|_| error.reference_complete)
+            .map(|property| BACnetObjectPropertyReference {
                 object_identifier: oid,
-                property_identifier: error
-                    .property_identifier
-                    .expect("complete reference has a property")
-                    .to_raw(),
+                property_identifier: property.to_raw(),
                 property_array_index: error.property_array_index,
             });
         let kind = match error.kind {

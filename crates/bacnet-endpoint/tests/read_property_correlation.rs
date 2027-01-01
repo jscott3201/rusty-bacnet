@@ -2,8 +2,10 @@
 //!
 //! Every test runs on paused time over in-memory links, so a stalled test
 //! thread can't time a read out after its peer answered (#2298).
-use bacnet_endpoint::{DeviceIdentity, SessionRole};
+use bacnet_endpoint::DeviceIdentity;
+use bacnet_endpoint::Node;
 use bacnet_server::server::{BACnetServer, ServerConfig};
+use bacnet_transport::link::Prebuilt;
 use bacnet_types::{
     enums::{ObjectType, PropertyIdentifier},
     primitives::ObjectIdentifier,
@@ -29,12 +31,11 @@ async fn endpoint_device_wildcard_accepts_bundled_server_concrete_ack() {
     )
     .await
     .unwrap();
-    let mut endpoint = EndpointSession::new(
-        bus_port(),
-        SessionRole::ClientOnly,
-        SessionConfig::default(),
-    )
-    .unwrap();
+    let mut endpoint = Node::builder(Prebuilt::new(bus_port()))
+        .silent_client()
+        .build()
+        .await
+        .unwrap();
     endpoint.start().await.unwrap();
     let ack = endpoint
         .client()
@@ -61,22 +62,27 @@ use bacnet_encoding::{
     apdu::{Apdu, ComplexAck, decode_apdu, encode_apdu},
     npdu::{Npdu, NpduAddress, decode_npdu, encode_npdu},
 };
-use bacnet_endpoint::{EndpointSession, SessionConfig};
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
+use bacnet_test_support::bounded_for;
 use bacnet_transport::{loopback::LoopbackTransport, port::TransportPort};
 use bacnet_types::{MacAddr, enums::ConfirmedServiceChoice, error::Error};
 use bytes::BytesMut;
-use tokio::time::{Duration, timeout};
+use tokio::time::Duration;
+
+/// How long the client's request may take to reach the link (#2917): under
+/// its 6 s APDU timeout, whose resend on the paused clock could stand in
+/// for a request it failed to send.
+const UNDER_THE_APDU_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn oid(kind: ObjectType, instance: u32) -> ObjectIdentifier {
     ObjectIdentifier::new(kind, instance).unwrap()
 }
 
-/// A client with a link of its own, or a session and its client.
+/// A client with a link of its own, or a node and its client.
 enum Reader {
     Standalone(BACnetClient<LoopbackTransport>),
     Endpoint(
-        Box<EndpointSession<LoopbackTransport>>,
+        Box<Node<LoopbackTransport>>,
         BACnetClient<LoopbackTransport>,
     ),
 }
@@ -103,9 +109,9 @@ impl Reader {
     async fn stop(&mut self) {
         match self {
             Self::Standalone(client) => client.stop().await.unwrap(),
-            Self::Endpoint(session, _) => {
-                assert_eq!(session.active_leases(), 0);
-                session.stop().await.unwrap();
+            Self::Endpoint(node, _) => {
+                assert_eq!(node.active_leases(), 0);
+                node.stop().await.unwrap();
             }
         }
     }
@@ -115,12 +121,14 @@ async fn correlation_matrix(endpoint: bool, routed: bool) {
     let (transport, mut peer) = LoopbackTransport::pair(vec![1], vec![2]);
     let mut frames = peer.start().await.unwrap();
     let mut reader = if endpoint {
-        let mut session =
-            EndpointSession::new(transport, SessionRole::ClientOnly, SessionConfig::default())
-                .unwrap();
-        session.start().await.unwrap();
-        let client = session.client().unwrap();
-        Reader::Endpoint(Box::new(session), client)
+        let mut node = Node::builder(Prebuilt::new(transport))
+            .silent_client()
+            .build()
+            .await
+            .unwrap();
+        node.start().await.unwrap();
+        let client = node.client().unwrap();
+        Reader::Endpoint(Box::new(node), client)
     } else {
         Reader::Standalone(
             BACnetClient::generic_builder()
@@ -167,9 +175,8 @@ async fn correlation_matrix(endpoint: bool, routed: bool) {
             property_array_index: Some(0),
         };
         let responding = async {
-            let frame = timeout(Duration::from_secs(2), frames.recv())
+            let frame = bounded_for(UNDER_THE_APDU_TIMEOUT, frames.recv())
                 .await
-                .unwrap()
                 .unwrap();
             let npdu = decode_npdu(frame.npdu).unwrap();
             assert_eq!(
@@ -243,8 +250,8 @@ async fn correlation_matrix(endpoint: bool, routed: bool) {
                 "case{i}: {result:?}"
             );
         }
-        if let Reader::Endpoint(session, _) = &reader {
-            assert_eq!(session.active_leases(), 0, "case{i} leaked lease");
+        if let Reader::Endpoint(node, _) = &reader {
+            assert_eq!(node.active_leases(), 0, "case{i} leaked lease");
         }
     }
     reader.stop().await;

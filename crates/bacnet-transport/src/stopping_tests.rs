@@ -66,7 +66,7 @@ async fn a_cancelled_stop_hands_the_stop_to_the_next() {
 /// A start opens the gate for the next stop.
 #[tokio::test]
 async fn open_lets_the_next_stop_run() {
-    let mut gate = StopGate::default();
+    let gate = StopGate::default();
     gate.enter().await.unwrap().finish();
     assert!(gate.enter().await.is_none());
     gate.open();
@@ -105,7 +105,7 @@ async fn futures_poll_once<F: Future + Unpin>(mut future: F) -> std::task::Poll<
 /// join what the abort left (#2617); an abort after a stop changes nothing.
 #[tokio::test]
 async fn an_abort_reads_as_stopped_and_leaves_the_stop_to_run() {
-    let mut gate = StopGate::default();
+    let gate = StopGate::default();
     gate.abort();
     assert!(gate.is_stopped());
     gate.abort();
@@ -133,4 +133,104 @@ async fn an_abort_during_a_cancelled_stop_leaves_the_gate_aborted() {
     assert!(gate.is_stopped(), "the cancelled stop kept the abort");
     gate.enter().await.expect("the next stop runs").finish();
     assert!(gate.enter().await.is_none());
+}
+
+/// The link reads as closed on purpose from the moment its stop marks it
+/// closed, or an abort comes, until a new start opens the gate (#3160);
+/// entering the stop alone does not.
+#[tokio::test]
+async fn the_link_reads_as_closed_on_purpose_from_the_mark() {
+    let gate = StopGate::default();
+    assert!(!gate.closed_on_purpose());
+    let stopping = gate.enter().await.expect("the stop runs");
+    assert!(
+        !gate.closed_on_purpose(),
+        "not before the stop closes the link"
+    );
+    gate.mark_closed();
+    assert!(gate.closed_on_purpose());
+    stopping.finish();
+    assert!(gate.closed_on_purpose());
+    gate.open();
+    assert!(!gate.closed_on_purpose());
+    gate.abort();
+    assert!(gate.closed_on_purpose(), "an abort marks it at once");
+}
+
+/// A stop cancelled after it closed the link still reads as closed on
+/// purpose, though the gate is open for the next stop; one cancelled
+/// before leaves the link running and the mark clear (#3160).
+#[tokio::test]
+async fn a_cancelled_stop_reads_as_closed_on_purpose_only_once_it_closed_the_link() {
+    let gate = StopGate::default();
+    drop(gate.enter().await.expect("the stop runs"));
+    assert!(
+        !gate.closed_on_purpose(),
+        "cancelled before it closed the link"
+    );
+    let stopping = gate.enter().await.expect("the next stop runs");
+    gate.mark_closed();
+    drop(stopping);
+    assert!(!gate.is_stopped(), "the gate is open for the next stop");
+    assert!(
+        gate.closed_on_purpose(),
+        "cancelled after it closed the link"
+    );
+    gate.enter().await.expect("the next stop runs").finish();
+    assert!(gate.closed_on_purpose());
+    gate.open();
+    assert!(!gate.closed_on_purpose(), "a start opens it again");
+}
+
+/// The link coming back by itself clears the mark until a stop's last mark
+/// (#3173): a cancelled stop's mark goes, and so does one a running stop
+/// made, or carried in from a cancelled one, before its last mark; the
+/// last mark, a finished stop's and an abort's stay, so a link that comes
+/// back between a stop's last mark and the end of its tasks still reads as
+/// closed on purpose.
+#[tokio::test]
+async fn the_link_coming_back_clears_the_mark_until_the_last() {
+    let gate = StopGate::default();
+    let stopping = gate.enter().await.expect("the stop runs");
+    gate.mark_closed();
+    drop(stopping);
+    gate.reopened();
+    assert!(!gate.closed_on_purpose(), "the cancelled stop's mark goes");
+    assert!(!gate.is_stopped());
+
+    let stopping = gate.enter().await.expect("the next stop runs");
+    gate.mark_closed();
+    gate.reopened();
+    assert!(
+        !gate.closed_on_purpose(),
+        "a running stop's first mark goes"
+    );
+    gate.mark_closed();
+    gate.mark_last();
+    gate.reopened();
+    assert!(gate.closed_on_purpose(), "the last mark stays");
+    stopping.finish();
+    gate.reopened();
+    assert!(gate.closed_on_purpose(), "a finished stop keeps its mark");
+
+    // A mark a cancelled stop left, carried into the next stop, goes too,
+    // so that stop cancelled before it marks leaves the link running.
+    let carried = StopGate::default();
+    let stopping = carried.enter().await.expect("the stop runs");
+    carried.mark_closed();
+    drop(stopping);
+    let stopping = carried.enter().await.expect("the next stop runs");
+    assert!(carried.closed_on_purpose(), "carried into the next stop");
+    carried.reopened();
+    drop(stopping);
+    assert!(!carried.closed_on_purpose(), "the link runs again");
+
+    let aborted = StopGate::default();
+    let stopping = aborted.enter().await.expect("the stop runs");
+    aborted.abort();
+    aborted.reopened();
+    assert!(aborted.closed_on_purpose(), "an abort during a stop stays");
+    drop(stopping);
+    aborted.reopened();
+    assert!(aborted.closed_on_purpose(), "an abort stays");
 }

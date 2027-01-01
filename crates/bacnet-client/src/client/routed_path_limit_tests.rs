@@ -100,8 +100,19 @@ pub(super) async fn inject_apdu(
     routed_source: Option<(u16, &[u8])>,
     apdu: Apdu,
 ) {
-    let mut apdu_buf = BytesMut::new();
-    encode_apdu(&mut apdu_buf, &apdu).unwrap();
+    let mut octets = BytesMut::new();
+    encode_apdu(&mut octets, &apdu).unwrap();
+    inject_octets(inbound, immediate_source, routed_source, octets.freeze()).await;
+}
+
+/// [`inject_apdu`] with the APDU's `octets`, which may be ones the encoder
+/// refuses.
+pub(super) async fn inject_octets(
+    inbound: &mpsc::Sender<ReceivedNpdu>,
+    immediate_source: &[u8],
+    routed_source: Option<(u16, &[u8])>,
+    octets: Bytes,
+) {
     let mut npdu_buf = BytesMut::new();
     encode_npdu(
         &mut npdu_buf,
@@ -110,7 +121,7 @@ pub(super) async fn inject_apdu(
                 network,
                 mac_address: MacAddr::from_slice(mac),
             }),
-            payload: apdu_buf.freeze(),
+            payload: octets,
             ..Npdu::default()
         },
     )
@@ -281,7 +292,7 @@ async fn routed_sizing_uses_conservative_and_configured_forwarded_envelopes() {
     inject_simple_ack(&inbound, &router, DNET, &dadr, configured.invoke_id).await;
     assert!(configured_task.await.unwrap().unwrap().is_empty());
 
-    let mut client = Arc::try_unwrap(client).ok().unwrap();
+    let client = Arc::try_unwrap(client).ok().unwrap();
     client.stop().await.unwrap();
 }
 
@@ -290,7 +301,7 @@ async fn subminimum_path_cap_fails_before_registration_or_emission() {
     let router = vec![2; 6];
     let dadr = vec![3; 6];
     let (transport, _inbound, mut outbound) = harness(&[1; 6], 1490);
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(transport)
         .build()
         .await
@@ -319,7 +330,7 @@ async fn subminimum_path_cap_fails_before_registration_or_emission() {
 #[tokio::test]
 async fn configured_capacity_exhaustion_fails_before_registration_or_emission() {
     let (transport, _inbound, mut outbound) = harness(&[1; 6], 1490);
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(transport)
         .build()
         .await
@@ -364,8 +375,9 @@ async fn reason_4_completes_exact_caller_learns_bound_and_does_not_retry() {
     let client = Arc::new(
         BACnetClient::start(
             ClientConfig {
-                apdu_timeout_ms: 40,
-                apdu_retries: 3,
+                requests: crate::client::RequestSettings::new()
+                    .with_apdu_timeout(Duration::from_millis(40))
+                    .with_apdu_retries(3),
                 ..ClientConfig::default()
             },
             transport,
@@ -431,7 +443,7 @@ async fn reason_4_completes_exact_caller_learns_bound_and_does_not_retry() {
     inject_simple_ack(&inbound, &router, DNET, &dadr, reset.invoke_id).await;
     assert!(reset_task.await.unwrap().unwrap().is_empty());
 
-    let mut client = Arc::try_unwrap(client).ok().unwrap();
+    let client = Arc::try_unwrap(client).ok().unwrap();
     client.stop().await.unwrap();
 }
 
@@ -536,7 +548,7 @@ async fn unmatched_controls_and_direct_requests_do_not_change_path_policy() {
     .await;
     assert!(direct_task.await.unwrap().unwrap().is_empty());
 
-    let mut client = Arc::try_unwrap(client).ok().unwrap();
+    let client = Arc::try_unwrap(client).ok().unwrap();
     client.stop().await.unwrap();
 }
 
@@ -602,21 +614,22 @@ async fn same_path_serializes_while_a_second_router_remains_concurrent() {
     inject_simple_ack(&inbound, &router_a, DNET, &dadr_b, blocked.invoke_id).await;
     assert!(blocked_task.await.unwrap().unwrap().is_empty());
 
-    let mut client = Arc::try_unwrap(client).ok().unwrap();
+    let client = Arc::try_unwrap(client).ok().unwrap();
     client.stop().await.unwrap();
 }
 
 // Paused time: see `harness`.
 #[tokio::test(start_paused = true)]
-async fn cancelled_generation_quarantines_delayed_reason_4_before_next_send() {
+async fn a_cancelled_requests_reason_4_before_the_next_send_teaches_nothing() {
     let router = vec![2];
     let dadr = vec![3];
     let (transport, inbound, mut outbound) = harness(&[1], 1486);
     let client = Arc::new(
         BACnetClient::start(
             ClientConfig {
-                apdu_timeout_ms: 100,
-                apdu_retries: 0,
+                requests: crate::client::RequestSettings::new()
+                    .with_apdu_timeout(Duration::from_millis(100))
+                    .with_apdu_retries(0),
                 ..ClientConfig::default()
             },
             transport,
@@ -639,6 +652,13 @@ async fn cancelled_generation_quarantines_delayed_reason_4_before_next_send() {
     cancelled.abort();
     assert!(cancelled.await.unwrap_err().is_cancelled());
 
+    // This control belongs to the cancelled generation. It reaches network
+    // ingress before the next request is made, and must be drained without
+    // completing or teaching the next generation.
+    inject_reason_4(&inbound, &router, DNET).await;
+    sleep(Duration::from_millis(1)).await;
+
+    let started = tokio::time::Instant::now();
     let next = routed_request(
         Arc::clone(&client),
         router.clone(),
@@ -646,30 +666,11 @@ async fn cancelled_generation_quarantines_delayed_reason_4_before_next_send() {
         dadr.clone(),
         vec![0x62; 300],
     );
-    assert!(
-        timeout(Duration::from_millis(20), outbound.recv())
-            .await
-            .is_err(),
-        "same-path request became active before the stale-control quarantine"
-    );
-
-    // This control belongs to the cancelled generation. It reaches network
-    // ingress while the next request is waiting, and must be drained without
-    // completing or teaching the next generation.
-    inject_reason_4(&inbound, &router, DNET).await;
-    sleep(Duration::from_millis(10)).await;
-    assert!(!next.is_finished());
-
-    let next_request = confirmed_request(
-        timeout(Duration::from_millis(200), outbound.recv())
-            .await
-            .expect("quarantine did not release the next request")
-            .unwrap(),
-        &router,
-    );
+    let next_request = confirmed_request(outbound.recv().await.unwrap(), &router);
+    assert_eq!(started.elapsed(), Duration::ZERO, "nothing held it up");
     assert!(
         !next_request.segmented,
-        "delayed reason-4 must not poison the waiting generation"
+        "delayed reason-4 must not poison the next generation"
     );
     inject_simple_ack(&inbound, &router, DNET, &dadr, next_request.invoke_id).await;
     assert!(next.await.unwrap().unwrap().is_empty());
@@ -690,7 +691,7 @@ async fn cancelled_generation_quarantines_delayed_reason_4_before_next_send() {
     assert!(proof.await.unwrap().unwrap().is_empty());
 
     assert_eq!(client.tsm.lock().pending_count(), 0);
-    let mut client = Arc::try_unwrap(client).ok().unwrap();
+    let client = Arc::try_unwrap(client).ok().unwrap();
     client.stop().await.unwrap();
 }
 

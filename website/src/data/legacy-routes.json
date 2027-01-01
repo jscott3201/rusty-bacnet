@@ -32,7 +32,7 @@
       {
         "heading": "One session owns the connection",
         "anchor": "one-session-owns-the-connection",
-        "target": "integrate/shared-endpoints/#one-session-owns-the-connection"
+        "target": "integrate/shared-endpoints/#one-node-owns-the-connection"
       },
       {
         "heading": "Check requester and responder scope separately",

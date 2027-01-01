@@ -4,7 +4,7 @@ description: "Object identifiers, property values, structured values and B/IP mo
 ---
 
 :::note[On `dev` after the release]
-This page is generated from the type stub on the `dev` branch and tracks the next release, so it can list classes, methods and keywords merged after v0.16.0 that the released wheel doesn't have. The [v0.16.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.16.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
+This page is generated from the type stub on the `dev` branch and tracks the next release, so it can list classes, methods and keywords merged after v0.17.0 that the released wheel doesn't have. The [v0.17.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.17.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
 :::
 
 Identifiers, property values, structured values and B/IP modes. The [Python reference](/rusty-bacnet/reference/python/) lists every group. Each page opens with its main classes, then the other classes, the dictionaries (`TypedDict`) and the type aliases, in stub order.
@@ -27,10 +27,10 @@ Properties:
 - `object_type: ObjectType`
 - `instance: int`
 
-### ObjectIdentifier.__init__
+### ObjectIdentifier()
 
 ```python
-def __init__(self, object_type: ObjectType, instance: int) -> None
+ObjectIdentifier(object_type: ObjectType, instance: int)
 ```
 
 ## BACnetTimeStamp
@@ -99,15 +99,10 @@ Properties:
 - `bits: list[bool]`: One bool per bit, bit 0 first.
 - `names: list[str] | None`: The set bits by name when the type is known, else None. A set bit without a name (a vendor or reserved position) is left out.
 
-### BitString.__init__
+### BitString()
 
 ```python
-def __init__(
-    self,
-    unused_bits: int,
-    data: bytes,
-    property: Optional[PropertyIdentifier] = None,
-) -> None
+BitString(unused_bits: int, data: bytes, property: Optional[PropertyIdentifier] = None)
 ```
 
 A bit string from its wire form. With `property`, the bits are
@@ -134,7 +129,7 @@ The bits as bools, bit 0 first.
 ### BitString.__getitem__
 
 ```python
-def __getitem__(self, index: int) -> bool
+def __getitem__(self, index: int, /) -> bool
 ```
 
 Bit `index` (negative counts from the last bit); IndexError
@@ -291,8 +286,8 @@ octets it was read from.
 
 Properties:
 
-- `tag: str`: Type tag: 'null', 'boolean', 'unsigned', 'signed', 'real', 'double', 'octet\_string', 'character\_string', 'bit\_string', 'enumerated', 'date', 'time', 'object\_identifier', 'list', 'application\_data', 'tagged' (a value read as its tags, `value` a list of `TagNode`), 'bdt' or 'fdt' (a whole Network Port BDT or FDT, `value` a list of `BdtEntry` or `FdtEntry`), or one typed constructed element: 'destination', 'port\_permission', 'read\_access\_specification', 'read\_access\_result', 'action\_list', 'device\_object\_reference', 'authentication\_factor\_format', 'stage\_limit\_value', 'access\_rule', 'device\_object\_property\_reference', 'object\_property\_reference', 'property\_access\_result', 'recipient', 'daily\_schedule', 'special\_event', 'calendar\_entry', 'date\_range', 'timestamp', 'cov\_subscription', 'value\_source', 'scale', 'prescale', 'address\_binding', 'shed\_level', 'authentication\_factor', 'event\_parameter', 'bdt\_entry', 'fdt\_entry', 'host\_n\_port'.
-- `value: Any`: The Python-native value (int, float, str, bytes, bool, dict, tuple, ObjectIdentifier, BitString, list, or None); `application_data` is `bytes` (except a DateTime Value's set Priority\_Array slot, `[date, time]`), `tagged` a list of `TagNode`, `bdt` a list of `BdtEntry`, `fdt` a list of `FdtEntry`, `host_n_port` the address text (`"ip:port"`, `"[v6]:port"` or `"name:port"`, `None` for no host), and a typed constructed element the form its typed write takes, or the form docs/python-api.md gives it. A date is `(year, month, day, day_of_week)` with the full year, or 255 for an unspecified year, as in every other date the binding reads. A bit string is a `BitString`, named when the value was read from a property of known bit-string type.
+- `tag: str`: Type tag: 'null', 'boolean', 'unsigned', 'signed', 'real', 'double', 'octet\_string', 'character\_string', 'bit\_string', 'enumerated', 'date', 'time', 'object\_identifier', 'list', 'application\_data', 'tagged' (a value read as its tags, `value` a list of `TagNode`), 'bdt' or 'fdt' (a whole Network Port BDT or FDT, `value` a list of `BdtEntry` or `FdtEntry`), or one typed constructed element: 'destination', 'port\_permission', 'read\_access\_specification', 'read\_access\_result', 'action\_list', 'device\_object\_reference', 'authentication\_factor\_format', 'stage\_limit\_value', 'access\_rule', 'device\_object\_property\_reference', 'object\_property\_reference', 'property\_access\_result', 'recipient', 'daily\_schedule', 'special\_event', 'calendar\_entry', 'date\_range', 'timestamp', 'cov\_subscription', 'value\_source', 'scale', 'prescale', 'address\_binding', 'shed\_level', 'authentication\_factor', 'event\_parameter', 'bdt\_entry', 'fdt\_entry', 'host\_n\_port', 'sc\_hub\_connection', 'sc\_hub\_function\_connection', 'sc\_direct\_connection', 'sc\_failed\_connection\_request', 'health'.
+- `value: Any`: The Python-native value (int, float, str, bytes, bool, dict, tuple, ObjectIdentifier, BitString, list, or None); `application_data` is `bytes` (except a DateTime Value's set Priority\_Array slot, `[date, time]`), `tagged` a list of `TagNode`, `bdt` a list of `BdtEntry`, `fdt` a list of `FdtEntry`, `host_n_port` the address text (`"ip:port"`, `"[v6]:port"` or `"name:port"`, `None` for no host), a BACnet/SC port's status rows and health an `ScHubConnection`, `ScHubFunctionConnection`, `ScDirectConnection`, `ScFailedConnectionRequest` or `Health` (a list of them for a whole list), and a typed constructed element the form its typed write takes, or the form docs/python-api.md gives it. A date is `(year, month, day, day_of_week)` with the full year, or 255 for an unspecified year, as in every other date the binding reads. A bit string is a `BitString`, named when the value was read from a property of known bit-string type.
 - `name: str | None`: The name of an enumerated value read from a property whose enumeration is known (`"HIGH_LIMIT"` for an Event\_State of 3), else None. `value` stays the number. Values built with the constructors carry no property, so their name is None; copies and pickles of a read value keep it.
 - `read_context: PropertyReadContext | None`: The object, property and array index the ACK named, for a value a network `read_property` or `read_property_multiple` returned; None for any other value (local reads, COV values, Group members, values you build). It takes no part in equality, hashing or `repr`; copies and pickles keep it.
 - `octets: bytes`: The value's octets as a write of it carries them. For a read value, a `tagged` or `application_data` value and a typed constructed element hold the octets exactly as received, and a whole typed collection its elements' back to back. A primitive (or a list of them) is re-encoded from its decoded value in the shortest form, so it decodes to the same value but can differ from what the device sent (an integer with leading zero octets, a character string in UCS-2 or ISO 8859-1 comes back as UTF-8). Raises ValueError for a value that doesn't encode.
@@ -572,7 +567,7 @@ float, int, str or other value itself.
 Properties:
 
 - `value: PropertyValue`: The value as a `PropertyValue`, shaped as `read_property` of the same property returns it (a Priority\_Array slot as a read of that slot by its index).
-- `text: str`: The value as text, as the `bacnet` tool writes it: every digit of a number, a state or enumeration by its name (`"active"`), `"null"` for NULL. A `read_many` that reads the object's units or state texts in the same call names them (`"21.5 °C"`, `"2 (Heat)"`); a single `read` names neither.
+- `text: str`: The value as text, as the `bacnet` tool writes it: every digit of a number, a state or enumeration by its name (`"active"`), `"null"` for NULL, a string in double quotes with a quote in it as `\"`, a backslash as `\\` and a control or invisible format character as `\u{..}`, its code in hex, so `write` reads it back. A `read_many` that reads the object's units or state texts in the same call names them (`"21.5 °C"`, `"2 (Heat)"`); a single `read` names neither.
 - `data: Any`: The value as plain data, the shape of the `bacnet` tool's JSON: None, a bool, an int, a float (a REAL as the shortest decimal that reads back as it) or a str, or a dict or list of them; an enumeration is `{"value": 1, "name": "active"}`. A new copy each time.
 - `raw: bytes`: The value's octets as the device sent them, or as a write sends them: application-tagged.
 
@@ -636,7 +631,7 @@ def __iter__(self) -> Iterator[Reading]
 ### Readings.__getitem__
 
 ```python
-def __getitem__(self, index: int) -> Reading
+def __getitem__(self, index: int, /) -> Reading
 ```
 
 ## ObjectList
@@ -667,13 +662,13 @@ def __iter__(self) -> Iterator[ObjectIdentifier]
 ### ObjectList.__getitem__
 
 ```python
-def __getitem__(self, index: int) -> ObjectIdentifier
+def __getitem__(self, index: int, /) -> ObjectIdentifier
 ```
 
 ### ObjectList.__contains__
 
 ```python
-def __contains__(self, object: ObjectIdentifier | str) -> bool
+def __contains__(self, object: ObjectIdentifier | str, /) -> bool
 ```
 
 ## DeviceSummary
@@ -791,7 +786,7 @@ def __iter__(self) -> Iterator[Point]
 ### Inventory.__getitem__
 
 ```python
-def __getitem__(self, index: int) -> Point
+def __getitem__(self, index: int, /) -> Point
 ```
 
 ## PointIterator
@@ -838,10 +833,10 @@ latest value and how its watch goes; `async with` closes it on the
 way out.
 
 The watch runs on one of its client's watch hubs, which every watch of
-the same settings (`lifetime`, `poll_interval`, `subscribe`)
-shares (#2603): a point two of them hold is one subscription. Each
-point is read, then subscribed for COV for `lifetime` seconds at a
-time and renewed before each lifetime ends; a point the device won't
+the same settings (`lifetime_ms`, `poll_interval_ms`,
+`subscribe`) shares (#2603): a point two of them hold is one
+subscription. Each point is read, then subscribed for COV for
+`lifetime_ms` at a time and renewed before each lifetime ends; a point the device won't
 subscribe, or every point when `subscribe` is False, is polled with
 the device's other polled points. An update comes with each value read
 or notified and each change of a point's state. A consumer that falls
@@ -858,7 +853,8 @@ device (#2795): once the watch's own reads find the device at another
 address and its old one no longer answering as it, the points move
 there, each update saying so (`WatchUpdate.moved`) and where it is
 watched (`WatchUpdate.address`). An announcement alone moves nothing.
-A watch of a handle made from an address stays there.
+A watch of a handle made from an address stays there, and one given an
+`instance` too takes nothing of another device there (#3234).
 
 It ends on `close()`, when the object goes away, or on its client's
 `stop()`, whichever comes first: `__anext__` raises
@@ -879,9 +875,10 @@ Properties:
 
 - `address: str`: Where the device answered when the watch was made, as text `BACnetClient.device` reads back. A watch of a handle made from an address keeps every point there; one of a handle made from an instance follows the device, and each update's `address` says where it answers now.
 - `follows: bool`: True when the watch follows its device's instance from address to address (a handle made from an instance), False when it watches one address.
+- `instance: Optional[int]`: The instance the watch takes values of only: the one it was given for its address, or the one it follows. None for a watch of an address alone.
 - `points: tuple[tuple[ObjectIdentifier, PropertyIdentifier, Optional[int]], ...]`: The points watched, in the order named, added ones last, each once, as `(object, property, array_index)`: Present\_Value for a point named by its object alone.
-- `lifetime: int`: Each subscription's lifetime, in seconds.
-- `poll_interval: float`: The least time between two polls of the device, in seconds.
+- `lifetime_ms: int`: Each subscription's lifetime, in milliseconds (whole seconds).
+- `poll_interval_ms: int`: The time from the start of one poll of the device to the start of the next, in milliseconds.
 - `subscribe: bool`: Whether points are subscribed for COV where the device takes it; False polls every point.
 - `folded: int`: Changes folded into a later update of the same point because the watch hadn't handed the earlier one out yet, as of the last update handed out.
 - `closed: bool`: True once the watch has ended: closed, or its client stopped.
@@ -924,6 +921,47 @@ included; one already waiting may still get an update it had
 taken. Resolves to the count removed. A point no other watch holds
 is cancelled on the wire afterwards, best effort, without delaying
 this. Raised: `TypeError` or `ValueError` for a bad argument,
+`BacnetStateError` (`state` `"closed"`, also a
+`RuntimeError`) once the watch has ended.
+
+### Watch.read_again
+
+```python
+def read_again(
+    self,
+    points: Optional[Iterable[str | ObjectIdentifier | tuple[ObjectIdentifier | str, PropertyIdentifier | str] | tuple[ObjectIdentifier | str, PropertyIdentifier | str, int]]] = None,
+) -> Awaitable[int]
+```
+
+Read `points` (every point when None) again now, each in what
+`read_many` takes; one the watch doesn't hold is passed over.
+Asked for before this returns. Resolves to the count of points to
+be read, without waiting for the reads. Each has an update when its
+read is answered, its value changed or not: a subscribed one with
+`via` `"check"`, its subscription kept. The reads go as the
+watch's own do, in the device's turn and at the client's request
+rate, and calls made before a read goes share it. A silent device
+is probed at most every 10 s for calls, and its points are read
+once it answers. While another device answers for the watch's
+`instance`, a call has it asked at most as often whether the right
+one is back; the points start again if it is, and have no update if
+not. Nothing is sent for a point that is `"gone"`. Whether the
+device restarted is asked too: if so, its points are told
+(`WatchUpdate.restarted`) and subscribed again, also where
+another watch with other settings found it and this one, which only
+subscribes, didn't. A device that doesn't give its restart time in
+the same request is asked for it alone, once the wait since the last
+such read is over: 60 s at first, and longer while the time stays
+the same, up to the lifetime. But a device is asked once an hour,
+and no call has it asked sooner, if it answered the time of its own
+Device object with an error, if it fails a request that has the time
+in it or finds it too large, but answers the same without it, or if
+it left two requests for the time in a row unanswered, whether they
+had other values in them or not. One poll that no call asked for is
+enough if the device never gave the time with other values,
+unless it refuses to say which device it is and the watch has no
+`instance`. Raised:
+`TypeError` or `ValueError` for a bad argument,
 `BacnetStateError` (`state` `"closed"`, also a
 `RuntimeError`) once the watch has ended.
 
@@ -994,17 +1032,20 @@ Properties:
 - `address: str`: Where the point is watched now, as text `BACnetClient.device` reads back: the watch's address, or, for a watch that follows its device, where the device answers now.
 - `instance: Optional[int]`: The device's instance, when known: the one a following watch follows, else the one the device at the address named, or the discovery table's.
 - `moved: Optional[WatchMove]`: For a watch that follows its device: the latest move the watch took (it watches the point at `moved.to`, which is `address`, since `moved.timestamp`); None before any move, and always for a watch of one address. A consumer that falls behind sees the latest move only: compare its `count` to tell a new one. The update a move makes is `"starting"`, with the value read before; values from the new address follow.
+- `restarted: Optional[WatchRestart]`: The latest restart of the point's device that the watch found (#3233): what was commanded there may be lost. Each point of the device has an update that brings it, and it stays set in every later one: a `count` that differs from the last one seen for the point tells a new restart. A point that another watch with the same settings already holds has its last restart in the first update: the `count` to compare with, and news only for what was commanded before its `timestamp`. None before any, and always from a device whose restarts can't be told.
 - `object_id: ObjectIdentifier`: The object.
 - `property_id: PropertyIdentifier`: The property whose value `value` is: Present\_Value for a point named by its object alone.
 - `array_index: Optional[int]`: The array element watched, None for the whole property.
-- `state: Literal["starting", "subscribed", "polled", "unreachable", "gone", "other"]`: How the point's watch goes: `"starting"` (its first read and subscription haven't finished), `"subscribed"` (values come as COV notifications), `"polled"` (read with the device's other polled points; `why` says why), `"unreachable"` (the device didn't answer the last request, polled again after a backoff; or, for a watch that follows its device, another device answers at its address, `why.kind == "replaced"`, while the watch looks for it) or `"gone"` (a watch of one address only: given up, nothing more is sent for it and nothing its address sends is taken as its own; `why` says whether the device moved or another device took its address). `"other"` for a state this version doesn't name.
-- `why: Optional[WatchReason]`: Why the point isn't subscribed; None while it is subscribed or starting.
+- `state: Literal["starting", "subscribed", "polled", "unreachable", "gone", "other"]`: How the point's watch goes: `"starting"` (its first read and subscription haven't finished), `"subscribed"` (values come as COV notifications), `"polled"` (read with the device's other polled points; `why` says why), `"unreachable"` (the device stopped answering, and is asked again after a wait that grows to a minute: its subscribed points are then too, and `"subscribed"` again, by the same subscription, once it answers or notifies; or it answers but not for this point, `why.kind == "unanswered"`; or, for a watch that follows its device, another device answers at its address, `why.kind == "replaced"`, while the watch looks for it) or `"gone"` (a watch of one address only: given up, nothing more is sent for it and nothing its address sends is taken as its own; `why` says whether the device moved or another device took its address). `"other"` for a state this version doesn't name. A device with none of its points polled is sent nothing between renewals, so a subscribed point shows its silence at the next one. `"subscribed"` and `"polled"` say that the last request was answered, not how old `value` is: compare `timestamp` with the poll interval.
+- `why: Optional[WatchReason]`: Why the point isn't subscribed, or, for a subscribed one, why it is unreachable; None while it is `"subscribed"` or `"starting"`.
+- `note: Optional[str]`: Why the point is polled or not live, in words for a person to read; None when there is nothing to say. It can say more than `why`, which is the one to act on: that the latest poll failed, or that a device behind a router isn't found while the client's discovery table is full (4,096 addresses).
 - `value: Optional[Value]`: The value as last read or notified, its text naming the object's units or state; None before any. With `error` set too, it is a value read earlier while the latest read failed.
 - `error: Optional[BacnetError]`: Why the latest read gave no value, as the exception a typed read of the property would raise, never raised here: the device's error for the property or the object, or a `BacnetError` for an answer that left it out. None once a value was read or notified since.
 - `status_flags: Optional[Value]`: The object's Status\_Flags as last read or notified with the value, a `Value` as an inventory's `Point.status_flags` is: its `value` a `PropertyValue` whose bit string names the set flags (`"IN_ALARM"`, `"FAULT"`, `"OVERRIDDEN"`, `"OUT_OF_SERVICE"`); None before any.
-- `via: Optional[Literal["read", "cov", "poll"]]`: How the value came: `"read"` (the watch's first read, or the read before a retried subscription), `"cov"` (a COV notification) or `"poll"`; None before any value.
+- `via: Optional[Literal["read", "cov", "poll", "check"]]`: How the value came: `"read"` (the watch's first read, or the read before a retried subscription), `"cov"` (a COV notification), `"poll"` or `"check"` (a read of a subscribed point: the first after its device was silent, one `Watch.read_again` asked for, or a check read, which the Rust watch settings can ask for); None before any value.
 - `timestamp: Optional[float]`: When the value came, as POSIX seconds by the wall clock, as `time.time()`; None before any.
 - `cov_support: Literal["unknown", "not-offered", "offered", "accepted", "refused"]`: What is known of the point's COV subscription: `"unknown"`, `"not-offered"` or `"offered"` (from the device's services, before it was asked), `"accepted"` or `"refused"`.
+- `check_failures: int`: Reads of the subscribed point, `Watch.read_again`'s or check reads, that gave no value, though the device is there: an update comes with each, and the point stays as it was. A silent device's points are `"unreachable"` instead.
 
 ## WatchReason
 
@@ -1015,11 +1056,11 @@ and `pickle`.
 
 Properties:
 
-- `kind: Literal['refused', 'poll-only', 'no-answer', 'full', 'lapsed', 'missing', 'moved', 'replaced', 'foreign-sender', 'unconfirmed', 'other']`: The reason: `"refused"` (the device refused the subscription; not asked again), `"poll-only"` (the watch polls every point, `subscribe=False`), `"no-answer"` (the first read or the subscription went unanswered), `"full"` (the device's subscription table was full) or `"lapsed"` (a renewal failed), each subscribed again after a backoff; `"missing"` (no router to a remote device's network is known); `"moved"` (the device answers at `to` now) or `"replaced"` (device `found` answers at the address now, not `watched`), either of which gives up a point of a watch of one address (a following watch is unreachable for `"replaced"` while it looks for its device, and follows a move); `"foreign-sender"` (its notifications name device `sender`, which can't be told from another device there, so it is polled); `"unconfirmed"` (a following watch's device refuses the read that names it at its address, so nothing it answers is taken: watch it by its address). `"other"` for a reason this version doesn't name.
+- `kind: Literal['refused', 'poll-only', 'no-answer', 'unanswered', 'full', 'lapsed', 'missing', 'moved', 'replaced', 'foreign-sender', 'unconfirmed', 'other']`: The reason: `"refused"` (the device refused the subscription; not asked again), `"poll-only"` (the watch polls every point, `subscribe=False`), `"no-answer"` (the first read or the subscription went unanswered; for a point still subscribed, its device is silent), `"full"` (the device's subscription table was full) or `"lapsed"` (a renewal failed), each subscribed again after a backoff; `"unanswered"` (the device answers, but not for this point, which is unreachable and asked for alone, less often the longer it lasts, until it answers); `"missing"` (no router to a remote device's network is known, nor ever was as the point was watched); `"moved"` (the device answers at `to` now) or `"replaced"` (device `found` answers at the address now, not `watched`), either of which gives up a point of a watch of one address (a following watch is unreachable for `"replaced"` while it looks for its device, and follows a move; one of an address and an `instance` is unreachable for it until that device is back); `"foreign-sender"` (its notifications name device `sender`, which can't be told from another device there, so it is polled, and by a watch of an address and an `instance` subscribed again after a backoff); `"unconfirmed"` (a following watch's device doesn't name itself at its address when asked, so nothing it answers is taken; it is asked again later, no more than about an hour after its last answer, and the point starts once it does, at its new address if the device is found at another: watch a device that never does by its address; or, for a watch of an address and an `instance`, the device there didn't say whether it is that one, and is asked again with the next poll). `"other"` for a reason this version doesn't name.
 - `error: Optional[str]`: The device's error, or the client's, as text, for `"refused"`, `"no-answer"`, `"full"` and `"lapsed"`; else None.
 - `to: Optional[str]`: For `"moved"`: where the device answers now, as text `BACnetClient.device` reads back; else None.
-- `watched: Optional[int]`: For `"replaced"`: the instance an earlier answer named for the point; else None.
-- `found: Optional[int]`: For `"replaced"`: the instance the device at the address answers for now; else None.
+- `watched: Optional[int]`: For `"replaced"`: the instance the watch names, or else an earlier answer named for the point; else None.
+- `found: Optional[int]`: For `"replaced"`: the instance the device at the address names itself by now, or None if it doesn't say which it is; else None.
 - `sender: Optional[int]`: For `"foreign-sender"`: the instance the notifications name; else None.
 
 ## WatchMove
@@ -1034,6 +1075,36 @@ Properties:
 - `to: str`: Where it answers now, as text `BACnetClient.device` reads back.
 - `count: int`: How many moves the watch has taken for the point, this one included: compare it to tell a new move.
 - `timestamp: float`: When the watch took the move, as POSIX seconds by the wall clock, as `time.time()`.
+
+## WatchRestart
+
+A restart of a watched point's device, as the watch took it (#3233):
+the device's Time\_Of\_Device\_Restart, which the watch read itself, isn't
+the one it read before. Frozen; refuses `copy` and `pickle`.
+
+Not every restart is told. A device whose points are all subscribed isn't
+polled, and the polls of one that takes no ReadPropertyMultiple don't ask:
+such a device is asked only after it announced itself or sent a restart
+notification, or after `Watch.read_again`. So is one that doesn't say
+which device it is, in a watch without its `instance`; with
+`subscribe=False` none of its restarts is told there if the client had
+not heard from it before its points were added. A device whose polls fit
+only without its restart time is asked for it once an hour, so its restarts
+are told up to an hour late, and two in that hour as one. A device without
+that property, or without a clock that moves, tells of none. One whose
+restart time moves by itself, as it works it out anew for each answer, is
+taken to have restarted at the first four such changes, and tells of
+nothing after them until the time stays the same. A device that corrects
+its restart time once its clock was set tells of one too many, and two
+units with the same instance at one address tell of one with each change
+between them.
+
+Properties:
+
+- `count: int`: How many restarts the watch has taken for the point, this one included: one that differs from the last one seen tells a new restart.
+- `timestamp: float`: When the watch learnt of it, as POSIX seconds by the wall clock, as `time.time()`.
+- `told_by: Literal["poll", "i-am", "restart-notification", "other"]`: What made the watch look: `"poll"` (nothing but the watch itself: a poll, a read that `Watch.read_again` asked for, or one that goes by itself later), `"i-am"` (the device announced itself) or `"restart-notification"`. An announcement alone is no restart, as any station can send one. `"other"` for one this version doesn't name.
+- `at: BACnetTimeStamp`: When the device restarted, as it says itself: by its own clock, which may be wrong, or as a sequence number.
 
 ## Discovered
 
@@ -1256,7 +1327,9 @@ Write one property: one WriteProperty, acknowledged.
 
 `value` is text in the value grammar, read for the property's
 datatype (`"72.5"`, `"active"`, `'"a string"'` in quotes,
-`"72.5@8"` with a priority), an int or a float (read as its
+`\"`, `\\` and `\u{..}` inside them as `Value.text`
+shows a string and no other backslash, `"72.5@8"` with a
+priority), an int or a float (read as its
 text; a bool raises TypeError), or a typed `PropertyValue`, sent
 as it is. The priority is `priority`, or the one the text names,
 or both when they agree. A property the standard makes commandable
@@ -1441,8 +1514,9 @@ def watch(
     self,
     points: Iterable[str | ObjectIdentifier | tuple[ObjectIdentifier | str, PropertyIdentifier | str] | tuple[ObjectIdentifier | str, PropertyIdentifier | str, int]],
     *,
-    lifetime: Optional[int] = None,
-    poll_interval: Optional[float] = None,
+    instance: Optional[int] = None,
+    lifetime_ms: Optional[int] = None,
+    poll_interval_ms: Optional[int] = None,
     subscribe: Optional[bool] = None,
 ) -> Awaitable[Watch]
 ```
@@ -1456,12 +1530,18 @@ Each item of `points` is what `read_many` takes: text
 (its Present\_Value), or an `(object, property)` or `(object, property, index)` tuple; each point once. A Present\_Value is
 watched by SubscribeCOV on its object, any other property or element
 by SubscribeCOVProperty. Each point is read once, then subscribed
-for `lifetime` seconds at a time (1 to 28800), renewed before
-each lifetime ends; a point the device won't subscribe, or every
-point with `subscribe=False`, is polled, with the device's other
-polled points, every `poll_interval` seconds (1 to 3600). A
-keyword left None takes the client's (`watch_lifetime`,
-`watch_poll_interval`, `watch_subscribe`); watches with equal
+for `lifetime_ms` at a time (1000 to 28800000 ms, whole seconds),
+renewed before each lifetime ends; a point the device won't
+subscribe, or every point with `subscribe=False`, is polled, with
+the device's other polled points, every `poll_interval_ms` (1000
+to 3600000 ms). Both are ints of milliseconds, checked as the
+client's `watch_lifetime_ms` and `watch_poll_interval_ms` are
+(#2930). Devices behind one router take turns, one request at a
+time, so while the points of many devices there start, a poll there
+comes later: where that matters, watch a few devices at a time
+(#3241). A
+keyword left None takes the client's (`watch_lifetime_ms`,
+`watch_poll_interval_ms`, `watch_subscribe`); watches with equal
 settings share their subscriptions (#2603).
 
 A handle made from an instance (`follows`) watches its device
@@ -1475,22 +1555,35 @@ an address watches that address: a device that moves away is
 reported (`"gone"`, `why.kind == "moved"`), another device there
 too (`"replaced"`). An announcement alone moves nothing.
 
+With `instance` (0 to 4194302; `device.instance`, say), a watch
+of a handle made from an address takes values from that device at
+the address only (#3234): every read asks for the proof too, the
+Object\_Identifier of that instance's own Device object, and a value
+without it is dropped. Without `instance`, the device there when
+the watch starts is the one watched, whichever it is. While another
+device answers there every point is `"unreachable"` (`why.kind == "replaced"`) and has no value, and goes on by itself once the device
+is back, asked for after the poll interval, then less often, up to a
+minute apart; it is never `"gone"`. The proof costs no request where
+the device takes ReadPropertyMultiple, else two a poll. A watch of
+the address with `instance` and one without share no subscription.
+
 The watch runs on its own until it ends: `close()` (or leaving
 `async with`), the object going away, or the client's `stop()`.
 Its iterator then raises `StopAsyncIteration`, and its
 subscriptions are cancelled, waiting up to 5 s for the device's
 answers. Raised: TypeError or ValueError for a bad argument when
 the call is made (one str, no points, more than 4096, ALL, REQUIRED
-or OPTIONAL, a lifetime outside 1 to 28800, a `poll_interval`
-outside 1 to 3600; a bool for either, and anything but a bool for
-`subscribe`); on await what any call raises on a stopped client,
+or OPTIONAL, a `lifetime_ms` that isn't 1000 to 28800000 in
+whole seconds, a `poll_interval_ms` outside 1000 to 3600000, an
+`instance` that isn't 0 to 4194302 (every device answers for
+4194303), or any for a handle that follows its own; anything but an int for
+the three, and anything but a bool for `subscribe`); on await what any call raises on a stopped client,
 and `BacnetLookupError` for a following handle whose device can't
 be placed, and `RuntimeError` when the client already runs
 watches of 256 different settings. Nothing is sent until the watch
 starts. Each renewal leaves room for two requests with every retry
-on the client's own timers (its `apdu_timeout_ms`; for a client
-from `endpoint.client()`, the endpoint's `apdu_timeout_ms` and
-`apdu_retries`).
+on the client's own timers (its `apdu_timeout_ms`; for a node's
+client, the node's `apdu_timeout_ms` and `apdu_retries`).
 
 ### Device.resolve_instance
 
@@ -1513,6 +1606,179 @@ address its instance is heard at now, while its own has gone quiet,
 as text `BACnetClient.device` reads back; else None. Always None
 for a following handle, which moves itself. Sends nothing.
 
+### Device.sc_port
+
+```python
+def sc_port(self, port: ObjectIdentifier | str) -> Awaitable[ScPortFiles]
+```
+
+Read `port`, a Network Port, for its certificates (#2852): that
+it is a BACnet/SC port of protocol revision 24 or later, and the
+File each certificate is in, as an `ScPortFiles`. One
+ReadPropertyMultiple, or ReadProperty each once the device has
+refused that.
+
+On await: `BacnetNotScPortError` for another object type (nothing
+sent) or network type, `BacnetNoCertificateFilesError` when the
+port names no File for a certificate, and the device's refusal or
+silence as for a read. An Abort that ended the read of a certificate
+File's reference raises `BacnetAbortError`, not
+`BacnetNoCertificateFilesError`: it isn't the port's answer.
+
+### Device.stage_sc_certificate
+
+```python
+def stage_sc_certificate(
+    self,
+    files: ScPortFiles,
+    slot: Literal["operational", "issuer-1", "issuer-2"],
+    pem: bytes | str,
+) -> Awaitable[ScStagedCertificate]
+```
+
+Put `pem`, one PEM certificate, in `slot` of the port
+`files` names (#2852), as an `ScStagedCertificate`. It waits on
+the port until an activation (`activate_changes`).
+
+Checked first, with nothing sent: a wrong type raises TypeError; a
+slot name, or a certificate the slot doesn't take (not one PEM
+CERTIFICATE block of at most 64 KiB the TLS library reads, a CA's
+certificate for `"operational"`, or not a CA's for an issuer
+slot), ValueError, when the call is made. Then two requests to the
+slot's File: File\_Size 0, and the certificate from its start.
+
+On await, with nothing sent: `BacnetOtherDeviceError` when
+`files` was read at another address than the handle sends to now,
+and `BacnetCertificateUnsendableError` when the certificate's
+write could not go (too long for a device that takes no segments,
+say). The device's Error or Reject to File\_Size 0 raises as a
+write's, the File as it was; to the certificate's write, or when
+that never went, as another device claimed the instance in between,
+`BacnetFileEmptiedError`, the File empty. Any other end of either
+write (no answer, an Abort, a failure as it was sent) raises
+`BacnetFileMayBeEmptyError`, whose `emptied` says whether
+File\_Size 0 was confirmed: stage the certificate again.
+
+A cancelled call (a task's `cancel()`, or `asyncio.wait_for`
+running out) raises CancelledError or TimeoutError in place of these,
+and the requests it sent may still take effect: what the File holds
+is not known, emptied perhaps. Read the port with `sc_port` (its
+`changes_pending`) and stage the certificate again.
+
+### Device.validate_sc_port
+
+```python
+def validate_sc_port(self, port: ObjectIdentifier | str) -> Awaitable[ScPortValidation]
+```
+
+Have the device judge the changes waiting on `port`, a
+BACnet/SC Network Port (#2852), as an `ScPortValidation`:
+VALIDATE\_CHANGES written to its Command, which changes nothing, then
+its Command\_Validation\_Result read, the verdict.
+
+On await: `BacnetNotScPortError` for another object type, nothing
+sent; the device's refusal of the write, or no answer, as a
+write's; then `BacnetVerdictUnreadError` when the device took the
+Command and the verdict's read failed (its `__cause__`). A
+cancelled call may have had its Command taken, which changes nothing
+but the verdict: validate again.
+
+### Device.activate_changes
+
+```python
+def activate_changes(self, *, password: Optional[str] = None) -> Awaitable[str]
+```
+
+Have the device put the changes waiting on its ports in force
+(#2852): one ReinitializeDevice ACTIVATE\_CHANGES, with `password`
+when the device asks for one. Returns the address it went to. A
+BACnet/SC port then drops its connections and connects again under
+what it runs now, so a client that reaches the device through it
+loses the device until then, or for good when the new set doesn't
+fit its hub. Nothing here undoes it.
+
+An empty `password`, or one longer than 20 characters, raises
+ValueError when the call is made, and one that is not a str
+TypeError. On await, the device's refusal or no answer raises as a
+write's: with no answer the activation may or may not have run. A
+cancelled call (a task's `cancel()`, or `asyncio.wait_for`
+running out) may have started the activation: wait for the device to
+come back, then read the port with `sc_port`, whose
+`changes_pending` is False once the changes went into effect.
+
+The password is in no message and no `repr`, and stored on no
+object. The binding checks it on your str and makes no copy of a
+refused one (a UTF-8 form CPython may cache inside the str stays
+with that object, which is yours). It clears its one copy of an
+accepted password when the call's Future ends; the copies made while
+the request is encoded and awaits its answer are ordinary memory,
+not cleared.
+
+## ScPortFiles
+
+A BACnet/SC port on another device, as `Device.sc_port` read it
+(#2852): the File each of its certificates is in, as the device names
+them. What `Device.stage_sc_certificate` takes. Refuses `copy` and
+`pickle`.
+
+Properties:
+
+- `address: str`: Where the device answered the read, as text `BACnetClient.device` reads back.
+- `port: ObjectIdentifier`
+- `certificates: tuple[ObjectIdentifier, ObjectIdentifier, ObjectIdentifier]`: The File of each slot: operational, issuer-1, issuer-2.
+- `signing_request: Optional[ObjectIdentifier]`: The File the port's certificate signing request is in, when it names one.
+- `changes_pending: Optional[bool]`: Whether changes wait on the port, when it said; else None.
+
+### ScPortFiles.file
+
+```python
+def file(self, slot: Literal["operational", "issuer-1", "issuer-2"]) -> ObjectIdentifier
+```
+
+The File of `slot`.
+
+## ScStagedCertificate
+
+A certificate the device took into one of its port's Files, as
+`Device.stage_sc_certificate` returns it (#2852). It waits on the
+port until an activation. Refuses `copy` and `pickle`.
+
+Properties:
+
+- `address: str`
+- `port: ObjectIdentifier`
+- `slot: Literal["operational", "issuer-1", "issuer-2"]`
+- `file: ObjectIdentifier`
+- `sha256: bytes`: The certificate's SHA-256 fingerprint, the digest of its DER, as `ScInspectedCertificate.sha256` gives it.
+- `octets: int`: How many octets of PEM text went.
+
+## ScPortValidation
+
+What a device said of the changes waiting on a BACnet/SC port, as
+`Device.validate_sc_port` returns it (#2852). Refuses `copy` and
+`pickle`.
+
+Properties:
+
+- `address: str`
+- `port: ObjectIdentifier`
+- `verdict: ScPortVerdict`: The port's Command\_Validation\_Result after the VALIDATE\_CHANGES.
+
+## ScPortVerdict
+
+A BACnet/SC port's Command\_Validation\_Result (#2852): whether the
+changes waiting on the port passed the device's checks, and why not.
+`str()` reads it as words: `passed: ...` or `failed: ...` with
+the value as a read shows it, or `undecoded:` and the octets in hex.
+What `Device.validate_sc_port` and `BACnetServer.validate_sc_port`
+give. Refuses `copy` and `pickle`.
+
+Properties:
+
+- `passed: bool`: Whether the changes passed: the result is OBJECT / SUCCESS.
+- `health: Optional[Health]`: The value; None when it isn't one BACnetHealth.
+- `octets: Optional[bytes]`: The octets as read, only when they don't hold one BACnetHealth; else None.
+
 ## WritePolicy
 
 Which command priorities a `BACnetClient`'s `relinquish` may use,
@@ -1531,7 +1797,7 @@ Usage:
 
 ```python
 policy = WritePolicy().allow_priorities([1])
-async with BACnetClient(write_policy=policy) as client:
+async with BACnetClient.bip(write_policy=policy) as client:
     await client.relinquish("192.168.1.100:47808", oid, 1)
 ```
 
@@ -1543,10 +1809,10 @@ Properties:
 
 - `refused: tuple[int, ...]`: The priorities refused, 1 first.
 
-### WritePolicy.__init__
+### WritePolicy()
 
 ```python
-def __init__(self) -> None
+WritePolicy()
 ```
 
 The default policy, refusing `GUARDED`.
@@ -1777,15 +2043,15 @@ def __anext__(self) -> Awaitable[NetworkReport]
 ## ForeignDevice
 
 A foreign-device registration, for the `foreign_device=` keyword of
-`BACnetClient`, `BACnetServer` and `BipEndpoint` (B/IP), and of
-`BACnetClient` and `BACnetServer` with `transport="ipv6"` (#1941).
+`.bip` (B/IP) and `.ipv6` (B/IPv6) on `BACnetClient`,
+`BACnetServer` and `BACnetNode` (#1941).
 
 `bbmd` names a B/IP BBMD as `"ip"`, `"host"` or either with
 `":port"`, or a B/IPv6 one as `"ip"`, `"[ip]"` or `"[ip]:port"`
 (port 47808 by default; an IPv6 port needs the brackets, since
 `"2001:db8::10:4780"` is read as a bare address); the owner's
-transport must match, else its constructor raises ValueError. A host
-name (#2308) serves either transport (B/IPv6 since #2365): it is looked
+link must match, else its constructor raises ValueError. A host
+name (#2308) serves either link (B/IPv6 since #2365): it is looked
 up when the owner starts and again alongside its registrations; one
 that doesn't resolve still starts the owner, whose registration waits,
 tried again every 30 seconds. A B/IPv6 owner bound to `::` picks its
@@ -1805,7 +2071,7 @@ OverflowError for an integer out of range.
 The owner registers at start and renews on its own. Its broadcasts go
 through the BBMD; on B/IP the first few wait for the first registration
 to be answered, and `foreign_registration()` reports how it goes. A
-B/IPv6 client needs `ipv6_device_instance`: a B/IPv6 foreign device
+B/IPv6 client needs `device_instance`: a B/IPv6 foreign device
 uses its instance's VMAC. While a B/IPv6 one waits for its BBMD's name,
 its broadcasts raise BacnetError.
 
@@ -1815,16 +2081,16 @@ Properties:
 - `ttl: int`
 - `renewal: Optional[float]`
 
-### ForeignDevice.__init__
+### ForeignDevice()
 
 ```python
-def __init__(self, bbmd: str, ttl: int = 300, renewal: Optional[float] = None) -> None
+ForeignDevice(bbmd: str, ttl: int = 300, renewal: Optional[float] = None)
 ```
 
 ## Bbmd
 
 A BBMD set-up, for the `bbmd=` keyword of `BACnetClient`,
-`BACnetServer` and `BipEndpoint` (B/IP only).
+`BACnetServer` and `BACnetNode.bip` (B/IP only).
 
 `bdt` lists the BBMDs of the other subnets, each `"ip:port"` (its
 broadcasts forwarded by unicast) or `("ip:port", "mask")`; this BBMD's
@@ -1863,11 +2129,10 @@ Properties:
 - `nat_global_address: Optional[str]`
 - `nat_private_ranges: list[str]`
 
-### Bbmd.__init__
+### Bbmd()
 
 ```python
-def __init__(
-    self,
+Bbmd(
     bdt: Optional[Sequence[str | tuple[str, str]]] = None,
     *,
     accept_foreign_devices: bool = False,
@@ -1876,13 +2141,13 @@ def __init__(
     alone_on_subnet: bool = False,
     nat_global_address: Optional[str] = None,
     nat_private_ranges: Optional[Sequence[str]] = None,
-) -> None
+)
 ```
 
 ## Multicast
 
 A B/IP multicast group (Annex J.8), for the `multicast=` keyword of
-`BACnetClient`, `BACnetServer` and `BipEndpoint` (B/IP only).
+`BACnetClient`, `BACnetServer` and `BACnetNode.bip` (B/IP only).
 
 `group` is a class D IPv4 address. The owner's broadcasts go to the
 group, and it takes broadcasts only from the group, never a subnet
@@ -1917,10 +2182,10 @@ Properties:
 - `ttl: int`
 - `port: Optional[int]`
 
-### Multicast.__init__
+### Multicast()
 
 ```python
-def __init__(self, group: str, *, ttl: int = 1, port: Optional[int] = None) -> None
+Multicast(group: str, *, ttl: int = 1, port: Optional[int] = None)
 ```
 
 ## RoutedTarget
@@ -1976,7 +2241,12 @@ behind a slave proxy is found that way, and asked on its network first
 from then on). A station that answers neither raises
 `BacnetLookupError`, and for 30 seconds a call to it with no router
 raises at once without asking again, unless an I-Am from it arrives
-first; calls made together for one station share one lookup. To scan
+first; calls made together for one station share one lookup. While the
+discovery table is full (4,096 addresses) it has no room for a new
+station's route. When it dropped an announcement during the lookup, the
+station's own or another's, the error names the table; passing `router`
+works all the same (#3248). A Who-Is the link can't send raises the
+link's own error, and the next call asks again. To scan
 stations that never announce themselves, such as MS/TP slaves with no
 proxy, pass `router` from `BACnetClient.discover_routers()`: without
 it each costs two 3-second Who-Is waits. A station on the client's own network,
@@ -1994,17 +2264,16 @@ Properties:
 - `router: bytes | None`: The router's MAC on the local link, or None for the route the client knows.
 - `one_station: bool`: Whether the address is marked one station: `b"\xff"` and two octets beginning `0x00` or `0xFF` (but `b"\x00\x00"` and `b"\xff\xff"`) are a station.
 
-### RoutedTarget.__init__
+### RoutedTarget()
 
 ```python
-def __init__(
-    self,
+RoutedTarget(
     network: int,
     address: str | bytes,
     router: str | bytes | None = None,
     *,
     one_station: bool = False,
-) -> None
+)
 ```
 
 ## UNSPECIFIED
@@ -2568,7 +2837,7 @@ Keys:
 `class Bip6ForeignRegistrationStatus(TypedDict)`
 
 A B/IPv6 foreign device's registration, as `foreign_registration()`
-reports it on a `transport="ipv6"` owner (#2365). `bbmd` is the
+reports it on a B/IPv6 owner (#2365). `bbmd` is the
 address in use, `"[ip]:port"`, or
 None while a host name hasn't resolved yet, when `waiting_for_bbmd` is
 true. `bbmd_name` is the host name the BBMD is known by,
@@ -2650,6 +2919,173 @@ Keys:
 - `address: str`
 - `ttl: int`
 - `seconds_remaining: int`
+
+## ScHubConnection
+
+`class ScHubConnection(TypedDict)`
+
+A BACnet/SC Network Port's record of its connection to one hub, as a
+read of SC\_Primary\_Hub\_Connection\_Status or
+SC\_Failover\_Hub\_Connection\_Status gives it (#2852).
+`connection_state` is `"not_connected"`, `"connected"`,
+`"disconnected_with_errors"` or `"failed_to_connect"`, or the
+number of a state those don't name. Each timestamp is a
+`BACnetDateTime`, 255 in every field when unspecified. `error` is
+`(ErrorClass, ErrorCode)`, `None` without one; `error_details`
+is the device's text, as sent.
+
+Keys:
+
+- `connection_state: str | int`
+- `connect_timestamp: BACnetDateTime`
+- `disconnect_timestamp: BACnetDateTime`
+- `error: tuple[ErrorClass, ErrorCode] | None`
+- `error_details: str | None`
+
+## ScHubFunctionConnection
+
+`class ScHubFunctionConnection(TypedDict)`
+
+One connection a BACnet/SC port's hub function accepted, as a read
+of SC\_Hub\_Function\_Connection\_Status gives each element (#2852): the
+fields of `ScHubConnection`, and the peer. `peer_address` is
+`"ip:port"`, `"[v6]:port"` or `"name:port"` (`None` when it
+names no host); `peer_vmac` the six octets and `peer_uuid` the
+sixteen of the device UUID the peer claimed.
+
+Keys:
+
+- `connection_state: str | int`
+- `connect_timestamp: BACnetDateTime`
+- `disconnect_timestamp: BACnetDateTime`
+- `peer_address: str | None`
+- `peer_vmac: bytes`
+- `peer_uuid: bytes`
+- `error: tuple[ErrorClass, ErrorCode] | None`
+- `error_details: str | None`
+
+## ScDirectConnection
+
+`class ScDirectConnection(TypedDict)`
+
+One direct connection of a BACnet/SC port, as a read of
+SC\_Direct\_Connect\_Connection\_Status gives each element (#2852): the
+`uri` the port dialled, empty for one it accepted, then the fields
+of `ScHubFunctionConnection`, the peer's `None` where the record
+leaves them out.
+
+Keys:
+
+- `uri: str`
+- `connection_state: str | int`
+- `connect_timestamp: BACnetDateTime`
+- `disconnect_timestamp: BACnetDateTime`
+- `peer_address: str | None`
+- `peer_vmac: bytes | None`
+- `peer_uuid: bytes | None`
+- `error: tuple[ErrorClass, ErrorCode] | None`
+- `error_details: str | None`
+
+## ScFailedConnectionRequest
+
+`class ScFailedConnectionRequest(TypedDict)`
+
+One connection request a BACnet/SC port or its hub function refused,
+as a read of SC\_Failed\_Connection\_Requests gives each element (#2852):
+when, from whom (the VMAC and UUID `None` where the record leaves
+them out), the error and its details.
+
+Keys:
+
+- `timestamp: BACnetDateTime`
+- `peer_address: str | None`
+- `peer_vmac: bytes | None`
+- `peer_uuid: bytes | None`
+- `error: tuple[ErrorClass, ErrorCode]`
+- `error_details: str | None`
+
+## Health
+
+`class Health(TypedDict)`
+
+A `BACnetHealth` value, as a read of a Network Port's
+Current\_Health or Command\_Validation\_Result gives it (#2852): when,
+the result as `(ErrorClass, ErrorCode)`, the property it is about
+(`None` for none) and the device's details.
+
+Keys:
+
+- `timestamp: BACnetDateTime`
+- `result: tuple[ErrorClass, ErrorCode]`
+- `property: PropertyIdentifier | None`
+- `details: str | None`
+
+## ReadRangeResult
+
+`class ReadRangeResult(TypedDict)`
+
+Keys:
+
+- `object_id: ObjectIdentifier`
+- `property_id: PropertyIdentifier`
+- `array_index: int | None`
+- `result_flags: BitString`
+- `item_count: int`
+- `item_data: bytes`
+- `first_sequence_number: int | None`
+- `violations: list[str]`
+
+## LogGap
+
+`class LogGap(TypedDict)`
+
+A page whose first record isn't the one asked for.
+
+Keys:
+
+- `expected: int`
+- `first: int`
+- `skipped: int | None`
+
+## LogPage
+
+`class LogPage(TypedDict)`
+
+One page of `read_log_page`.
+
+`records` are dicts, oldest first, as `decode_log_records` returns
+them. `next` is never `None` or `"oldest"`.
+
+Keys:
+
+- `records: list[dict[str, Any]]`
+- `first_sequence_number: int | None`
+- `result_flags: BitString`
+- `gap: LogGap | None`
+- `violations: list[str]`
+- `next: LogCursor`
+- `done: bool`
+- `wrapped: bool`
+
+## ReadPropertyResult
+
+`class ReadPropertyResult(TypedDict)`
+
+Keys:
+
+- `property_id: PropertyIdentifier`
+- `array_index: int | None`
+- `value: PropertyValue | bytes | None`
+- `error: tuple[ErrorClass, ErrorCode] | None`
+
+## ReadAccessResult
+
+`class ReadAccessResult(TypedDict)`
+
+Keys:
+
+- `object_id: ObjectIdentifier`
+- `results: list[ReadPropertyResult]`
 
 ## AuthenticationPolicy
 
@@ -2740,5 +3176,26 @@ AtomicWriteFileResult = Union[AtomicWriteFileStreamResult, AtomicWriteFileRecord
 
 ```python
 AuditLogDatum = AuditLogStatusDatum | AuditNotificationDatum | AuditTimeChangeDatum | AuditOtherDatum
+```
+
+## ReferenceTime
+
+```python
+ReferenceTime = Union[
+    datetime.datetime,
+    tuple[tuple[int, int, int, int], tuple[int, int, int, int]],
+]
+```
+
+## LogCursor
+
+```python
+LogCursor = Union[
+    None,
+    Literal["oldest"],
+    tuple[Literal["sequence"], int],
+    tuple[Literal["position"], int],
+    tuple[Literal["time"], ReferenceTime],
+]
 ```
 <!-- generated:end -->

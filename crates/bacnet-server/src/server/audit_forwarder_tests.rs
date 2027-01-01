@@ -1,9 +1,10 @@
 use super::audit_notification_tests::{
-    MemoryPersistence, confirmed_request, notification, oid, request_bytes,
+    HeldAuditStorage, audit_log_settled, confirmed_request, count, notification, oid, request_bytes,
 };
 use super::*;
 use crate::server::test_transport::{SendMode, SentFrame, TestTransport};
 use bacnet_encoding::{apdu::decode_apdu, npdu::decode_npdu};
+use bacnet_objects::log_persistence::LockPolicy;
 use bacnet_objects::{
     audit::AuditLogObject,
     device::{DeviceConfig, DeviceObject},
@@ -20,6 +21,8 @@ mod edges;
 
 #[path = "audit_forwarder_boundary_tests.rs"]
 mod boundaries;
+#[path = "audit_held_forward_tests.rs"]
+mod held_forward;
 #[path = "audit_identity_device_tests.rs"]
 mod identity_device;
 #[path = "audit_forwarder_recovery_tests.rs"]
@@ -63,7 +66,7 @@ const GROUP: &[u8] = &[0xE0];
 
 struct Fixture {
     server: BACnetServer<TestTransport>,
-    store: Arc<MemoryPersistence>,
+    store: Arc<HeldAuditStorage>,
     wire: Capture,
 }
 
@@ -78,7 +81,7 @@ async fn fixture(
     parent: Option<BACnetDeviceObjectReference>,
     binding: Option<DeviceBinding>,
 ) -> Fixture {
-    let store = Arc::new(MemoryPersistence::default());
+    let store = Arc::new(HeldAuditStorage::default());
     fixture_with(10, parent, binding, store).await
 }
 
@@ -86,7 +89,7 @@ async fn fixture_with(
     local: u32,
     parent: Option<BACnetDeviceObjectReference>,
     binding: Option<DeviceBinding>,
-    store: Arc<MemoryPersistence>,
+    store: Arc<HeldAuditStorage>,
 ) -> Fixture {
     fixture_with_capacity(local, parent, binding, store, 16).await
 }
@@ -95,10 +98,11 @@ async fn fixture_with_capacity(
     local: u32,
     parent: Option<BACnetDeviceObjectReference>,
     binding: Option<DeviceBinding>,
-    store: Arc<MemoryPersistence>,
+    store: Arc<HeldAuditStorage>,
     capacity: u32,
 ) -> Fixture {
-    let mut log = AuditLogObject::new(7, "forwarder", capacity, store.clone()).unwrap();
+    let mut log =
+        AuditLogObject::new(7, "forwarder", capacity, store.clone(), LockPolicy::Require).unwrap();
     log.set_member_of(parent);
     let (server, wire) = start(local, log, binding).await;
     Fixture {
@@ -301,7 +305,7 @@ async fn audit_forwarding_commits_before_one_send_and_preserves_notification_byt
         f.confirmed(201, &[3], data.clone()).await,
         Some(Apdu::SimpleAck(_))
     ));
-    let snapshot = f.store.snapshot.lock().unwrap().clone().unwrap();
+    let snapshot = f.store.snapshot().unwrap();
     assert_eq!(snapshot.records.len(), 1);
     assert_eq!(snapshot.completed_receipts.len(), 1);
     settle().await;
@@ -326,7 +330,7 @@ async fn audit_forwarding_commits_before_one_send_and_preserves_notification_byt
         PropertyValue::Enumerated(Reliability::NO_FAULT_DETECTED.to_raw())
     );
     assert_eq!(
-        *f.store.snapshot.lock().unwrap(),
+        f.store.snapshot(),
         Some(snapshot),
         "forwarding never deletes records"
     );
@@ -343,17 +347,7 @@ async fn audit_forwarding_commits_before_one_send_and_preserves_notification_byt
     f.unconfirmed(data).await;
     settle().await;
     assert_eq!(f.requests().len(), 1);
-    assert_eq!(
-        f.store
-            .snapshot
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .completed_receipts
-            .len(),
-        2
-    );
+    assert_eq!(f.store.committed().completed_receipts.len(), 2);
     f.server.stop().await.unwrap();
 }
 
@@ -364,43 +358,83 @@ async fn audit_forwarding_unconfirmed_merge_failure_and_no_receipt() {
     f.unconfirmed(data.clone()).await;
     settle().await;
     assert_eq!(f.requests()[0].service_request, data);
-    assert!(
-        f.store
-            .snapshot
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .completed_receipts
-            .is_empty()
-    );
+    assert!(f.store.committed().completed_receipts.is_empty());
     let mut target = notification(AuditOperation::WRITE);
     target.target_timestamp = target.source_timestamp.take();
     f.unconfirmed(request_bytes(vec![target])).await;
     settle().await;
     assert_eq!(f.requests().len(), 2, "complementary merge changes content");
-    assert_eq!(
-        f.store
-            .snapshot
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .records
-            .len(),
-        1
-    );
-    let before = f.store.snapshot.lock().unwrap().clone();
+    assert_eq!(f.store.committed().records.len(), 1);
+    let sink = oid(ObjectType::AUDIT_LOG, 7);
+    let before = f.store.snapshot();
+    let (records, total) = count(&f.server.db, sink).await;
+    // Appends and images both fail, so no image from memory lands and
+    // storage goes on failing the log until both are cleared.
     f.store.fail.store(true, Ordering::Release);
+    f.store.fail_images.store(true, Ordering::Release);
     let bad = request_bytes(vec![notification(AuditOperation::GENERAL)]);
-    assert!(matches!(
-        f.confirmed(202, &[3], bad.clone()).await,
-        Some(Apdu::Error(_))
-    ));
+    let Some(Apdu::Error(error)) = f.confirmed(202, &[3], bad.clone()).await else {
+        panic!("a confirmed batch is refused while storage fails")
+    };
+    assert_eq!(
+        (error.error_class, error.error_code),
+        (
+            bacnet_types::enums::ErrorClass::DEVICE,
+            bacnet_types::enums::ErrorCode::OPERATIONAL_PROBLEM
+        )
+    );
+    // The unconfirmed batch is held (#2921): unnumbered, not stored, and
+    // not yet forwarded. Only the confirmed batch's number is spent.
     f.unconfirmed(bad).await;
     settle().await;
     assert_eq!(f.requests().len(), 2);
-    assert_eq!(*f.store.snapshot.lock().unwrap(), before);
+    audit_log_settled(&f.server.db, sink).await;
+    assert_eq!(count(&f.server.db, sink).await, (records, total + 1));
+    assert_eq!(f.store.snapshot(), before, "no image has landed");
+    // Once storage is back, the server's passes store what was held, as
+    // one more record, and forward it to the parent (#3088).
+    f.store.fail.store(false, Ordering::Release);
+    f.store.fail_images.store(false, Ordering::Release);
+    for pass in 1..=20 {
+        if count(&f.server.db, sink).await.0 > records {
+            break;
+        }
+        f.server
+            .db
+            .write()
+            .await
+            .get_mut(&sink)
+            .and_then(|object| object.timed())
+            .expect("an Audit Log takes the server's pass")
+            .advance_monotonic_time(Duration::from_secs(100 * pass));
+        audit_log_settled(&f.server.db, sink).await;
+    }
+    assert_eq!(count(&f.server.db, sink).await, (records + 1, total + 2));
+    assert!(f.store.committed().records.iter().any(|stored| matches!(
+        &stored.record.datum,
+        bacnet_types::constructed::BACnetAuditLogDatum::AuditNotification(held)
+            if held.operation == AuditOperation::GENERAL
+    )));
+    for _ in 0..10 {
+        if f.requests().len() > 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        settle().await;
+    }
+    let requests = f.requests();
+    assert_eq!(
+        requests.len(),
+        3,
+        "the held record is forwarded once stored"
+    );
+    let forwarded =
+        bacnet_services::audit::AuditNotificationRequest::decode(&requests[2].service_request)
+            .unwrap();
+    assert_eq!(
+        forwarded.notifications,
+        [notification(AuditOperation::GENERAL)]
+    );
     f.server.stop().await.unwrap();
 }
 
@@ -505,8 +539,9 @@ async fn audit_forwarding_saturation_deadline_shutdown_are_bounded_without_retry
 
 #[tokio::test]
 async fn immediate_audit_forwarder_raw_1474_emits_header_1024() {
-    let store = Arc::new(MemoryPersistence::default());
-    let mut log = AuditLogObject::new(7, "forwarder", 16, store.clone()).unwrap();
+    let store = Arc::new(HeldAuditStorage::default());
+    let mut log =
+        AuditLogObject::new(7, "forwarder", 16, store.clone(), LockPolicy::Require).unwrap();
     log.set_member_of(Some(parent()));
     let (server, wire) = start_with_apdu(
         10,

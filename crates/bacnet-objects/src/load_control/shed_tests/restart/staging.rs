@@ -122,7 +122,7 @@ fn a_start_time_after_a_staged_enable_false_starts_nothing() {
         ],
     );
     assert_eq!(staged.state, INACTIVE);
-    assert_eq!(staged.start_time, UNSPECIFIED_DATETIME);
+    assert_eq!(staged.start_time, UNSPECIFIED_DATE_TIME);
     assert!(!staged.enable);
     lc.wait_for_saves();
     assert_eq!(store.held(), staged);

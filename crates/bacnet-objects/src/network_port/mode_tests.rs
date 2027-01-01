@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::database::ObjectDatabase;
+use crate::host::NetworkPorts;
 use crate::property_metadata::{
     PropertyConformance, PropertyPresenceCondition, PropertyWriteCapability,
 };
@@ -78,10 +79,8 @@ fn published(mode: BipPortMode) -> (ObjectDatabase, Arc<()>) {
         .unwrap(),
     ))
     .unwrap();
-    let (_, lease) = db
-        .reserve_bip_port_internal(oid(), [127, 0, 0, 1], 0)
-        .unwrap();
-    db.publish_bip_port_internal(oid(), [127, 0, 0, 1], 47808, 1476, mode)
+    let (_, lease) = db.reserve_bip_port(oid(), [127, 0, 0, 1], 0).unwrap();
+    db.publish_bip_port(oid(), [127, 0, 0, 1], 47808, 1476, mode)
         .unwrap();
     (db, lease)
 }
@@ -262,16 +261,14 @@ fn a_bbmd_without_tables_is_refused_and_a_new_owner_starts_normal() {
     drop(lease);
     // The next owner reserves the bound port the first one published: the
     // port reads NORMAL until it publishes.
-    let (_, lease) = db
-        .reserve_bip_port_internal(oid(), [127, 0, 0, 1], 47808)
-        .unwrap();
+    let (_, lease) = db.reserve_bip_port(oid(), [127, 0, 0, 1], 47808).unwrap();
     assert_eq!(
         read(&db, P::BACNET_IP_MODE).unwrap(),
         PropertyValue::Enumerated(0)
     );
     // A BBMD that has not started has no tables to lend.
     assert!(
-        db.publish_bip_port_internal(
+        db.publish_bip_port(
             oid(),
             [127, 0, 0, 1],
             47808,
@@ -280,7 +277,7 @@ fn a_bbmd_without_tables_is_refused_and_a_new_owner_starts_normal() {
         )
         .is_err()
     );
-    assert_eq!(db.registered_port_internal(), None);
+    assert_eq!(db.registered_port(), None);
     assert_eq!(
         read(&db, P::BACNET_IP_MODE).unwrap(),
         PropertyValue::Enumerated(0)

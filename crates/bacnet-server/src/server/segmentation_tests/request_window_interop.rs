@@ -7,6 +7,7 @@ use super::*;
 use crate::server::test_transport::StartMode;
 use bacnet_client::client::BACnetClient;
 use bacnet_objects::value_types::CharacterStringValueObject;
+use bacnet_test_support::wait_until_for;
 use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_types::enums::Segmentation;
 use request_reassembly::{
@@ -186,7 +187,7 @@ async fn write_text(client: &BACnetClient<LoopbackTransport>, text: &str) -> Res
 async fn this_workspaces_client_sends_each_segment_once() {
     for window in [1u8, 2, 8] {
         for length in [700, 4_500] {
-            let (mut server, mut client, sent, taken) = server_and_client(window).await;
+            let (mut server, client, sent, taken) = server_and_client(window).await;
             let text = "w".repeat(length);
             write_text(&client, &text).await.unwrap();
             assert_eq!(present_value(&server).await, text);
@@ -300,15 +301,15 @@ async fn take_events(events: &Events) -> Vec<String> {
 }
 
 /// Wait until the log satisfies `done`, in steps of a millisecond of the
-/// paused clock, for at most a second of it.
+/// paused clock, for less than a segment timer, whose resent segments would
+/// also make up the log; a failure shows the log.
 async fn wait_for(events: &Events, done: impl Fn(&[String]) -> bool) {
-    for _ in 0..1_000 {
-        if done(&events.lock().unwrap()) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
-    panic!("never happened: {:?}", events.lock().unwrap());
+    let log =
+        std::fmt::from_fn(|f| write!(f, "the log's step (it holds {:?})", events.lock().unwrap()));
+    wait_until_for(BEFORE_A_SEGMENT_TIMER, log, async || {
+        done(&events.lock().unwrap())
+    })
+    .await;
 }
 
 /// This server lost one copy of segment zero, so the client remembered it
@@ -359,7 +360,7 @@ async fn a_server_that_missed_segment_zero_once_is_forgotten_at_its_next_answer(
         ["in 0", "ack 0", "in 1", "in 2", "ack 2", "answer"]
     );
     assert_eq!(present_value(&server).await, text);
-    let mut client = Arc::try_unwrap(client).ok().unwrap();
+    let client = Arc::try_unwrap(client).ok().unwrap();
     client.stop().await.unwrap();
     server.stop().await.unwrap();
 }

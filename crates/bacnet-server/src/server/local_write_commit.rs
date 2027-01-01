@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::server::durable_writes::HeldStage;
+use crate::server::event_recipient_route::{check_notification_recipients, link_address_error};
 use bacnet_device_core::write::local::{self, LocalChange, Observed};
 use bacnet_objects::traits::LocalInputValue;
 
@@ -52,8 +53,13 @@ fn change(write: LocalWrite<'_>, value: PropertyValue) -> LocalChange {
 /// recipient sink owns the write's record, and what the write staged, which
 /// it releases as the object step ends.
 struct LocalObserver<'a, T: TransportPort> {
+    network: &'a NetworkLayer<T>,
     audit: Option<audit_reporter::WriteAudit<'a, T>>,
     staged: Option<HeldStage>,
+    /// The write was refused for a link address in a Recipient_List on a
+    /// router's application port. Audit records the error a client gets;
+    /// the local caller gets one with a text (#3291).
+    link_address: bool,
 }
 
 impl<T: TransportPort> LocalObserver<'_, T> {
@@ -78,6 +84,16 @@ impl<T: TransportPort + 'static> WriteCommitObserver for LocalObserver<'_, T> {
         write: WriteTarget<'_>,
         value: &PropertyValue,
     ) -> Option<Result<(), Error>> {
+        if let Err(error) = check_notification_recipients(
+            self.network,
+            write.oid,
+            write.property,
+            write.array_index,
+            value,
+        ) {
+            self.link_address = true;
+            return Some(Err(error));
+        }
         self.audit.as_mut()?.commit_policy(db, write, value)
     }
 
@@ -115,7 +131,7 @@ impl<T: TransportPort + 'static> LocalWriter<'_, T> {
                 let recipient_sink = property == PropertyIdentifier::AUDIT_NOTIFICATION_RECIPIENT
                     && db
                         .get_mut(oid)
-                        .and_then(|object| object.device_authority_internal())
+                        .and_then(|object| object.device_authority())
                         .is_some();
                 (!recipient_sink).then(|| {
                     audit_reporter::WriteAudit::local(
@@ -134,8 +150,10 @@ impl<T: TransportPort + 'static> LocalWriter<'_, T> {
         };
         let property = matches!(write, LocalWrite::Property { .. });
         let mut observer = LocalObserver {
+            network: self.network,
             audit,
             staged: Some(staged),
+            link_address: false,
         };
         let observed = property.then(|| Observed {
             observer: &mut observer,
@@ -145,6 +163,9 @@ impl<T: TransportPort + 'static> LocalWriter<'_, T> {
         // Not yet released: a check refused the write before the object
         // step, or it was an input, which reports to no observer.
         observer.release(db);
+        if observer.link_address {
+            return Err(link_address_error());
+        }
         applied
     }
 }

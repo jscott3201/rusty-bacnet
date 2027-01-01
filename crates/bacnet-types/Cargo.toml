@@ -16,9 +16,12 @@ categories = ["network-programming", "no-std"]
 # error variants holding a String or a Box need `alloc`.
 [features]
 default = ["std"]
-# Hosted builds: adds what needs std, the transport I/O error. thiserror
-# needs no std for it: its derive implements core::error::Error.
-std = ["alloc"]
+# Hosted builds: adds what needs std, the transport I/O error, the lock
+# helpers (`sync`) and the durable file publish (`durable`, which reads
+# libc's errno values on Unix and moves a file with a written-through
+# rename on Windows). thiserror needs no std for the error: its derive
+# implements core::error::Error.
+std = ["alloc", "dep:libc", "dep:windows-sys", "dep:same-file"]
 # no_std with a global allocator: the owned types, smallvec for MacAddr, and,
 # on targets with atomic compare-and-swap, the B/IP port contract (`bip_port`).
 alloc = ["dep:smallvec"]
@@ -26,6 +29,11 @@ serde = ["alloc", "dep:serde", "serde/alloc"]
 # The BACnet engineering units as QUDT unit and quantity-kind local names, with
 # lookups both ways (`qudt`): const data, no allocation, no dependency (#2448).
 qudt = []
+# Not a stable API: `durable::publish_synced_by`, for the test of a caller that
+# loses a publish's last sync (bacnet-objects'). Dev-dependencies only. The
+# item needs `std` too. This feature doesn't turn it on: bacnet-objects' tests
+# take this one, and their builds without std would then test this crate with it.
+test-support = []
 
 [dependencies]
 bacnet-npdu = { workspace = true }
@@ -34,7 +42,19 @@ smallvec = { workspace = true, optional = true }
 thiserror = { workspace = true }
 serde = { workspace = true, optional = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true, optional = true }
+
+# `durable`'s written-through rename, `MoveFileExW` (#3078), the crate's one
+# unsafe call (`sys`). The transport and MCP crates take the same version.
+# same-file tells `durable` which file a name holds (its volume and file
+# index), as dev and inode numbers do on Unix.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", optional = true, features = ["Win32_Storage_FileSystem"] }
+same-file = { version = "1.0.6", optional = true }
+
 [dev-dependencies]
+proptest = { workspace = true }
 serde_json = { workspace = true }
 
 [package.metadata.docs.rs]

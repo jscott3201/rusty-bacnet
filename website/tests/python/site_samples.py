@@ -296,8 +296,11 @@ SAMPLES: dict[str, object] = {
     "connect/bacnet-sc.md::bacnet --sc \\": Parse(),
     "connect/bacnet-sc.md::bacnet -v --sc --sc-key-exchange hybrid-required \\": Parse(),
     "connect/bacnet-sc.md::bacnet sc-check --sc-cert hub-cert.pem --json": Parse(),
+    "connect/bacnet-sc.md::bacnet --allow-write sc-cert stage --profile site 1201 2 operational device.pem": Parse(),
     "connect/bacnet-sc.md::{": Skip("G", "the content of a resource, shown as an example"),
     "connect/bacnet-sc.md::import asyncio": ApiCheck(),
+    "connect/bacnet-sc.md::# One BACnet/SC node: a server and a client on one hub connection.": ApiCheck(),
+    "connect/bacnet-sc.md::# Renew a device's BACnet/SC certificates: each step is its own call.": ApiCheck(),
     "connect/ipv6.mdx::bacnet --ipv6 --ipv6-interface 2001:db8::20 --device-instance 4321 read "
     "'[2001:db8::10]:47808' dev:1234 object-name": Parse(),
     "connect/ipv6.mdx::import asyncio": ApiCheck(),
@@ -310,6 +313,7 @@ SAMPLES: dict[str, object] = {
     "--reply small --steps 38400 --duration 5": Skip("F", "a release build of the benchmarks"),
     "connect/mstp.mdx::python examples/python/mstp_mini_device.py \\":
         ScriptArgs("examples/python/mstp_mini_device.py"),
+    "connect/mstp.mdx::import asyncio": ApiCheck(),
     "connect/multicast.mdx::bacnet --interface 192.0.2.20 --bip-multicast 239.255.66.1 discover": Parse(),
     "connect/multicast.mdx::bacnet --interface 127.0.0.1 --port 0 --bip-multicast 239.255.66.1 "
     "--bip-multicast-port 47809 discover": Parse(),
@@ -339,6 +343,7 @@ SAMPLES: dict[str, object] = {
     "guides/observe-changes.md::bacnet subscribe 192.168.1.100 ai:1 --lifetime 300": Run(DEVICE, (
         Expect(0, ("Subscribed to ANALOG_INPUT:1", r'"type":"cov"', r'"PRESENT_VALUE":"72\.5"'), stop=True),
     )),
+    "guides/observe-changes.md::seen = {}": Covered(("crates/rusty-bacnet/tests/test_watch.py",)),
     "guides/safe-writes.md::bacnet readm 192.168.1.100 av:1 object-name,units,pv": Run(DEVICE, (
         ok("Zone Setpoint", r"degrees-fahrenheit", r'"value": 64', "PRESENT_VALUE"),
         ok("PRIORITY_ARRAY", r'"value": "\[null(, null){15}\]"'),
@@ -349,7 +354,8 @@ SAMPLES: dict[str, object] = {
         Run(DEVICE, (REFUSED, ok(r'"value": "0"'))),
     "guides/safe-writes.md::bacnet write 192.168.1.100 av:1 pv null --priority 8":
         Run(DEVICE, (REFUSED, ok(r'"value": "0"'))),
-    "guides/safe-writes.md::bacnet --allow-write write 192.168.1.100 av:1 pv 72.5 --priority 8":
+    # On a profile the harness writes (B/IP on loopback), each write at T2.
+    "guides/safe-writes.md::bacnet --allow-write --accept-tier t2 write 192.168.1.100 av:1 pv 72.5 --priority 8 --profile site-a":
         Run(DEVICE, (WRITTEN, WRITTEN)),
     'integrate/pics.mdx::<Code code={picsManifest} lang="toml" title="Cargo.toml" />': PICS_A,
     'integrate/pics.mdx::<Code code={picsSource} lang="rust" title="src/main.rs" />': PICS_A,
@@ -358,6 +364,7 @@ SAMPLES: dict[str, object] = {
     'integrate/router.mdx::<Code code={routerSource} lang="rust" title="src/main.rs" />': ROUTER_A,
     'integrate/router.mdx::<Code code={routerPython} lang="python" title="bip_router.py" />': ROUTER_PY_A,
     "integrate/router.mdx::Router started: networks 1 and 5": ROUTER_PY_A,
+    "integrate/router.mdx::import asyncio": ApiCheck(),
     'integrate/security.mdx::<Code code={policyManifest} lang="toml" title="Cargo.toml" />': POLICY_A,
     'integrate/security.mdx::<Code code={policySource} lang="rust" title="src/main.rs" />': POLICY_A,
     "integrate/security.mdx::BACNET_DCC_PASSWORD='replace-me' cargo run -- operator.example.com": POLICY_A,
@@ -392,6 +399,7 @@ SAMPLES: dict[str, object] = {
     "project/upgrading/v0-14.md::python -m pip install --upgrade rusty-bacnet==0.14.0": Skip("F", INSTALL),
     "project/upgrading/v0-15.md::python -m pip install --upgrade rusty-bacnet==0.15.0": Skip("F", INSTALL),
     "project/upgrading/v0-16.md::python -m pip install --upgrade rusty-bacnet==0.16.0": Skip("F", INSTALL),
+    "project/upgrading/v0-17.md::python -m pip install --upgrade rusty-bacnet==0.17.0": Skip("F", INSTALL),
     "start/embedded.md::cargo run -p bacnet-mstp-core --example node": CargoRun((
         (r"^station 0: PassToken, \d+ frames received", r"^station 1: PassToken"),
         (r"^MS/TP: \d+ frames sent, \d+ received", r"router: 2 routes"),

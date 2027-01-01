@@ -54,7 +54,7 @@ pub(super) async fn reject<W: WebSocketPort>(
     );
     let mut bytes = BytesMut::new();
     encode_sc_message(&mut bytes, &nak);
-    if let Err(e) = budget.send(ws, &bytes).await? {
+    if let Err(e) = budget.send(ws, bytes.freeze()).await? {
         warn!("BACnet/SC proprietary NAK send error: {}", e);
     }
     Ok(true)

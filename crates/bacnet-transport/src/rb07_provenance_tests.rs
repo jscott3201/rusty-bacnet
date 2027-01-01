@@ -22,6 +22,71 @@ use std::net::Ipv4Addr;
 use tokio::sync::mpsc;
 use tokio::time::{Duration, timeout};
 
+/// The router port an NPDU came in on (#3379) is no part of who sent it:
+/// provenance that differs in it alone is equal and hashes alike, and what it
+/// says of the sender stays.
+#[test]
+fn the_ingress_network_is_carried_and_not_compared() {
+    use std::hash::BuildHasher;
+    let hash = |of: &TransportProvenance| {
+        std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::new()
+            .hash_one(of)
+    };
+    let direct = TransportProvenance::verified_direct_peer(
+        crate::port::DirectScIdentity::verified([1; 32], 1),
+        Default::default(),
+    );
+    for sender in [TransportProvenance::unverified(), direct] {
+        assert_eq!(sender.ingress_network(), None);
+        let on_10 = sender.clone().with_ingress_network(Some(10));
+        assert_eq!(on_10.clone().ingress_network(), Some(10));
+        assert_eq!(on_10, sender);
+        assert_eq!(on_10, sender.clone().with_ingress_network(Some(20)));
+        assert_eq!(hash(&on_10), hash(&sender));
+        assert_eq!(on_10.direct_sc_identity(), sender.direct_sc_identity());
+        assert_eq!(on_10.scope(), sender.scope());
+        assert_eq!(on_10.with_ingress_network(None).ingress_network(), None);
+    }
+}
+
+/// Every received NPDU and APDU carries its provenance by value, on every
+/// link. At 24 bytes each request cost 43 to 121 instructions more, and the
+/// instruction counts failed on every row (#3379).
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn provenance_stays_two_words() {
+    assert_eq!(size_of::<TransportProvenance>(), 16);
+}
+
+/// Two direct peers are equal, and hash alike, by their identity: shared or
+/// built apart, and never because both are direct.
+#[test]
+fn direct_peers_compare_by_identity() {
+    use std::hash::BuildHasher;
+    let hash = |of: &TransportProvenance| {
+        std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::new()
+            .hash_one(of)
+    };
+    let peer = |leaf, incarnation| {
+        TransportProvenance::verified_direct_peer(
+            crate::port::DirectScIdentity::verified([leaf; 32], incarnation),
+            Default::default(),
+        )
+    };
+    assert_eq!(peer(1, 1), peer(1, 1));
+    assert_eq!(hash(&peer(1, 1)), hash(&peer(1, 1)));
+    for other in [
+        peer(2, 1),
+        peer(1, 2),
+        TransportProvenance::unverified(),
+        TransportProvenance::verified_hub_channel(),
+        TransportProvenance::verified_relayed_origin(),
+    ] {
+        assert_ne!(peer(1, 1), other);
+        assert_ne!(hash(&peer(1, 1)), hash(&other));
+    }
+}
+
 #[test]
 fn provenance_variants_and_scope() {
     let unverified = TransportProvenance::unverified();
@@ -177,7 +242,7 @@ async fn sc_hub_accept(ws_hub: &LoopbackWebSocket, hub_vmac: [u8; 6]) {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &accept);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 }
 
 fn hub_npdu(source: Option<[u8; 6]>) -> ScMessage {
@@ -209,13 +274,13 @@ async fn sc_hub_relayed_origin_is_verified_and_unknown_origin_dropped() {
         let msg = hub_npdu(source);
         let mut buf = BytesMut::new();
         encode_sc_message(&mut buf, &msg);
-        ws_hub.send(&buf).await.unwrap();
+        ws_hub.send(buf.freeze()).await.unwrap();
     }
     // Valid relayed origin delivers verified.
     let valid = hub_npdu(Some([0x22; 6]));
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &valid);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 
     let received = timeout(Duration::from_secs(2), rx.recv())
         .await
@@ -270,7 +335,7 @@ async fn sc_direct_peer_is_verified_post_handshake() {
     let request = conn.build_connect_request();
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &request);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
     let accept_bytes = timeout(Duration::from_secs(5), ws.recv())
         .await
         .expect("accept timed out")
@@ -282,7 +347,7 @@ async fn sc_direct_peer_is_verified_post_handshake() {
         .unwrap();
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &direct);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
     let received = timeout(Duration::from_secs(5), rx.recv())
         .await
         .expect("direct NPDU timed out")

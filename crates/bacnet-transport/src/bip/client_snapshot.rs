@@ -219,7 +219,7 @@ impl BvlcClientSnapshot {
 }
 
 /// Reads one B/IP transport's [`BvlcClientSnapshot`] wherever the transport
-/// went, for an owner that takes it over, as an endpoint session does
+/// went, for an owner that takes it over, as an endpoint node does
 /// (#938). It reads what
 /// [`BipTransport::bvlc_client_snapshot`](super::BipTransport::bvlc_client_snapshot)
 /// reads, across stop and start; cloning it is cheap.

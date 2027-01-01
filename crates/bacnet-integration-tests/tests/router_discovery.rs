@@ -10,7 +10,8 @@
 use std::time::Duration;
 
 use bacnet_client::client::{
-    BACnetClient, Broadcast, DiscoveredRouter, RoutingTableError, RoutingTableWait, Station,
+    BACnetClient, Broadcast, DiscoveredRouter, ReceiveEnd, RoutingTableError, RoutingTableWait,
+    Station,
 };
 use bacnet_network::layer::{NetworkReport, ReceivedNetworkReport, RoutingTableEntry};
 use bacnet_network::router::{BACnetRouter, RouterOptions, RouterPort, StartedRouter};
@@ -21,6 +22,7 @@ use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_server::server::BACnetServer;
 use bacnet_services::who_has::{IHaveRequest, WhoHasObject};
 use bacnet_services::who_is::DeviceInstanceRange;
+use bacnet_test_support::bounded_for;
 use bacnet_transport::any::AnyTransport;
 use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_transport::port::TransportPort;
@@ -80,7 +82,7 @@ fn device() -> ObjectIdentifier {
 async fn who_has_collects_the_i_have_of_a_local_server() {
     let (client_end, server_end) = LoopbackTransport::pair(vec![0x0A], vec![STATION]);
     let mut server = server(server_end).await;
-    let mut client = client(client_end).await;
+    let client = client(client_end).await;
 
     for object in [
         WhoHasObject::Name(NAME.into()),
@@ -151,7 +153,7 @@ async fn who_has_collects_the_i_have_of_a_local_server() {
 async fn the_same_answer_twice_is_listed_once() {
     let (client_end, mut peer) = LoopbackTransport::pair(vec![0x0A], vec![STATION]);
     let mut frames = peer.start().await.unwrap();
-    let mut client = client(client_end).await;
+    let client = client(client_end).await;
     let answer = tokio::spawn(async move {
         frames.recv().await.expect("the Who-Has");
         let mut npdu = BytesMut::from(&[1u8, 0, 0x10, 0x01][..]);
@@ -186,16 +188,13 @@ async fn the_same_answer_twice_is_listed_once() {
 async fn every_i_have_reaches_the_event_subscribers() {
     let (client_end, server_end) = LoopbackTransport::pair(vec![0x0A], vec![STATION]);
     let mut server = server(server_end).await;
-    let mut client = client(client_end).await;
+    let client = client(client_end).await;
     let mut events = client.i_have_events();
     client
         .who_has(Broadcast::Global, WhoHasObject::Name(NAME.into()), None)
         .await
         .unwrap();
-    let event = tokio::time::timeout(WAIT, events.recv())
-        .await
-        .expect("an I-Have arrives")
-        .unwrap();
+    let event = bounded_for(WAIT, events.recv()).await.unwrap();
     assert_eq!(event.i_have.object_identifier, supply_air());
     client.stop().await.unwrap();
     server.stop().await.unwrap();
@@ -226,15 +225,12 @@ async fn routed_site() -> (
 }
 
 async fn next_report(reports: &mut Receiver<ReceivedNetworkReport>) -> ReceivedNetworkReport {
-    tokio::time::timeout(WAIT, reports.recv())
-        .await
-        .expect("a network report arrives")
-        .unwrap()
+    bounded_for(WAIT, reports.recv()).await.unwrap()
 }
 
 #[tokio::test(start_paused = true)]
 async fn the_router_and_its_remote_network_are_found_and_reached() {
-    let (mut router, mut server, mut client) = routed_site().await;
+    let (mut router, mut server, client) = routed_site().await;
     let expected = DiscoveredRouter {
         mac: [ROUTER_MAC].as_slice().into(),
         networks: vec![REMOTE],
@@ -284,7 +280,7 @@ async fn the_router_and_its_remote_network_are_found_and_reached() {
 /// 2 and the server's I-Have comes back through it, naming its network.
 #[tokio::test(start_paused = true)]
 async fn who_has_finds_an_object_behind_the_router() {
-    let (mut router, mut server, mut client) = routed_site().await;
+    let (mut router, mut server, client) = routed_site().await;
     let replies = client
         .who_has_replies(
             Broadcast::Global,
@@ -308,7 +304,7 @@ async fn who_has_finds_an_object_behind_the_router() {
 
 #[tokio::test(start_paused = true)]
 async fn a_reject_for_an_unknown_network_is_surfaced() {
-    let (mut router, mut server, mut client) = routed_site().await;
+    let (mut router, mut server, client) = routed_site().await;
     let mut reports = client.network_reports();
     client.who_is(Broadcast::Network(99), None).await.unwrap();
     let received = next_report(&mut reports).await;
@@ -328,7 +324,7 @@ async fn a_reject_for_an_unknown_network_is_surfaced() {
 /// The router knows network 1's number, configured, and says so when asked.
 #[tokio::test(start_paused = true)]
 async fn the_router_answers_what_is_network_number() {
-    let (mut router, mut server, mut client) = routed_site().await;
+    let (mut router, mut server, client) = routed_site().await;
     let mut reports = client.network_reports();
     client.what_is_network_number(None).await.unwrap();
     let received = loop {
@@ -367,7 +363,7 @@ async fn the_routing_table_of_a_three_port_router_is_read() {
     )
     .await
     .unwrap();
-    let mut client = client(client_end).await;
+    let client = client(client_end).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
 
     let first = client
@@ -407,7 +403,9 @@ async fn the_routing_table_of_a_three_port_router_is_read() {
     );
 
     // A router that is gone gives an error, never an empty table: on this
-    // loopback link its end closing stops the client's dispatch too.
+    // loopback link its end closing closes the client's receive queue too,
+    // an end nobody asked for on the client's side (#3173), unless the send
+    // fails first. A task's end would be a different fault.
     router.stop().await.unwrap();
     let gone = client
         .routing_table(&[ROUTER_MAC], RoutingTableWait::default())
@@ -415,7 +413,9 @@ async fn the_routing_table_of_a_three_port_router_is_read() {
     assert!(
         matches!(
             gone,
-            Err(RoutingTableError::ClientStopped | RoutingTableError::Send(_))
+            Err(RoutingTableError::ReceiveEnded {
+                end: ReceiveEnd::LinkClosed
+            } | RoutingTableError::Send(_))
         ),
         "{gone:?}"
     );
@@ -446,7 +446,7 @@ async fn routing_table_reaches_a_second_router_by_either_of_its_ports() {
     .await
     .unwrap()
     .router;
-    let mut client = client(node).await;
+    let client = client(node).await;
     let wait = RoutingTableWait::default();
     let near = client.routing_table(&[11], wait).await.unwrap();
     for target in [

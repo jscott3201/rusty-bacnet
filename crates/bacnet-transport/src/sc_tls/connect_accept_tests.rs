@@ -1,6 +1,8 @@
 use super::*;
 use crate::port::TransportPort;
-use crate::sc::{ScConnection, ScConnectionState, ScTransport};
+use crate::sc::{ScConnectionState, ScTransport};
+// Real TLS needs reactor progress while the test holds virtual time still.
+use bacnet_test_support::poll_io;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -27,43 +29,16 @@ struct ObservedTls {
 }
 
 impl WebSocketPort for ObservedTls {
-    async fn send(&self, data: &[u8]) -> Result<(), Error> {
+    async fn send(&self, data: Bytes) -> Result<(), Error> {
         self.progress.sends.fetch_add(1, Ordering::SeqCst);
-        self.inner.send(data).await
+        self.inner.send(data.clone()).await
     }
-    async fn recv(&self) -> Result<Vec<u8>, Error> {
+    async fn recv(&self) -> Result<Bytes, Error> {
         // Re-entering recv proves the preceding TLS message was read and the
         // handshake chose to wait again. The initial receive is counted too.
         self.progress.receives.fetch_add(1, Ordering::SeqCst);
         self.inner.recv().await
     }
-}
-
-// Real TLS needs reactor progress while the test controls virtual time.
-// Keeping this task runnable prevents Tokio from skipping to the deadline;
-// the wall-clock bound still fails a broken I/O or progress barrier.
-async fn poll_io<F: std::future::Future>(future: F) -> F::Output {
-    tokio::pin!(future);
-    let wall_start = std::time::Instant::now();
-    loop {
-        if let std::task::Poll::Ready(value) = futures_util::poll!(&mut future) {
-            return value;
-        }
-        assert!(
-            wall_start.elapsed() < Duration::from_secs(5),
-            "TLS progress stalled"
-        );
-        tokio::task::yield_now().await;
-    }
-}
-
-fn assert_no_peer(conn: &ScConnection) {
-    assert_eq!(conn.hub_vmac, None);
-    assert_eq!(conn.hub_device_uuid, None);
-    assert_eq!(
-        (conn.hub_max_bvlc_length, conn.hub_max_npdu_length),
-        (1476, 1476)
-    );
 }
 
 // Tungstenite's handshake callback requires its unboxed HTTP error response.
@@ -180,37 +155,38 @@ async fn check_invalid_accept(outcome: Outcome, field: std::ops::Range<usize>) {
             }
         }
     };
-    let conn = transport.connection().unwrap().lock().await;
-    assert_eq!(conn.local_vmac, [0x02; 6]);
-    assert_eq!(conn.device_uuid, [0x12; 16]);
-    match outcome {
-        Outcome::Recover => {
-            let _rx = started.unwrap().unwrap();
-            assert_eq!(conn.state, ScConnectionState::Connected);
-            assert_eq!(*state.borrow(), ScConnectionState::Connected);
-            assert_eq!(conn.hub_vmac, Some([0x22; 6]));
-            assert_eq!(conn.hub_device_uuid, Some([0xff; 16]));
-            assert_eq!(
-                (conn.hub_max_bvlc_length, conn.hub_max_npdu_length),
-                (8192, 4096)
-            );
-        }
-        Outcome::Expire => {
+    if let Outcome::Recover = outcome {
+        let _rx = started.unwrap().unwrap();
+        let conn = transport.connection().unwrap().lock().await;
+        assert_eq!(conn.local_vmac, [0x02; 6]);
+        assert_eq!(conn.device_uuid, [0x12; 16]);
+        assert_eq!(conn.state, ScConnectionState::Connected);
+        assert_eq!(*state.borrow(), ScConnectionState::Connected);
+        assert_eq!(conn.hub_vmac, Some([0x22; 6]));
+        assert_eq!(conn.hub_device_uuid, Some([0xff; 16]));
+        assert_eq!(
+            (conn.hub_max_bvlc_length, conn.hub_max_npdu_length),
+            (8192, 4096)
+        );
+    } else {
+        // A start that expired, or one dropped while it waited, keeps no
+        // connection (#3027), so there is no record left here to show that
+        // the invalid Accepts took no peer identity or limits. That is
+        // checked over loopback, on the handshake's own record, in
+        // sc/connect_validation_tests.rs.
+        assert!(transport.connection().is_none());
+        assert_eq!(transport.local_mac(), [0x02; 6]);
+        // Dropped while connecting too, the state is put back.
+        assert_eq!(*state.borrow(), ScConnectionState::Disconnected);
+        if let Outcome::Expire = outcome {
             assert!(matches!(started.unwrap(), Err(Error::Timeout(d)) if d == CONNECT_WAIT));
-            assert_eq!(conn.state, ScConnectionState::Disconnected);
-            assert_eq!(*state.borrow(), ScConnectionState::Disconnected);
-            assert_no_peer(&conn);
-        }
-        Outcome::InspectPending => {
+        } else {
             // Dropping the pending start releases its mutable owner borrow,
-            // allowing a snapshot before any timeout or valid Accept. This
+            // allowing a look before any timeout or valid Accept. This
             // cancellation is test observation, not a successful connection.
             assert_eq!(began.elapsed(), CONNECT_WAIT - Duration::from_millis(1));
-            assert_eq!(conn.state, ScConnectionState::Connecting);
-            assert_no_peer(&conn);
         }
     }
-    drop(conn);
     tokio::time::resume();
     transport.stop().await.unwrap();
 }

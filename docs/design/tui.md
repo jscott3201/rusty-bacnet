@@ -309,7 +309,11 @@ start afresh, and capture restarts only on an explicit operator action.
 
 The project README asks for authorization before use on a network. The
 one-shot CLI guards writes with `--allow-write`, and DCC and reinitialize
-also with `--yes` or a typed confirmation (#972). The one-shots and the TUI
+also with `--yes` or a typed confirmation (#972). One-shot `write` and
+`writem` run on a profile through the TUI's planner, tiers, ledger and audit
+log, as the CLI's own writer (`FrontEnd::Cli`, the OS user), so the TUI on
+that profile lists and reverts them; above T1 they need a typed confirmation
+at a terminal or `--accept-tier` off one (#2979). The one-shots and the TUI
 take a command's class (read, write or device management) from one
 table, `bacnet_tool::class` (`crates/bacnet-tool/src/class.rs`); `Level::permits` maps the TUI's levels onto it.
 
@@ -346,9 +350,9 @@ table, `bacnet_tool::class` (`crates/bacnet-tool/src/class.rs`); `Level::permits
 | Tier | Actions | UX |
 |---|---|---|
 | T0 | Reads, discovery, capture | None, except that a global or full-range Who-Is gets a one-line warning with the expected response volume and needs a second Enter (M0) |
-| T1 | Writes at priorities 9 to 16, non-commandable property writes | Preview (old to new, slot occupancy, whether the effective value changes), then Enter |
-| T2 | Priority 8 overrides, Out_Of_Service toggles, WPM batches, relinquishing a slot we did not write, alarm ack, time sync, MS/TP join | Preview plus `y`; recorded in the ledger with the pre-image. An MS/TP join (#969) has no pre-image, so it has no ledger entry; on a profile session each confirmed join is written to the audit log (`mstp-join`: profile, port, station, baud, Max_Master, Max_Info_Frames, time) before the port opens. Unlike a write, whose audit record failing is only logged, a join that can't be recorded is not made (#1862) |
-| T3 | Priorities 1, 2 and 5, DCC, reinitialize, Write-BDT, Delete-FDT-Entry, create and delete object, file write | Shows the blast radius; the user types the device instance (or BBMD address) to confirm. A DCC disable lasts 15 minutes unless a duration or `forever` is typed (#1799); plain disable is T3 here too, behind `dangerous = true` |
+| T1 | Writes, at priorities 9 to 16 or with none, of a property on the allow-list (#2973: Present_Value of an input, output or value object, a name other than the Device's, a description or location, state texts other than an output's, units) | Preview (old to new, slot occupancy, whether the effective value changes), then Enter |
+| T2 | Priority 8 overrides, WPM batches, relinquishing a slot we did not write; at any priority, a property on neither list (Out_Of_Service toggles, COV increments, the Device's name, an output's state texts and an Accumulator's or Lighting Output's Present_Value among them); alarm ack, time sync, MS/TP join | Preview plus `y`; recorded in the ledger with the pre-image. An MS/TP join (#969) has no pre-image, so it has no ledger entry; on a profile session each confirmed join is written to the audit log (`mstp-join`: profile, port, station, baud, Max_Master, Max_Info_Frames, time) before the port opens. Unlike a write, whose audit record failing is only logged, a join that can't be recorded is not made (#1862) |
+| T3 | Priorities 1, 2 and 5; at any priority, the named group with a commanding or safety effect (a Command object's Present_Value, schedules, Staging, a Priority_Array element, alarm limits, recipients, a File's size, the device's communication, clock, audit and authorization settings, access control, life safety, lifts, Network Port); DCC, reinitialize, Write-BDT, Delete-FDT-Entry, create and delete object, file write | Shows the blast radius; the user types the device instance (or BBMD address) to confirm. A DCC disable lasts 15 minutes unless a duration or `forever` is typed (#1799); plain disable is T3 here too, behind `dangerous = true` |
 | Blocked | Priority 6, which the standard sets aside for minimum on and off times (Clause 19.2.3) | Expert flag only (`dangerous = true`); then T3. The deprecated plain-disable DCC option, which current-revision servers refuse (Clause 16.1), needs the same flag, which every DCC needs, and is confirmed at T3 with a deprecation warning |
 
 As built in #964 (`tui/safety/plan.rs`, since #2068 `bacnet_ops::safety::plan`, since #2560 `bacnet_tool::safety::plan`): priorities 3, 4 and 7, which Table 19-1
@@ -358,7 +362,14 @@ tier; one blocked member blocks it. The "expert flag" is the profile's
 `dangerous = true`, which turns priority 6 into a T3 write. Relinquishing a
 slot this session's ledger holds is T1 at priorities 9 to 16. A write without a
 priority goes to 16 for a commandable property (Clause 19.2.1); a priority on a
-non-commandable property is not sent. The app enforces the tiers, and the write
+non-commandable property is not sent. Since #2973 a write's object type and
+property have a tier of their own (`bacnet_tool::safety::tiers`): T1 only on
+a short allow-list, T3 for a named group with a commanding or safety effect,
+T2 for every other property and object type, including any added later. That
+tier is a floor at any priority: a write takes the stronger of it and its
+priority's, so a device that shows a Priority_Array for an Accumulator's, an
+Access Door's or a Schedule's Present_Value doesn't lower it. The
+confirmation names the reason for a tier above T1. The app enforces the tiers, and the write
 worker checks the level, the policy and priority 6 again before sending. DCC and
 reinitialize (#1799) reuse the T3 flow (the device instance typed out) through
 one confirmation dialog for writes and device management, and carry their
@@ -383,11 +394,29 @@ BDT writes). A write to one array element reads that element alone first and
 keeps it as the pre-image, so revert writes it back at the same index (#1801);
 when the element can't be read, the pre-image is unknown, the preview says why,
 and revert leaves the entry and says so. Index 0 (the length) is a resize,
-recorded with an unknown pre-image. Element and whole writes to one array
-share one record of the original: a whole write folds the element entries
-before it into one entry (its pre-image with each element's put back), and an
-element write after a whole one records nothing new; a refused whole write
-gives the element entries back. Each entry keeps the device's address beside
+recorded with an unknown pre-image. Each writer keeps its own entries
+(#2988): the person at the TUI (`Origin::tui`, exactly) and each MCP
+principal; an unknown front end's origin is nobody's, so it is never joined,
+never ours and never the same writer as another entry (a file with the TUI
+and a principal, or MCP without one, is refused on load, and an MCP server
+whose principal the ledger can't name doesn't start).
+A writer's write goes on in its newest entry for the target only while no
+other writer's overlapping entry came after that entry (`Ledger::later`),
+nor any entry at another address of the device; otherwise it is a new entry
+whose pre-image is what is there now, so one writer may hold several
+entries for a target, each above another writer's or another address's.
+That two entries of one writer for one target always have such an entry
+between them is an invariant `begin` keeps and the tests assert (the model
+test and `writer_tests::twice`), not a load check: a person may delete a
+stuck entry from the file, and the pair left then still reverts newest
+first.
+Element and whole writes one writer makes to one array share one record of
+the original while no other writer comes between: a whole write folds the
+writer's element entries that nothing came after (`Ledger::newer`) into one
+entry (its pre-image with each element's put back), a whole write that goes
+on in the writer's whole entry takes in the writer's element entries since,
+and an element write under the writer's whole entry records nothing new; a
+refused whole write gives the element entries back. Each entry keeps the device's address beside
 its instance, and a write is read, gated, sent and reverted at that one
 address (#2560), only while the discovery table's row there claims that
 instance; a write, revert, DCC or reinitialize to a local address with no row
@@ -395,15 +424,80 @@ instance; a write, revert, DCC or reinitialize to a local address with no row
 address. `ledger.json` in the workspace is saved atomically before each
 request goes out and after its answer, so a kill mid-request still leaves the
 entry (state `sending`, or `unknown` after a timeout); a write is not sent if
-the ledger can't be saved. Repeated writes to one target keep the first
-pre-image, and a write that restores it closes the entry. Revert-all, newest
+the ledger can't be saved. One writer's repeated writes to one target keep
+the first pre-image, and a write that restores it closes the entry. A revert
+of an entry another writer has a later overlapping entry over
+(`Ledger::later`: same device, object, property and priority, the same
+element or a whole array, at any address) is left before its read, nothing
+sent, naming that writer and entry; an entry with a newer overlapping entry
+of its own writer's (`Ledger::newer`) is left the same way, naming that
+entry, its target and its address (`desk::NEWER_FIRST`; both checks match
+by device instance, so the entry named may be another device sharing the
+instance), so only newest-first order reverts, and each
+step unwinds one change; the read-first check below catches the
+rest. The file's format is 2; a format 1 file (0.16 and earlier, one entry
+per target whoever wrote it) loads only when empty. Revert-all, newest
 first, relinquishes our slots (or gives back another commander's value we
-overwrote) and rewrites old property values; it needs a connection but not an
-armed session. Quitting with entries left opens a modal: revert all, keep and
-log, or cancel. The next session on the same profile lists entries an earlier
-run left, marking the kept ones, and entries another front end wrote (an MCP
-agent's, #2068) with that front end and its principal (`[mcp: user]`); revert
-treats them like its own. A write already sent when its session is
+overwrote) and rewrites old property values; it needs a connection. Each
+entry's revert is the write that puts its old value back, at that write's
+tier (`plan::undo_gate`, #2968; `tui::safety::revert`): when every entry is
+the TUI's own and T1, the ledger's `y` reverts them, armed or not, under a
+dialog listing every entry newest first by `(seq, id)`, the order they are
+sent (target, value written, value the revert sends; values through the
+shared formatter and `sanitize`); otherwise
+revert-all needs an armed session and opens the confirmation dialog once per
+device and address, at the tier of that group's strongest entry (Enter, `y`,
+or the device instance typed; a priority 6 entry is T3 whatever the
+profile's `dangerous`), and sends nothing until the last is confirmed. Its
+dialog lists every entry of the group, those that set its tier first, which
+is not the send order (the worker sends newest first). A
+confirmation covers only what the person was shown (decision, 2026-12-07):
+both dialogs, and every write and device management confirmation (#3050:
+a write's items in the order the worker sends them, an attached agent's
+batch of up to bacnet-mcp's 20 included), page a list longer than the
+screen (`PgDn`, `PgUp`), keep the header (the agent's banner and what the
+write is), the page line and the keys outside the paged rows
+(`view::safety::paged`), and take the confirming key (Enter, `y`, or the
+typed instance's Enter) only once every page has been drawn whole. The
+view lays the page out (`app::safety::pages`),
+measures the head, the page, the page line and the keys again in the areas
+the layout gave them, at the width drawn, and reports the page seen only
+when all of them fit; seen pages are a prefix of the order shown, so a
+resize that moves a page boundary past an unseen entry keeps it unseen. An
+entry taller than the rows left has a page to itself that never counts, and
+the page line names it and asks for a larger terminal (once every page has
+been seen, a page cut by a smaller terminal hides nothing unseen, and the
+line says every page was shown); below the TUI's 80x24 floor no dialog is
+drawn, so nothing is seen. The light dialog shows at most three rows of
+the notice it carries (a revert's left entries, one line each; it only
+informs) and a count of the rest, so the list keeps its room, and with that
+cap no page at 80x24 is left without rows. The record is keyed by the
+dialog (`pages::Dialog`; a light dialog by a counter bumped on each ledger
+change and each `R`, so a new ledger starts unseen), and the pages are laid
+out again only when the dialog, the width or the rows change. The same key
+starts the key guard: `y` in the light dialog is dropped until 300 ms
+after its first frame, as a confirmation's Enter and `y` are, so `R y` or
+`Ctrl-C Ctrl-C r y` typed ahead confirms nothing. A revert-all waits while
+a Prepare, Execute or other request is out (`R` and the guard's `r` say
+so): that request's change reaches the ledger only with its answer, and a
+revert's answer must never quit with a write still out. At T3 the
+instance's digits are taken on any page, since the tier line and the typed
+line are pinned and only Enter acts; Enter itself waits for the last page.
+The exit guard's `r` opens the same dialogs as `R` (the light one when every
+entry is light), and its quit follows the revert. Esc
+sends nothing; a decline audits every entry of the revert with the device
+declined. The worker reverts only the entries confirmed, as they were
+shown (one the ledger changed since stays, audited as a stale decline and
+listed with why in the result), and refuses one above the light
+`y` in a session that is not armed. Each revert reads its target first
+(`safety::undo`) and leaves an entry whose target holds neither the value
+written nor the old one (another writer changed it, or the device keeps the
+value otherwise than it was written). Quitting with entries left opens a
+modal: revert all (`r`, through the same dialogs as `R`), keep and log, or
+cancel. The next session on the same profile lists entries an earlier run
+left, marking the kept ones, and entries another front end wrote (an MCP
+agent's, #2068) with that front end and its principal (`[mcp: "user"]`);
+revert-all takes them in as above. A write already sent when its session is
 retired completes and is recorded; one still queued is recorded as not sent.
 
 Hardening after review (#964):
@@ -412,14 +506,28 @@ Hardening after review (#964):
   write without the priority (Clause 15.10.1.3.2), so a repeat would be
   ambiguous. Writes before the failed one are tracked as applied, the failed
   one is not, and later ones are recorded as not sent.
-- A slot is ours only while it holds what the ledger wrote; otherwise it is
+- A slot is ours only while it holds what our own newest ledger entry for
+  it wrote; otherwise (another writer's entry, or overwritten since) it is
   another commander's (T2 to relinquish, with a warning). A typed `null` is a
   relinquish. A Priority_Array that is read but isn't 16 values refuses a
   Present_Value write; only a missing or failed read means not commandable.
 - The worker reads the targets again just before sending and refuses a
   preview whose pre-image or slot holder changed (audited as a stale
   decline). The app ignores Enter and `y` for 300 ms after a preview opens
-  and declines a preview left for 120 s.
+  and declines a preview left for 120 s. No key reaches a disconnect or a
+  new session while a confirmation is open; as a guard for a session that
+  ends under one anyway, a person's confirmation is declined through the
+  same `Declined` command, marked `why: "session-ended"` (#3022):
+  `disconnect()` sends it ahead of `Disconnect`, so the ending session's
+  write worker takes it from its queue, and `SessionStarted` sends it to the
+  new session's worker. That decline is lost if the new session never
+  connects, as a plain Esc after a dead session already is. A quit from an
+  open confirmation declines it as Esc does, and closes it; the UI loop
+  ending any other way (a signal, a fatal error, the worker stopping, input
+  ending, the terminal failing to draw or to read) declines what is still
+  open on its way out, best effort: `event_loop::run` wraps the loop and
+  declines whatever its result. An
+  agent's request is left to the agent's own session, which records it.
 - The ledger update goes to the UI right after it is saved, and the exit
   guard also waits on an unanswered Prepare, Execute or Revert. Keep works
   without a session: the passive session or the coordinator flags the entries
@@ -427,7 +535,9 @@ Hardening after review (#964):
 - While a session's write worker runs it holds `ledger.lock` in the workspace
   (`std::fs::File::try_lock`, so `flock` or `LockFileEx`); another session on
   the profile can't arm and names the holder's process id where it can.
-- A `sending` audit record precedes each request; on the next launch an
+- A `sending` audit record precedes each write, revert, DCC and reinitialize,
+  which isn't sent without it, and precedes the ledger's save, so a full disk
+  leaves the ledger as it was (#2969); on the next launch an
   earlier run's `sending` entries become `unknown` and are audited so.
   Revert goes by latest write and looks for an undiscovered device first.
 - Raising the write policy (or a profile with no recorded authorized policy,
@@ -449,7 +559,14 @@ field whose name holds `password`, `token`, `authorization`, `secret` or `key`
 is redacted on the way out), file payloads will be
 reduced to size plus SHA-256 when file writes arrive, and key material never
 appears. Arming, disarming, refusals, declined confirmations, reverts and kept
-entries are recorded too. Each line is flushed and synced before the next; the
+entries are recorded too. Each front end flushes and syncs each of its lines
+before its next. Front ends append under an OS lock on `audit.lock` beside the
+log, taken for the look at how the log ends and the append, so one never
+starts a blank line by looking partway through another's append (RB-3115). A
+record waits at most five seconds for another front end's hold; one held
+longer, as by a front end stopped partway, fails the record, which refuses the
+write as any record that can't be written does. The log itself is never
+locked, so a reader is never refused. The
 host name comes from `HOSTNAME`/`COMPUTERNAME` or the `hostname` command,
 looked up once. This is a client-side record, separate from BACnet audit
 reporting (Clause 19.6), and it complements the server-side

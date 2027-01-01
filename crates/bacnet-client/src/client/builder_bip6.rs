@@ -66,7 +66,10 @@ impl Bip6ClientBuilder {
 
     /// Set APDU timeout in milliseconds.
     pub fn apdu_timeout_ms(mut self, ms: u64) -> Self {
-        self.config.apdu_timeout_ms = ms;
+        self.config.requests = self
+            .config
+            .requests
+            .with_apdu_timeout(std::time::Duration::from_millis(ms));
         self
     }
 

@@ -16,7 +16,7 @@ async fn device_recipient_bip_address_change_delivers_to_both_real_loggers() {
         let mut db = database(10);
         db.get_mut(&oid(ObjectType::DEVICE, 10))
             .unwrap()
-            .device_authority_internal()
+            .device_authority()
             .unwrap()
             .provision_audit_recipient(BACnetRecipient::Device(oid(ObjectType::DEVICE, 20)))
             .unwrap();
@@ -41,7 +41,7 @@ async fn device_recipient_bip_address_change_delivers_to_both_real_loggers() {
             .build()
             .await
             .unwrap();
-        let mut client = BACnetClient::bip_builder()
+        let client = BACnetClient::bip_builder()
             .interface(Ipv4Addr::LOCALHOST)
             .port(0)
             .build()
@@ -112,8 +112,8 @@ async fn device_recipient_bip_address_change_delivers_to_both_real_loggers() {
             .await
             .unwrap();
         assert_eq!(readback.property_value, bytes.to_vec());
-        let old = old_records.0.lock().unwrap().clone().unwrap();
-        let new = new_records.0.lock().unwrap().clone().unwrap();
+        let old = old_records.snapshot().unwrap();
+        let new = new_records.snapshot().unwrap();
         assert_eq!(old.records[0].record.datum, new.records[0].record.datum);
         client.stop().await.unwrap();
         target.stop().await.unwrap();

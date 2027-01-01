@@ -14,8 +14,9 @@ use bacnet_types::primitives::ObjectIdentifier;
 
 use super::*;
 use crate::device::Device;
-use crate::target::format_mac;
 use crate::write::{Priority, WritePolicy};
+use bacnet_types::data_link::DataLink;
+use bacnet_types::mac_text::MacText;
 
 /// A device with one analog input on 127.0.0.1, at a port of its own.
 async fn lab_device(instance: u32) -> BACnetServer<BipTransport> {
@@ -38,7 +39,7 @@ async fn lab_device(instance: u32) -> BACnetServer<BipTransport> {
 #[tokio::test]
 async fn a_bip_client_connects_and_reads_over_loopback() {
     let mut server = lab_device(2560).await;
-    let address = format_mac(server.local_mac());
+    let address = MacText::new(Some(DataLink::Bip), server.local_mac()).to_string();
     let client: Client = Client::bip()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
@@ -122,7 +123,7 @@ async fn a_watch_renews_early_enough_for_the_clients_own_timers() {
     assert_eq!(client.request_budget(), Duration::from_secs(80));
     let watch = client.watch([]).unwrap();
     let control = watch.control();
-    let hubs = client.shared.watch_pool.lock().unwrap().drain();
+    let (hubs, _) = client.shared.watch_pool.lock().unwrap().drain();
     assert_eq!(hubs.len(), 1);
     assert_eq!(hubs[0].options().renewal_margin, Duration::from_secs(150));
     drop((hubs, control, watch));

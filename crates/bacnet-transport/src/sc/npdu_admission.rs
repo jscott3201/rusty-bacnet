@@ -530,8 +530,8 @@ impl<W: WebSocketPort> ScTransport<W> {
     /// Count-only and saturating: control-message rate drops, per-origin
     /// fairness drops, aggregate-full drops, and closed-receiver drops in
     /// Closed > control rate > fairness > Full order.
-    /// No per-VMAC statistics or wire response is created. A never-started
-    /// transport reports zero.
+    /// No per-VMAC statistics or wire response is created. A transport that
+    /// never started, or whose start failed, reports zero.
     pub fn npdu_drop_counts(&self) -> ScNpduDropCounts {
         self.npdu_admission
             .as_ref()

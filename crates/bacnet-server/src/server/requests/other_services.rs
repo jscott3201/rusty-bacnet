@@ -183,7 +183,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                 )
             }
             s if s == ConfirmedServiceChoice::ATOMIC_WRITE_FILE => {
-                mutation.atomic_write_file::<T>(db, audit).await
+                mutation.atomic_write_file::<T>(services, audit).await
             }
             s if s == ConfirmedServiceChoice::ADD_LIST_ELEMENT
                 || s == ConfirmedServiceChoice::REMOVE_LIST_ELEMENT =>
@@ -238,6 +238,13 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                 mutation
                     .subscribe_cov_property_multiple(db, cov_table, initial_cov_notifications)
                     .await
+            }
+            // A node's client answers these; one comes here only while no
+            // client is attached, or to a server with no client role (#3029).
+            s if s == ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION
+                || s == ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION_MULTIPLE =>
+            {
+                cov_notification::response(&call)
             }
             _ => {
                 debug!(

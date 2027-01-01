@@ -61,10 +61,9 @@ impl BACnetClient {
     /// the standard asks; one that could carry no request at all (under 66
     /// on B/IP, 61 on MS/TP) raises ValueError, as do a bad router or
     /// network; an `int` outside 0 to 65535 raises OverflowError, a `bool`
-    /// TypeError. The change applies at once (#2683): it waits neither for
-    /// a request on the path nor out the hold a request with no answer
-    /// leaves; a request waiting out the hold goes sized to the new limit
-    /// when it ends. Nothing goes through the path. Raises RuntimeError
+    /// TypeError. The change applies at once (#2683): it doesn't wait for a
+    /// request on the path; one waiting its turn there goes out sized to
+    /// the new limit. Nothing goes through the path. Raises RuntimeError
     /// before start and after stop.
     fn configure_routed_path_max_npdu<'py>(
         &self,
@@ -171,8 +170,8 @@ impl BACnetClient {
     /// agreed on a network the client reaches through a router that a
     /// router on its link answered it routes to, or an answer may have been
     /// lost. A rise means stations on the link claim different numbers for
-    /// it, or controls come faster than the client takes them. Always zero for an endpoint's client, whose endpoint holds
-    /// the number. Raises RuntimeError before start and after stop.
+    /// it, or controls come faster than the client takes them. Always
+    /// zero for a node's client, whose node holds the number. Raises RuntimeError before start and after stop.
     fn network_number_disagreements<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
         crate::py_async::future_into_py(py, async move {

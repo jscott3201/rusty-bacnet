@@ -3,39 +3,24 @@
 //! warning is kept per instance and address within a bound, and only a
 //! timeout is the old address's silence.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use bacnet_npdu::{Mac, RejectMessageReason};
-use bacnet_transport::test_transport::TestTransport;
 use bacnet_types::error::{Error, NetworkReject};
 
-use super::super::super::hub::WatchOptions;
+use super::super::super::hub::{Phase, WatchOptions};
 use super::super::super::jobs::Answer;
-use super::super::super::shared::DeviceSlot;
+use super::super::super::name_refusal_tests::following;
+use super::super::super::shared::Shared;
 use super::super::super::test_lab::{ELSEWHERE, LAB, Lab, READ_PROPERTY, lab_at};
-use super::super::{Device, Op};
-use super::{Cue, Moves, WARNED};
+use super::super::super::{PointOptions, Why};
+use super::super::bare::{add_point, bare};
+use super::super::{Mode, Op};
+use super::{Cue, WARNED, give_up};
 use crate::device::DeviceAddress;
 use crate::device::confirm::left_silence;
-
-/// A scheduler at the lab device's address with no points.
-fn bare(lab: &Lab) -> Device<TestTransport> {
-    Device {
-        inner: Arc::clone(&lab.hub.inner),
-        address: lab_at(),
-        slot: Arc::new(DeviceSlot::new()),
-        locating: BTreeSet::new(),
-        ids: Default::default(),
-        moves: Moves::default(),
-        rows: BTreeMap::new(),
-        ops: VecDeque::new(),
-        backoff: Duration::ZERO,
-        retry_at: None,
-        last_polled: None,
-    }
-}
 
 fn elsewhere(station: u8) -> DeviceAddress {
     DeviceAddress::local(&[station]).unwrap()
@@ -121,4 +106,42 @@ fn only_a_timeout_is_the_old_addresss_silence() {
     assert_eq!(left_silence(&rejected), Some(Answer::Failed));
     let link = Error::Transport(std::io::ErrorKind::BrokenPipe.into());
     assert_eq!(left_silence(&link), Some(Answer::Failed));
+}
+
+/// A point given up says nothing of whether its address answers, whatever
+/// it was given up for. One still watched that is unreachable does, but for
+/// a silent object; so does the device's own silence.
+#[tokio::test(start_paused = true)]
+async fn only_a_point_still_watched_makes_its_address_a_failing_one() {
+    let lab = Lab::start(WatchOptions::default()).await;
+    let mut device = bare(&lab);
+    let seq = AtomicU64::new(0);
+    let shared = |n| {
+        let point = (following(n), PointOptions::default());
+        Arc::new(Shared::new(point, (n, 0), 4, lab_at()))
+    };
+    for (process, mode) in [(1, Mode::Polled), (2, Mode::Waiting)] {
+        let row = add_point(&mut device, shared(process), mode);
+        row.shared.set_state(&seq, None, Phase::Live, None);
+        assert!(!device.failing(), "{process}");
+        let row = device.rows.get_mut(&process).unwrap();
+        row.shared.set_state(&seq, None, Phase::Unreachable, None);
+        assert!(device.failing(), "{process}");
+        let (watched, found) = (LAB, LAB + 1);
+        for why in [
+            Why::Unconfirmed,
+            Why::Replaced {
+                watched,
+                found: Some(found),
+            },
+        ] {
+            let row = device.rows.get_mut(&process).unwrap();
+            let why = (why, "given up".to_string());
+            give_up(row, why, &seq, LAB, &mut device.lingering);
+            assert_eq!(row.shared.snapshot().state, Phase::Unreachable);
+            assert!(!device.failing(), "{process}");
+        }
+    }
+    drop(device);
+    lab.stop().await;
 }

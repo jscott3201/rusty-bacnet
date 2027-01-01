@@ -4,8 +4,7 @@ import inspect
 import unittest
 
 from rusty_bacnet import (
-    BACnetClient, BACnetRouter, BACnetServer, BacnetTransportError, BipRouterPort, ScEndpoint,
-    ScHub,
+    BACnetClient, BACnetNode, BACnetServer, BacnetTransportError, ScHub,
 )
 from openssl_fixture import LEAF_EXTENSIONS, OpenSslError, run
 from sc_client_fixture import ClientScFixture, mtls
@@ -22,18 +21,18 @@ class AuthenticationKeywordTests(unittest.TestCase):
     # Each class, its keyword, the key-exchange keyword it is paired with,
     # its default, and settings for BACnet/SC.
     CASES = (
-        (BACnetClient, "sc_authentication", "sc_key_exchange", None, dict(
-            transport="sc", sc_hub="wss://localhost:1", sc_vmac=b"\x02\0\0\0\0\2",
-            sc_device_uuid=b"a" * 16, sc_ca_cert="/no/ca", sc_client_cert="/no/cert",
-            sc_client_key="/no/key")),
-        (BACnetServer, "sc_authentication", "sc_key_exchange", None, dict(
-            device_instance=1, transport="sc", sc_hub="wss://localhost:1",
-            sc_vmac=b"\x02\0\0\0\0\4", sc_device_uuid=b"b" * 16, sc_ca_cert="/no/ca",
-            sc_client_cert="/no/cert", sc_client_key="/no/key")),
-        (ScEndpoint, "sc_authentication", "sc_key_exchange", "any-supported", dict(
-            device_instance=1, sc_hub="wss://localhost:1", sc_vmac=ENDPOINT_VMAC,
-            sc_ca_cert="/no/ca", sc_client_cert="/no/cert", sc_client_key="/no/key",
-            sc_device_uuid=b"c" * 16)),
+        (BACnetClient.sc, "authentication", "key_exchange", "any-supported", dict(
+            hub="wss://localhost:1", vmac=b"\x02\0\0\0\0\2",
+            device_uuid=b"a" * 16, ca_cert="/no/ca", client_cert="/no/cert",
+            client_key="/no/key")),
+        (BACnetServer.sc, "authentication", "key_exchange", "any-supported", dict(
+            device_instance=1, hub="wss://localhost:1",
+            vmac=b"\x02\0\0\0\0\4", device_uuid=b"b" * 16, ca_cert="/no/ca",
+            client_cert="/no/cert", client_key="/no/key")),
+        (BACnetNode.sc, "authentication", "key_exchange", "any-supported", dict(
+            device_instance=1, hub="wss://localhost:1", vmac=ENDPOINT_VMAC,
+            ca_cert="/no/ca", client_cert="/no/cert", client_key="/no/key",
+            device_uuid=b"c" * 16)),
         (ScHub, "authentication", "key_exchange", "any-supported", dict(
             listen="127.0.0.1:0", cert="/no/cert", key="/no/key", vmac=mtls.HUB_VMAC,
             ca_cert="/no/ca", device_uuid=mtls.HUB_UUID)),
@@ -41,7 +40,7 @@ class AuthenticationKeywordTests(unittest.TestCase):
 
     def test_every_sc_class_takes_the_two_names_and_refuses_any_other(self):
         for cls, keyword, key_exchange, default, settings in self.CASES:
-            with self.subTest(cls=cls.__name__):
+            with self.subTest(cls=cls.__qualname__):
                 parameter = inspect.signature(cls).parameters[keyword]
                 self.assertEqual(parameter.kind, inspect.Parameter.KEYWORD_ONLY)
                 self.assertEqual(parameter.default, default)
@@ -54,18 +53,15 @@ class AuthenticationKeywordTests(unittest.TestCase):
                     self.assertTrue(message.startswith(f"{keyword} must be one of"), message)
                     for policy in POLICIES:
                         self.assertIn(f"'{policy}'", message)
-                if default is None:
+                with self.assertRaises(TypeError):
                     cls(**settings, **{keyword: None})
-                else:
-                    with self.assertRaises(TypeError):
-                        cls(**settings, **{keyword: None})
 
     def test_ml_dsa_required_needs_hybrid_required(self):
         for cls, keyword, key_exchange, _, settings in self.CASES:
             for given, named in (({}, "prefer-hybrid"),
                                  ({key_exchange: "prefer-hybrid"}, "prefer-hybrid"),
                                  ({key_exchange: "classical-only"}, "classical-only")):
-                with self.subTest(cls=cls.__name__, key_exchange=given):
+                with self.subTest(cls=cls.__qualname__, key_exchange=given):
                     with self.assertRaises(ValueError) as caught:
                         cls(**settings, **given, **{keyword: REQUIRED})
                     self.assertEqual(
@@ -74,32 +70,6 @@ class AuthenticationKeywordTests(unittest.TestCase):
                         f"got {key_exchange}='{named}'")
                     # The default pairs with every key-exchange policy.
                     cls(**settings, **given, **{keyword: "any-supported"})
-
-
-class AuthenticationOffScTests(unittest.TestCase):
-    """A policy given off BACnet/SC would do nothing, so either name is
-    refused, the default's included; None, the default, is not."""
-
-    def test_a_policy_on_another_transport_is_refused(self):
-        port = BipRouterPort(1, interface="127.0.0.1", port=0)
-        for cls, settings, application in (
-                (BACnetClient, {}, "client"),
-                (BACnetServer, {"device_instance": 1}, "client_and_server")):
-            router = {"router": BACnetRouter([port], application=application)}
-            for transport, extra in (("bip", {}), ("ipv6", {}), ("mstp", {}),
-                                     ("router", router)):
-                keywords = dict(settings, transport=transport, **extra)
-                with self.subTest(cls=cls.__name__, transport=transport):
-                    cls(**keywords, sc_authentication=None)
-                    with self.assertRaises(ValueError) as caught:
-                        cls(**keywords, sc_authentication="any-supported")
-                    self.assertEqual(str(caught.exception),
-                                     "sc_authentication applies only to transport='sc'")
-                    # Never accepted: the pairing or the transport refuses it.
-                    with self.assertRaises(ValueError):
-                        cls(**keywords, sc_authentication=REQUIRED)
-                    with self.assertRaisesRegex(ValueError, "must be one of"):
-                        cls(**keywords, sc_authentication="ml-dsa")
 
 
 class MlDsaAuthenticationTests(ClientScFixture):
@@ -138,10 +108,10 @@ class MlDsaAuthenticationTests(ClientScFixture):
         return hub
 
     def ml_dsa_client(self, url, **overrides):
-        settings = dict(sc_ca_cert=self.path("mldsa-site.pem"),
-                        sc_client_cert=self.path("mldsa-node.pem"),
-                        sc_client_key=self.path("mldsa-node.key"),
-                        sc_key_exchange=HYBRID_REQUIRED, sc_authentication=REQUIRED)
+        settings = dict(ca_cert=self.path("mldsa-site.pem"),
+                        client_cert=self.path("mldsa-node.pem"),
+                        client_key=self.path("mldsa-node.key"),
+                        key_exchange=HYBRID_REQUIRED, authentication=REQUIRED)
         settings.update(overrides)
         return self.client(url, **settings)
 
@@ -177,8 +147,10 @@ class MlDsaAuthenticationTests(ClientScFixture):
         status = await hub.status()
         self.assertEqual(status["authentication_policy"], "any-supported")
         self.assertIsNone(status["authentication_policy_note"])
-        client = self.ml_dsa_client(await hub.url(), sc_key_exchange=None,
-                                    sc_authentication=None)
+        # Without the two policies: what is reported is the default.
+        client = self.client(await hub.url(), ca_cert=self.path("mldsa-site.pem"),
+                             client_cert=self.path("mldsa-node.pem"),
+                             client_key=self.path("mldsa-node.key"))
         await asyncio.wait_for(client.__aenter__(), 10)
         peer = await client.sc_peer_info()
         self.assertEqual(peer.authentication_policy, "any-supported")
@@ -196,9 +168,9 @@ class MlDsaAuthenticationTests(ClientScFixture):
 
         ml_dsa = self.ml_dsa_hub()
         await asyncio.wait_for(ml_dsa.start(), 5)
-        client = self.ml_dsa_client(await ml_dsa.url(), sc_ca_cert=self.path("site.pem"),
-                                    sc_client_cert=self.path("client.pem"),
-                                    sc_client_key=self.path("client.key"))
+        client = self.ml_dsa_client(await ml_dsa.url(), ca_cert=self.path("site.pem"),
+                                    client_cert=self.path("client.pem"),
+                                    client_key=self.path("client.key"))
         with self.assertRaises(Exception) as caught:
             await asyncio.wait_for(client.__aenter__(), 5)
         self.assertIn(REQUIRED, str(caught.exception))
@@ -227,7 +199,7 @@ class MlDsaAuthenticationTests(ClientScFixture):
         hub = self.ml_dsa_hub()
         await asyncio.wait_for(hub.start(), 5)
         # Default policies and ECDSA files, trusting the hub's ML-DSA CA.
-        client = self.client(await hub.url(), sc_ca_cert=self.path("mldsa-site.pem"))
+        client = self.client(await hub.url(), ca_cert=self.path("mldsa-site.pem"))
         with self.assertRaises(BacnetTransportError):
             await asyncio.wait_for(client.__aenter__(), 10)
         self.assertEqual(await hub.sessions(), [])

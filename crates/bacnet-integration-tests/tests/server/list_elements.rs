@@ -12,7 +12,7 @@ async fn list_element_semantics_and_change_list_errors_reach_the_client() {
     use bacnet_types::primitives::PropertyValue;
 
     let mut server = make_server().await;
-    let mut client = make_client().await;
+    let client = make_client().await;
     let server_mac = server.local_mac().to_vec();
     let msi = ObjectIdentifier::new(ObjectType::MULTI_STATE_INPUT, 1).unwrap();
     let mut object = MultiStateInputObject::new(1, "Mode", 3).unwrap();

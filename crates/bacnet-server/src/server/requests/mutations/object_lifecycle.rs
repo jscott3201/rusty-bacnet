@@ -2,6 +2,8 @@
 //! the database holds.
 
 use super::*;
+use crate::server::event_recipient_route::check_notification_recipients;
+use bacnet_objects::host::{AuditReporterState, AuditStatusUpdates};
 use bacnet_services::object_mgmt::{CreateObjectRequest, DeleteObjectRequest};
 
 impl Request<'_> {
@@ -36,6 +38,16 @@ impl Request<'_> {
                 &mut ack_buf,
                 &mut target,
                 self.command_origin,
+                // As a write of the value would be refused (#3291).
+                &|oid, property, array_index, value| {
+                    check_notification_recipients(
+                        &services.network,
+                        oid,
+                        property,
+                        array_index,
+                        value,
+                    )
+                },
             );
             // Initial application values are decoded inside the handler, possibly
             // after earlier values were applied. Rollback is already complete;
@@ -127,7 +139,7 @@ impl Request<'_> {
             let removed_status = deleted_oid.and_then(|oid| {
                 db.get(&oid)
                     .and_then(|object| object.audit_reporter())
-                    .map(|reporter| reporter.status_internal())
+                    .map(|reporter| reporter.status())
             });
             if let Some(oid) = deleted_oid {
                 audit.before_lifecycle(

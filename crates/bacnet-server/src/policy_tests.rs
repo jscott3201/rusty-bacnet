@@ -131,7 +131,7 @@ fn each_closure_decides_only_its_own_service() {
         format!("{one:?}"),
         "FnPolicy { inline: false, mutation: false, life_safety_operation: false, \
          device_communication_control: false, audit_notification: true, \
-         unconfirmed_audit_notification: false }"
+         unconfirmed_audit_notification: false, sc_port_change: false }"
     );
 }
 
@@ -172,4 +172,23 @@ fn only_a_declared_policy_decides_inline() {
     let pooled: Arc<dyn ServerPolicy> = Arc::new(FnPolicy::new().mutation(|_| true));
     assert!(!Box::new(pooled).decides_inline());
     assert!(format!("{:?}", inline()).starts_with("FnPolicy { inline: true, mutation: true,"));
+}
+
+/// Whether a policy decides BACnet/SC port changes (#2852): one of the
+/// application's own does unless it says not, closures only with one for
+/// them, and shared or boxed as it does alone.
+#[test]
+fn a_policy_says_whether_it_decides_sc_port_changes() {
+    assert!(Defaults.decides_sc_port_changes());
+    assert!(!FnPolicy::new().mutation(|_| true).decides_sc_port_changes());
+    let decides = FnPolicy::new().sc_port_change(|_| false);
+    assert!(decides.decides_sc_port_changes());
+    for (policy, says) in [(FnPolicy::new(), false), (decides, true)] {
+        let shared: Arc<dyn ServerPolicy> = Arc::new(policy.clone());
+        assert_eq!(shared.decides_sc_port_changes(), says);
+        assert_eq!(Arc::new(shared).decides_sc_port_changes(), says);
+        let boxed: Box<dyn ServerPolicy> = Box::new(policy);
+        assert_eq!(boxed.decides_sc_port_changes(), says);
+        assert_eq!(Box::new(boxed).decides_sc_port_changes(), says);
+    }
 }

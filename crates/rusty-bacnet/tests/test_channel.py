@@ -83,7 +83,7 @@ def installed_stub_method(name: str) -> ast.FunctionDef:
 
 
 def make_server(instance: int = DEVICE_INSTANCE) -> BACnetServer:
-    return BACnetServer(
+    return BACnetServer.bip(
         device_instance=instance,
         device_name=f"Channel Test {instance}",
         interface="127.0.0.1",
@@ -164,7 +164,7 @@ class ChannelMembersTests(unittest.IsolatedAsyncioTestCase):
         await self.server.start()
         try:
             address = await self.server.local_address()
-            async with BACnetClient(
+            async with BACnetClient.bip(
                 interface="127.0.0.1", port=0, apdu_timeout_ms=2000
             ) as client:
 

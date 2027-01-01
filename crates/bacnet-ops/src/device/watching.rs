@@ -11,7 +11,7 @@ use bacnet_types::error::Error;
 
 use super::follow::Elsewhere;
 use super::{Device, DeviceAddress, Pin};
-use crate::client::{Client, device_error, failed_locally, lock, unreachable};
+use crate::client::{Client, device_error, lock};
 use crate::error::OpsError;
 use crate::reading::{IntoProperty, one_property};
 use crate::watch::{Binding, CovSupport, Point, Watched};
@@ -29,6 +29,8 @@ impl<T: TransportPort + 'static> Device<T> {
     /// names when the watch starts: when that device answers elsewhere the
     /// watch reports the move ([`Why::Moved`](crate::watch::Why::Moved))
     /// once the device there names itself so to the hub's read (#2812).
+    /// [`Point::exactly`] names the instance too, and the watch then takes
+    /// nothing of another device there (#3234).
     /// A following handle's point follows its instance
     /// ([`Binding::Follows`], #2795): the hub watches it where the handle
     /// reaches the device, and moves the watch, with the handle, once its
@@ -94,9 +96,11 @@ impl<T: TransportPort + 'static> Client<T> {
     /// The instance the device at `address` claims, by one ReadProperty of
     /// the Device object's Object_Identifier by the wildcard instance,
     /// remembered for the address as a handle's
-    /// ([`Device::resolve_instance`]) is. A device that answers it with an
-    /// error is remembered too, and not asked so again
-    /// ([`wildcard_refused`](Client::wildcard_refused)).
+    /// ([`Device::resolve_instance`]) is. That a device refuses it is
+    /// remembered too, for an hour, and it isn't asked so again until then
+    /// ([`wildcard_refused`](Client::wildcard_refused)); one that answers
+    /// with an error that may pass is asked the next time
+    /// ([`unnamed`](Client::unnamed)).
     ///
     /// # Errors
     ///
@@ -109,9 +113,7 @@ impl<T: TransportPort + 'static> Client<T> {
                 Ok(instance)
             }
             Err(error) => {
-                if !unreachable(&error) && !failed_locally(&error) {
-                    self.refuse_wildcard(address);
-                }
+                self.unnamed(address, &error);
                 Err(error)
             }
         }

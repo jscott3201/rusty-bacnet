@@ -435,11 +435,32 @@ fn every_variant_is_mapped() {
             .extract()
             .unwrap();
         assert_eq!(instance, 7302);
+        // So is a station behind a router the full table has no row for
+        // (#3248), and nothing else of the shape: a send that met a limit is
+        // the link's own error, a bare BacnetError in its own words.
+        let far = bacnet_ops::DeviceAddress::new(5, &[0x0a]).unwrap();
+        let no_room = ops_err_bip(OpsError::NoRoomForRoute { address: far });
+        assert!(no_room.value(py).is_instance(lookup).unwrap(), "{no_room}");
+        assert!(no_room.to_string().contains("table is full"), "{no_room}");
+        let target = no_room.value(py).getattr("target").unwrap();
+        assert_eq!(target.extract::<String>().unwrap(), "5:0x0A");
+        assert!(no_room.value(py).getattr("instance").unwrap().is_none());
+        let refused = "no room to hold a broadcast until registration";
+        let unsent = ops_err_bip(OpsError::Client(Error::limit_reached(refused)));
+        assert!(
+            unsent.get_type(py).is(py.get_type::<BacnetError>()),
+            "{unsent}"
+        );
+        assert_eq!(unsent.value(py).to_string(), refused);
         // The variants the other tests cover: Parse, UnknownDevice,
         // Ambiguous, NotConfirmed, Unreachable, Refused, Client, Denied
-        // (over the wire), ReadBack (over the wire) and NoPriorityArray.
-        // With Paging, Watch, ObjectList and TableFull that is all
-        // fourteen.
+        // (over the wire), ReadBack (over the wire) and NoPriorityArray;
+        // ScPort in `sc_port_errors_tests`, each fault known today with its
+        // own class. With Paging, Watch, ObjectList, TableFull and
+        // NoRoomForRoute that is sixteen. `ScPortFault` is `#[non_exhaustive]`,
+        // so a fault added later raises the base BacnetScPortError until it is
+        // given a class; `the_faults_known_today_are_all_mapped` fails when one
+        // is added.
     });
 }
 
@@ -542,10 +563,10 @@ fn a_value_is_its_parts() {
     });
 }
 
-/// The operations core's link refusals name no keyword; the binding adds
+/// The operations core's link refusals name no constructor; the binding adds
 /// its own, and leaves every other refusal as it came.
 #[test]
-fn a_link_refusal_names_the_transport_keyword() {
+fn a_link_refusal_names_the_links_constructor() {
     use bacnet_ops::target::{NEEDS_BIP6, NEEDS_MSTP};
     Python::initialize();
     Python::attach(|py| {
@@ -557,7 +578,7 @@ fn a_link_refusal_names_the_transport_keyword() {
             });
             assert!(error.is_instance_of::<PyValueError>(py));
             let text = error.value(py).to_string();
-            let hint = format!("(BACnetClient(transport='{transport}'))");
+            let hint = format!("(BACnetClient.{transport})");
             assert!(text.ends_with(&hint), "{text}");
         }
         assert_eq!(super::link_hint("plain".into()), "plain");

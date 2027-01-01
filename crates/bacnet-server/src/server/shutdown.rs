@@ -50,13 +50,39 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// [`DurableWrites::settle_forgotten_writes`]. A Trend Log, Trend Log
     /// Multiple or Event Log kept in storage commits once more there, if it
     /// changed since its last commit, and stop waits for that commit too
-    /// (#1541). That wait has no limit:
-    /// storage that stalls holds stop up, and a warning naming the objects
-    /// still saving is logged after 5 s and every 30 s after that. Stop does
-    /// not wait while the application holds the database, but for the
-    /// bounded wait for release tasks described below: the objects then
-    /// settle from a task once it lets go, and put storage back when they
-    /// are dropped. That task lets go of its handle through
+    /// (#1541). Each of those logs then lets go of its storage
+    /// ([`DurableWrites::release_storage`](bacnet_objects::durable::DurableWrites::release_storage)),
+    /// so its lock file is free when stop returns and the same files can be
+    /// opened again at once, while this server and its database are still
+    /// held (#2921). A stopped log serves on and stores nothing more: a
+    /// database used again after stop has logs that keep no records (each
+    /// warns once when it takes one), so build new log objects on the
+    /// files for a new server. The wait for storage has no limit: storage
+    /// that stalls holds stop up, and a warning naming the objects still
+    /// saving is logged after 5 s and every 30 s after that.
+    ///
+    /// A log whose storage failed and could not be written again by then
+    /// may hold less in storage than it served. Stop still does everything
+    /// else, the log's storage is closed and free, and stop then returns
+    /// [`Error::Persistence`] naming each such object, once: a second
+    /// stop returns `Ok`. A failure of the transport's cleanup is
+    /// returned first, and the stop that then succeeds returns this one.
+    /// Each such object is logged as a warning with its error too, which
+    /// is all there is when stop leaves the release to a task (below).
+    ///
+    /// An application holding the database is not waited for, beyond the
+    /// bounded wait for release tasks described below and one more case:
+    /// when an object in the database holds storage through a lock
+    /// ([`BACnetObject::holds_storage_lock`](bacnet_objects::traits::BACnetObject::holds_storage_lock):
+    /// one of those logs, built on storage), or the database cannot be
+    /// read to tell, stop waits for the guard too, so that a read in
+    /// flight does not leave a log's storage taken. One bound of 5 s
+    /// covers that wait and the one for release tasks before it: the
+    /// guard gets what the tasks left of it, never 5 s more. Past it stop
+    /// warns, naming the logs, and returns. Either way the objects then settle, and the logs let
+    /// go of their storage, from a task once the application lets go, and
+    /// put storage back when they are dropped.
+    /// That task lets go of its handle through
     /// [`drop_database_off_runtime`], so if it holds the last one the
     /// objects drop on Tokio's blocking pool.
     ///
@@ -80,6 +106,16 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// and fails before it stages once stop has sealed the server, and a
     /// run's write is a request task, joined before the wait.
     ///
+    /// A BACnet/SC port activation (`ServerConfig::sc_port_persistence`)
+    /// aborted with its request leaves the storage save it began running
+    /// on Tokio's blocking pool. Once the requests are joined stop waits
+    /// for every such save, for at most 5 s (#2852), so a server built
+    /// again on the same storage does not load it, or save to it, before
+    /// the save lands. Storage that hangs past that is logged at warn and
+    /// left: its save may land after stop returns, holding values the
+    /// aborted request's link checked and its policy allowed, or the
+    /// values in effect it was putting back.
+    ///
     /// [`DurableWrites::settle_forgotten_writes`]:bacnet_objects::durable::DurableWrites::settle_forgotten_writes
     ///
     /// Cancelling this waiter leaves cleanup owned by the server. A later stop
@@ -91,6 +127,17 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// but the link's part: the node's other roles answer through the shared
     /// layer, and the node stops it (#2617).
     pub async fn stop(&mut self) -> Result<(), Error> {
+        self.stop_all().await?;
+        // Everything is stopped and every storage closed. What is left
+        // to say is that some object's storage may hold less than it served.
+        self.unsaved_at_stop
+            .take()
+            .map_or(Ok(()), |error| Err(*error))
+    }
+
+    /// [`stop`](Self::stop), but for the report of objects whose last
+    /// saves failed.
+    async fn stop_all(&mut self) -> Result<(), Error> {
         if let Some(network) = self.network.as_ref().filter(|_| self.owns_link()) {
             network.seal_responses();
         }
@@ -159,6 +206,9 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         while let Some(result) = self.request_tasks.join_next().await {
             super::request_tasks::RequestTasks::observe(Some(result));
         }
+        // No request is left to begin a BACnet/SC port save: let those an
+        // aborted request left on the blocking pool land (#2852).
+        self.sc_ports.saves.wait_at_stop().await;
         // No request is left to push an event notification: seal the lanes
         // and abort their tasks, dropping what they hold (#2537). A producer
         // stopped below finds them sealed.
@@ -187,11 +237,21 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         // stage from a task of its own (#2493). Let those finish, so none
         // holds the guard as the objects settle (#2495), but for a bounded
         // time: one behind an application's guard must not hold stop up.
+        let waiting = tokio::time::Instant::now();
         self.request_tasks.stage_releases().wait_at_stop().await;
         // No request is left to take or release a staged save, and the
         // operation task that would drop one is gone: put storage back to
-        // what each object serves before stop returns (#1363).
-        super::durable_writes::settle_forgotten(&self.db).await;
+        // what each object serves before stop returns (#1363). A held
+        // database gets what the wait above left of its bound.
+        let guard_wait =
+            super::durable_writes::RELEASE_GUARD_WAIT.saturating_sub(waiting.elapsed());
+        let unsaved = super::durable_writes::settle_forgotten(&self.db, guard_wait).await;
+        if let Some(error) = unsaved.into_error() {
+            // Returned once the rest of stop is done, by the stop that
+            // gets there: a stop cancelled after this keeps it for the
+            // next one.
+            self.unsaved_at_stop = Some(Box::new(error));
+        }
         // Nothing can own a Command or Channel run any more. End the runs let
         // go of while the database was busy where they stood, then any run no
         // task took up, so none is left in progress (#1252). An application
@@ -210,7 +270,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         // claim may change again (#2846).
         self.serving = None;
         if let Some(error) = &self.transport_cleanup_error {
-            return Err(cleanup_failed(error.clone()));
+            return Err(cleanup_failed(error.to_string()));
         }
         if !self.owns_link() {
             // The node's layer, which the node stops: let go of it (#2617).
@@ -244,7 +304,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             }
             Err(error) => {
                 let message = format!("transport cleanup task failed: {error}");
-                self.transport_cleanup_error = Some(message.clone());
+                self.transport_cleanup_error = Some(message.as_str().into());
                 Err(cleanup_failed(message))
             }
         }
@@ -254,7 +314,8 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
 impl<T: TransportPort> Drop for BACnetServer<T> {
     /// Seal the server and abort its tasks. In async code the object
     /// database then drops on Tokio's blocking pool (#1409): the drop returns
-    /// before the objects' last saves land, so storage may still change after
+    /// before the objects' last saves land, and before a BACnet/SC port
+    /// save an aborted activation began, so storage may still change after
     /// it. Call [`stop`](BACnetServer::stop) first to wait for them. A clone
     /// of [`database`](BACnetServer::database) the application still holds
     /// keeps the objects alive; let go of it with
@@ -270,7 +331,7 @@ impl<T: TransportPort> Drop for BACnetServer<T> {
 
 impl<T: TransportPort> BACnetServer<T> {
     /// Seal the server, as a drop and the node's
-    /// [`__endpoint_into_database`](BACnetServer::__endpoint_into_database)
+    /// [`into_database`](crate::host::NodeServer::into_database)
     /// both do first.
     fn seal(&mut self) {
         if let Some(network) = self.network.as_ref().filter(|_| self.owns_link()) {
@@ -374,15 +435,27 @@ impl<T: TransportPort> BACnetServer<T> {
     }
 }
 
+impl<T: TransportPort + 'static> crate::host::sealed::Sealed for BACnetServer<T> {}
+
+impl<T: TransportPort + 'static> crate::host::NodeServer for BACnetServer<T> {
+    fn notification_pool(&self) -> &Arc<NotificationTransactions> {
+        &self.notification_transactions
+    }
+
+    async fn into_database(self) -> Result<Arc<RwLock<ObjectDatabase>>, Self> {
+        if self.seated.is_none() {
+            return Err(self);
+        }
+        Ok(self.hand_back_database().await)
+    }
+}
+
 impl<T: TransportPort + 'static> BACnetServer<T> {
-    /// The node's (#2766): a server on a node's seat that the node has
-    /// stopped hands back its handle on the database once what a drop
-    /// would join has let go of theirs, where a drop leaves that to a task.
-    /// The node's own handle is then the only one, so its refused start can
-    /// give the database to its caller. Cancelled before it returns, the
-    /// server drops as any server does.
-    #[doc(hidden)]
-    pub async fn __endpoint_into_database(mut self) -> Arc<RwLock<ObjectDatabase>> {
+    /// [`NodeServer::into_database`](crate::host::NodeServer::into_database)
+    /// (#2766): a server on a node's seat that the node has stopped hands
+    /// back its handle on the database once what a drop would join has let
+    /// go of theirs, where a drop leaves that to a task.
+    async fn hand_back_database(mut self) -> Arc<RwLock<ObjectDatabase>> {
         self.retire().await;
         self.database_handed_back = true;
         Arc::clone(&self.db)

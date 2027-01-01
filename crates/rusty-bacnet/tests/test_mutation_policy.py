@@ -7,6 +7,7 @@ from pathlib import Path
 import unittest
 
 import rusty_bacnet
+from link_fixture import on_link
 from rusty_bacnet import (
     BACnetClient,
     BACnetServer,
@@ -22,7 +23,7 @@ from rusty_bacnet import (
 
 class MutationPolicyConfigurationTests(unittest.TestCase):
     def test_runtime_and_installed_stub_contract(self):
-        parameter = inspect.signature(BACnetServer).parameters["mutation_policy"]
+        parameter = inspect.signature(BACnetServer.bip).parameters["mutation_policy"]
         self.assertEqual(parameter.kind, inspect.Parameter.KEYWORD_ONLY)
         # The runtime signature can't render the parsed default; the stub
         # says "permissive" (#1966).
@@ -34,7 +35,7 @@ class MutationPolicyConfigurationTests(unittest.TestCase):
         )
         constructor = next(
             n for n in server.body
-            if isinstance(n, ast.FunctionDef) and n.name == "__init__"
+            if isinstance(n, ast.FunctionDef) and n.name == "bip"
         )
         index = next(
             i for i, arg in enumerate(constructor.args.kwonlyargs)
@@ -42,9 +43,11 @@ class MutationPolicyConfigurationTests(unittest.TestCase):
         )
         self.assertEqual(
             ast.unparse(constructor.args.kwonlyargs[index].annotation),
-            "Literal['permissive', 'deny_all'] | MutationHandler",
+            "Literal['permissive', 'deny_all', 'read_only'] | MutationHandler",
         )
-        self.assertEqual(ast.literal_eval(constructor.args.kw_defaults[index]), "permissive")
+        # The runtime default is a Rust value PyO3 shows as `...`, so the stub
+        # writes `...` too (stubtest compares them, #2930); it is "permissive".
+        self.assertIs(ast.literal_eval(constructor.args.kw_defaults[index]), ...)
 
     def test_invalid_mode_precedes_transport_preparation(self):
         for transport in ("bip", "ipv6", "sc", "mstp"):
@@ -52,27 +55,27 @@ class MutationPolicyConfigurationTests(unittest.TestCase):
                 with self.subTest(transport=transport, mode=mode):
                     # Missing SC credentials / MS/TP device must not mask mode validation.
                     with self.assertRaisesRegex(ValueError, "mutation_policy"):
-                        BACnetServer(503001, transport=transport, mutation_policy=mode)
+                        on_link(BACnetServer, transport)(503001, mutation_policy=mode)
             for mode in (None, True, 1, b"deny_all"):
                 with self.subTest(transport=transport, wrong_type=type(mode)):
                     with self.assertRaises(TypeError):
-                        BACnetServer(503001, transport=transport, mutation_policy=mode)
-        server = BACnetServer(503001, mutation_policy="deny_all", port=0)
+                        on_link(BACnetServer, transport)(503001, mutation_policy=mode)
+        server = BACnetServer.bip(503001, mutation_policy="deny_all", port=0)
         server.add_analog_value(1, "valid after rejection")
         # A callable is accepted without being called (#1966).
-        BACnetServer(503001, port=0, mutation_policy=lambda context: False)
-        BACnetServer(503001, port=0)
+        BACnetServer.bip(503001, port=0, mutation_policy=lambda context: False)
+        BACnetServer.bip(503001, port=0)
 
 
 class MutationPolicyWireTests(unittest.IsolatedAsyncioTestCase):
     async def test_default_and_explicit_permissive_write_controls(self):
         for options in ({}, {"mutation_policy": "permissive"}):
             with self.subTest(options=options):
-                server = BACnetServer(503001, interface="127.0.0.1", port=0, **options)
+                server = BACnetServer.bip(503001, interface="127.0.0.1", port=0, **options)
                 server.add_analog_value(1, "AV")
                 await server.start()
                 try:
-                    async with BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
+                    async with BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
                         target = ObjectIdentifier(ObjectType.ANALOG_VALUE, 1)
                         value = PropertyValue.real(42.0)
                         async with asyncio.timeout(5):
@@ -82,7 +85,7 @@ class MutationPolicyWireTests(unittest.IsolatedAsyncioTestCase):
                     await server.stop()
 
     async def test_deny_all_preserves_service_families_and_local_control(self):
-        server = BACnetServer(503002, interface="127.0.0.1", port=0, mutation_policy="deny_all")
+        server = BACnetServer.bip(503002, interface="127.0.0.1", port=0, mutation_policy="deny_all")
         server.add_analog_value(1, "AV")
         server.add_multistate_input(2, "MSI", number_of_states=3)
         server.add_file(3, "File")
@@ -94,7 +97,7 @@ class MutationPolicyWireTests(unittest.IsolatedAsyncioTestCase):
         alarms = PropertyIdentifier.ALARM_VALUES
         await server.start()
         try:
-            async with BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
                 address = await server.local_address()
                 async with asyncio.timeout(15):
                     before_value = await client.read_property(address, av, pv)

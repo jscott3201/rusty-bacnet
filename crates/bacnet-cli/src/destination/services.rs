@@ -13,7 +13,6 @@ use bacnet_services::object_mgmt::ObjectSpecifier;
 use bacnet_services::read_property::ReadPropertyACK;
 use bacnet_services::read_range::{ReadRangeReply, ReadRangeRequest, ReadRangeValidation};
 use bacnet_services::rpm::ReadPropertyMultipleACK;
-use bacnet_services::wpm::WriteAccessSpecification;
 use bacnet_transport::port::TransportPort;
 use bacnet_types::constructed::ReadAccessSpecification;
 use bacnet_types::enums::{EnableDisable, PropertyIdentifier, ReinitializedState};
@@ -198,30 +197,6 @@ impl Destination {
         specs: Vec<ReadAccessSpecification>,
     ) -> Result<ReadPropertyMultipleACK, Error> {
         client.read_property_multiple(&self.station(), specs).await
-    }
-
-    /// WriteProperty of an encoded value.
-    pub async fn write_property<T: TransportPort + 'static>(
-        &self,
-        client: &BACnetClient<T>,
-        object: ObjectIdentifier,
-        property: PropertyIdentifier,
-        index: Option<u32>,
-        value: Vec<u8>,
-        priority: Option<u8>,
-    ) -> Result<(), Error> {
-        client
-            .write_property(&self.station(), object, property, index, value, priority)
-            .await
-    }
-
-    /// WritePropertyMultiple.
-    pub async fn write_property_multiple<T: TransportPort + 'static>(
-        &self,
-        client: &BACnetClient<T>,
-        specs: Vec<WriteAccessSpecification>,
-    ) -> Result<(), Error> {
-        client.write_property_multiple(&self.station(), specs).await
     }
 
     /// SubscribeCOV for `object`, from process `process`.

@@ -5,7 +5,7 @@ import sys
 import unittest
 
 from rusty_bacnet import (
-    BACnetClient, BACnetServer, Bbmd, BipEndpoint, ForeignDevice, Multicast,
+    BACnetClient, BACnetNode, BACnetServer, Bbmd, ForeignDevice, Multicast,
     ObjectIdentifier, ObjectType, PropertyIdentifier as P, PropertyValue as V,
 )
 from port_retry import rerun_on_lost_port
@@ -46,44 +46,42 @@ class OptionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Multicast(GROUP, port=0)
 
-    def test_multicast_needs_b_ip_an_interface_and_no_foreign_device(self):
+    def test_multicast_needs_an_interface_and_no_foreign_device(self):
         group = Multicast(GROUP, port=47809)
         # The default interface is 0.0.0.0.
         with self.assertRaises(ValueError):
-            BACnetClient(multicast=group)
+            BACnetClient.bip(multicast=group)
         with self.assertRaises(ValueError):
-            BACnetServer(3200, multicast=group)
+            BACnetServer.bip(3200, multicast=group)
         with self.assertRaises(ValueError):
-            BipEndpoint(3200, multicast=group)
+            BACnetNode.bip(3200, multicast=group)
         with self.assertRaises(ValueError):
-            BACnetClient(interface="127.0.0.1", transport="ipv6", multicast=group)
-        with self.assertRaises(ValueError):
-            BACnetServer(3200, interface="127.0.0.1",
-                         foreign_device=ForeignDevice("192.0.2.1:47808"),
-                         multicast=group)
+            BACnetServer.bip(3200, interface="127.0.0.1",
+                             foreign_device=ForeignDevice("192.0.2.1:47808"),
+                             multicast=group)
         # A BBMD serves the group (Annex J.8.3).
-        BACnetServer(3200, interface="127.0.0.1", bbmd=Bbmd(), multicast=group)
+        BACnetServer.bip(3200, interface="127.0.0.1", bbmd=Bbmd(), multicast=group)
         # A port shared by address, or a picked port with no group port.
         with self.assertRaises(ValueError):
-            BACnetClient(interface="127.0.0.1", port=47808,
-                         share_port_by_address=True, multicast=group)
+            BACnetClient.bip(interface="127.0.0.1", port=47808,
+                             share_port_by_address=True, multicast=group)
         with self.assertRaises(ValueError):
-            BACnetServer(3200, interface="127.0.0.1", port=47808,
-                         share_port_by_address=True, multicast=group)
+            BACnetServer.bip(3200, interface="127.0.0.1", port=47808,
+                             share_port_by_address=True, multicast=group)
         with self.assertRaises(ValueError):
-            BipEndpoint(3200, interface="127.0.0.1", port=47808,
-                        share_port_by_address=True, multicast=group)
+            BACnetNode.bip(3200, interface="127.0.0.1", port=47808,
+                           share_port_by_address=True, multicast=group)
         no_port = Multicast(GROUP)
         with self.assertRaises(ValueError):
-            BACnetClient(interface="127.0.0.1", port=0, multicast=no_port)
+            BACnetClient.bip(interface="127.0.0.1", port=0, multicast=no_port)
         with self.assertRaises(ValueError):
-            BACnetServer(3200, interface="127.0.0.1", port=0, multicast=no_port)
+            BACnetServer.bip(3200, interface="127.0.0.1", port=0, multicast=no_port)
         with self.assertRaises(ValueError):
-            BipEndpoint(3200, interface="127.0.0.1", port=0, multicast=no_port)
-        BACnetClient(interface="127.0.0.1", port=47808, multicast=no_port)
-        BACnetClient(interface="127.0.0.1", port=0, multicast=group)
-        BACnetServer(3200, interface="127.0.0.1", port=0, multicast=group)
-        BipEndpoint(3200, interface="127.0.0.1", port=0, multicast=group)
+            BACnetNode.bip(3200, interface="127.0.0.1", port=0, multicast=no_port)
+        BACnetClient.bip(interface="127.0.0.1", port=47808, multicast=no_port)
+        BACnetClient.bip(interface="127.0.0.1", port=0, multicast=group)
+        BACnetServer.bip(3200, interface="127.0.0.1", port=0, multicast=group)
+        BACnetNode.bip(3200, interface="127.0.0.1", port=0, multicast=group)
 
 
 @unittest.skipIf(sys.platform == "win32", "Windows multicast is untested")
@@ -93,15 +91,15 @@ class LoopbackTests(unittest.IsolatedAsyncioTestCase):
 
     async def client_discovers_server(self):
         group = Multicast(GROUP, port=free_port())
-        server = BACnetServer(3201, interface="127.0.0.1", port=0,
-                              broadcast_address="127.255.255.255",
-                              registered_network_port=1, multicast=group)
+        server = BACnetServer.bip(3201, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.255.255.255",
+                                  registered_network_port=1, multicast=group)
         server.add_bip_network_port(1, "member", ip_address="127.0.0.1", udp_port=0)
         await server.start()
         try:
             address = await server.local_address()
-            async with BACnetClient(interface="127.0.0.1", port=0,
-                                    multicast=group) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                        multicast=group) as client:
                 # The Who-Is and the I-Am both go through the group.
                 deadline = asyncio.get_running_loop().time() + 5
                 device = None
@@ -125,17 +123,17 @@ class LoopbackTests(unittest.IsolatedAsyncioTestCase):
 
     async def member_discovers_bbmd(self):
         group = Multicast(GROUP, port=free_port())
-        server = BACnetServer(3202, interface="127.0.0.1", port=0,
-                              broadcast_address="127.255.255.255",
-                              registered_network_port=1, bbmd=Bbmd(),
-                              multicast=group)
+        server = BACnetServer.bip(3202, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.255.255.255",
+                                  registered_network_port=1, bbmd=Bbmd(),
+                                  multicast=group)
         server.add_bip_network_port(1, "group BBMD", ip_address="127.0.0.1",
                                     udp_port=0)
         await server.start()
         try:
             address = await server.local_address()
-            async with BACnetClient(interface="127.0.0.1", port=0,
-                                    multicast=group) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                        multicast=group) as client:
                 deadline = asyncio.get_running_loop().time() + 5
                 device = None
                 while device is None:

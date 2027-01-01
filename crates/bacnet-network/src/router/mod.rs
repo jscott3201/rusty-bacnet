@@ -67,7 +67,6 @@ mod actions;
 mod application;
 mod application_feed;
 mod application_replies;
-mod application_transactions;
 pub mod control_policy;
 mod counters;
 mod dispatch;
@@ -85,7 +84,7 @@ mod send_warning;
 mod sender;
 mod shutdown;
 mod startup;
-pub use application::{RouterApplicationPort, RouterApplicationPorts};
+pub use application::RouterApplicationPort;
 pub use replies::RouterResponse;
 pub use shutdown::{RouterStopError, RouterStopFailure};
 
@@ -610,6 +609,8 @@ mod owned_fixture;
 mod owned_lifecycle_tests;
 #[cfg(test)]
 mod owned_startup_tests;
+#[cfg(test)]
+mod port_down_tests;
 #[cfg(test)]
 mod priority_harness;
 #[cfg(test)]

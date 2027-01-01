@@ -1,9 +1,10 @@
 //! Where an admitted audited request is planned (#2755): in its caller's
 //! poll when the database is free, as it always was, and in a task the
-//! session owns when it is busy; and how either path ends when the plan or
+//! node owns when it is busy; and how either path ends when the plan or
 //! the task's spawn is refused, or a stop comes just as the task gets the
 //! guard.
 use super::*;
+use bacnet_objects::host::EventNumbers;
 
 /// The sequence number the next record without a clock time takes.
 fn next_number(db: &ObjectDatabase) -> u16 {
@@ -24,8 +25,9 @@ const ONE_STATION: &str = "audited operation requires direct B/IP IPv4 unicast o
 /// plans it once the guard is free, and the third takes the next number.
 #[tokio::test(start_paused = true)]
 async fn a_read_is_planned_at_admission_when_the_database_is_free() {
-    let mut endpoint = source(SessionRole::ClientOnly, false).await;
-    let db = Arc::clone(endpoint.session.database.as_ref().unwrap());
+    let mut endpoint = source(false).await;
+    endpoint.unclocked().await;
+    let db = Arc::clone(endpoint.node.database.as_ref().unwrap());
     let client = endpoint.the_client();
     let (first, second) = (Station::local(&mac(30)), Station::local(&mac(31)));
     let mut reads = [read_of(&client, &first), read_of(&client, &second)];
@@ -59,7 +61,7 @@ async fn a_read_is_planned_at_admission_when_the_database_is_free() {
         .collect();
     assert_eq!(numbered, expected, "30, 31 and 32 numbered in turn");
     for read in reads.into_iter().chain([busy]) {
-        assert!(bounded(read).await.is_ok());
+        assert!(bounded_for(STEP, read).await.is_ok());
     }
     drop(client);
     endpoint.stop().await;
@@ -71,9 +73,9 @@ async fn a_read_is_planned_at_admission_when_the_database_is_free() {
 /// slot back and sends nothing.
 #[tokio::test(start_paused = true)]
 async fn a_refused_plan_reaches_its_caller_on_either_path() {
-    let mut endpoint = source(SessionRole::ClientOnly, false).await;
-    let source = Arc::clone(endpoint.session.source_audit.as_ref().unwrap());
-    let db = Arc::clone(endpoint.session.database.as_ref().unwrap());
+    let mut endpoint = source(false).await;
+    let source = Arc::clone(endpoint.node.source_audit.as_ref().unwrap());
+    let db = Arc::clone(endpoint.node.database.as_ref().unwrap());
     let client = endpoint.the_client();
     let station = broadcast();
     let mut free = read_of(&client, &station);
@@ -90,7 +92,7 @@ async fn a_refused_plan_reaches_its_caller_on_either_path() {
     assert!(poll_once(&mut busy).is_pending());
     assert_eq!(source.available_operations(), SLOTS - 1);
     drop(guard);
-    match bounded(busy).await {
+    match bounded_for(STEP, busy).await {
         Err(Error::InvalidArgument(message)) => assert_eq!(message.to_string(), ONE_STATION),
         other => panic!("handed back refused, not {other:?}"),
     }
@@ -101,26 +103,32 @@ async fn a_refused_plan_reaches_its_caller_on_either_path() {
     endpoint.stop().await;
 }
 
-/// A session whose task pool has closed between a read's admission and its
+/// A node whose task pool has closed between a read's admission and its
 /// hand-off (here closed alone, as a stop closes it after sealing the
 /// slots): the spawn is refused, and the read ends with the shutdown error
 /// and its slot back, on either path, with nothing sent.
 #[tokio::test(start_paused = true)]
 async fn a_refused_spawn_ends_the_read_with_the_shutdown_error() {
-    let mut endpoint = source(SessionRole::ClientOnly, false).await;
-    let source = Arc::clone(endpoint.session.source_audit.as_ref().unwrap());
-    let db = Arc::clone(endpoint.session.database.as_ref().unwrap());
+    let mut endpoint = source(false).await;
+    let source = Arc::clone(endpoint.node.source_audit.as_ref().unwrap());
+    let db = Arc::clone(endpoint.node.database.as_ref().unwrap());
     let client = endpoint.the_client();
-    endpoint.session.notifications.as_ref().unwrap().close();
+    bacnet_server::test_support::close_notifications(pool(&endpoint.node));
     let station = direct_read();
     let shutdown = |result: Result<ReadPropertyACK, Error>| {
         matches!(result, Err(Error::State(bacnet_types::error::Lifecycle::Closed, message))
             if message.to_string() == "endpoint shutdown")
     };
-    assert!(shutdown(bounded(read_of(&client, &station)).await), "free");
+    assert!(
+        shutdown(bounded_for(STEP, read_of(&client, &station)).await),
+        "free"
+    );
     assert_eq!(source.available_operations(), SLOTS);
     let guard = db.write().await;
-    assert!(shutdown(bounded(read_of(&client, &station)).await), "busy");
+    assert!(
+        shutdown(bounded_for(STEP, read_of(&client, &station)).await),
+        "busy"
+    );
     assert_eq!(source.available_operations(), SLOTS);
     drop(guard);
     tokio::time::sleep(Duration::from_millis(30)).await;
@@ -136,8 +144,8 @@ async fn a_refused_spawn_ends_the_read_with_the_shutdown_error() {
 /// stop waited for it for ever.
 #[tokio::test(start_paused = true)]
 async fn a_stop_just_after_the_task_was_handed_the_guard() {
-    let mut endpoint = source(SessionRole::Both, false).await;
-    let db = Arc::clone(endpoint.session.database.as_ref().unwrap());
+    let mut endpoint = source(false).await;
+    let db = Arc::clone(endpoint.node.database.as_ref().unwrap());
     let client = endpoint.the_client();
     let station = direct_read();
     let guard = db.write().await;
@@ -145,9 +153,9 @@ async fn a_stop_just_after_the_task_was_handed_the_guard() {
     assert!(poll_once(&mut parked).is_pending());
     tokio::time::sleep(Duration::from_millis(1)).await;
     drop(guard);
-    bounded(endpoint.session.stop()).await.unwrap();
+    bounded_for(STEP, endpoint.node.stop()).await.unwrap();
     assert!(matches!(
-        bounded(parked).await,
+        bounded_for(STEP, parked).await,
         Err(Error::RequestCutOff { sent: true })
     ));
     while let Ok(sent) = endpoint.sent.try_recv() {

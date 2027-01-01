@@ -53,7 +53,7 @@ async fn rpm_device_wildcard_bip_wire_returns_concrete_wrapper_and_value() {
         .build()
         .await
         .unwrap();
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .build()
@@ -252,7 +252,7 @@ async fn rpm_result_index_bip_wire_scalar_errors_and_array_count() {
         .build()
         .await
         .unwrap();
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .build()

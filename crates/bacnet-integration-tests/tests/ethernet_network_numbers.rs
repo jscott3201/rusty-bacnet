@@ -4,9 +4,14 @@
 use bacnet_client::client::{BACnetClient, ClientConfig};
 use bacnet_objects::{database::ObjectDatabase, network_port::NetworkPortObject};
 use bacnet_server::server::{BACnetServer, ServerConfig};
+use bacnet_test_support::{bounded, bounded_for, wait_until_for};
 use bacnet_transport::{any::AnyTransport, ethernet::EthernetTransport, port::TransportPort};
 use bacnet_types::{MacAddr, enums::NetworkType};
 use std::{future::Future, path::PathBuf, time::Duration};
+
+/// How long a step of the isolated peer, another process on the link, may
+/// take: these tests' bound before the shared helpers (#2917).
+const PEER_STEP: Duration = Duration::from_secs(30);
 
 fn interface() -> String {
     std::env::var("BACNET_ETHERNET_INTERFACE").expect("explicit isolated interface")
@@ -30,15 +35,6 @@ fn raw_sockets() -> usize {
         .count()
 }
 
-async fn wait_for(mut predicate: impl FnMut() -> bool) {
-    tokio::time::timeout(Duration::from_secs(30), async {
-        while !predicate() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("isolated Ethernet fixture made no progress");
-}
 #[tokio::test]
 #[ignore = "requires explicit isolated Linux interface and CAP_NET_RAW"]
 async fn ethernet_transport_drop_releases_socket() {
@@ -47,12 +43,7 @@ async fn ethernet_transport_drop_releases_socket() {
     let mut received = transport.start().await.unwrap();
     assert_eq!(raw_sockets(), before + 1);
     drop(transport);
-    assert!(
-        tokio::time::timeout(Duration::from_secs(2), received.recv())
-            .await
-            .expect("drop must close receive owner")
-            .is_none()
-    );
+    assert!(bounded(received.recv()).await.is_none());
     assert_eq!(raw_sockets(), before);
 }
 #[tokio::test]
@@ -176,10 +167,7 @@ async fn ethernet_transport_drops_group_source_frames() {
     })
     .await
     .unwrap();
-    let npdu = tokio::time::timeout(Duration::from_secs(30), received.recv())
-        .await
-        .expect("isolated Ethernet fixture made no progress")
-        .unwrap();
+    let npdu = bounded_for(PEER_STEP, received.recv()).await.unwrap();
     assert_eq!(npdu.source_mac[..], station, "handed up a group source");
     assert_eq!(npdu.npdu[..], query);
     assert_eq!(transport.group_source_drops(), 6);
@@ -239,7 +227,7 @@ async fn ethernet_number_full_server_and_client_wire() {
         let temporary = directory.join(format!("{case}.tmp"));
         std::fs::write(&temporary, ready.to_string()).unwrap();
         std::fs::rename(temporary, directory.join(format!("{case}.ready"))).unwrap();
-        wait_for(|| {
+        wait_until_for(PEER_STEP, "the peer to finish its case", async || {
             directory.join(format!("{case}.done")).exists() || directory.join("peer.error").exists()
         })
         .await;
@@ -262,12 +250,18 @@ async fn ethernet_number_full_server_and_client_wire() {
         }
         drop(server);
         drop(client);
-        wait_for(|| raw_sockets() == before).await;
+        wait_until_for(PEER_STEP, "the raw sockets released", async || {
+            raw_sockets() == before
+        })
+        .await;
         std::fs::write(
             directory.join(format!("{case}.stopped")),
             b"raw_fds_released",
         )
         .unwrap();
-        wait_for(|| directory.join(format!("{case}.checked")).exists()).await;
+        wait_until_for(PEER_STEP, "the peer to check the release", async || {
+            directory.join(format!("{case}.checked")).exists()
+        })
+        .await;
     }
 }

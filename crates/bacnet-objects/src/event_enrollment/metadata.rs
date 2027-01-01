@@ -1,7 +1,10 @@
-use crate::property_metadata::{PropertyConformance, PropertyMetadata, PropertyWriteCapability};
+use crate::property_metadata::{
+    PropertyConformance, PropertyMetadata, PropertyPresenceCondition, PropertyWriteCapability,
+};
 use bacnet_types::enums::PropertyIdentifier;
 
 use PropertyConformance::{Optional, RequiredRead};
+use PropertyPresenceCondition::FaultAlgorithm;
 use PropertyWriteCapability::{Always, ReadOnly};
 
 pub(super) static EVENT_ENROLLMENT_PROPERTIES: &[PropertyMetadata] = &[
@@ -97,10 +100,22 @@ pub(super) static EVENT_ENROLLMENT_PROPERTIES: &[PropertyMetadata] = &[
         None,
         Always,
     ),
-    // Table 12-14 marks these O2, whose condition is not yet representable in
-    // the shared metadata enum; keep the implemented rows optional.
-    PropertyMetadata::new(PropertyIdentifier::FAULT_TYPE, Optional, None, ReadOnly),
-    PropertyMetadata::new(PropertyIdentifier::FAULT_PARAMETERS, Optional, None, Always),
+    // Table 12-14 footnote 2 ties both to an object that applies fault
+    // algorithms other than NONE, and an enrollment here does: the server's
+    // evaluator runs FAULT_STATUS_FLAGS and FAULT_OUT_OF_RANGE from
+    // Fault_Parameters. So both are served and required (#2959, #180).
+    PropertyMetadata::new(
+        PropertyIdentifier::FAULT_TYPE,
+        Optional,
+        Some(FaultAlgorithm),
+        ReadOnly,
+    ),
+    PropertyMetadata::new(
+        PropertyIdentifier::FAULT_PARAMETERS,
+        Optional,
+        Some(FaultAlgorithm),
+        Always,
+    ),
     PropertyMetadata::new(
         PropertyIdentifier::TIME_DELAY_NORMAL,
         Optional,

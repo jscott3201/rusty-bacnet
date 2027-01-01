@@ -127,10 +127,11 @@ fn pics_projects_migrated_property_metadata() {
             false,
             true,
         ),
+        // Required of a commandable Value (#2959).
         (
             ObjectType::TIME_VALUE,
             PropertyIdentifier::PRIORITY_ARRAY,
-            true,
+            false,
             false,
         ),
         (
@@ -430,21 +431,22 @@ fn pics_analog_property_metadata_is_exact_for_each_configuration() {
         for object in objects {
             let kind = object.object_identifier().object_type();
             let mut expected = base.to_vec();
+            // A commandable Value requires the three rows (#2959).
             if kind != ObjectType::ANALOG_INPUT {
-                let optional = kind == ObjectType::ANALOG_VALUE;
                 expected.splice(
                     10..10,
                     [
-                        (P::PRIORITY_ARRAY, optional, false),
-                        (P::RELINQUISH_DEFAULT, optional, true),
-                        (P::CURRENT_COMMAND_PRIORITY, optional, false),
+                        (P::PRIORITY_ARRAY, false, false),
+                        (P::RELINQUISH_DEFAULT, false, true),
+                        (P::CURRENT_COMMAND_PRIORITY, false, false),
                     ],
                 );
             }
+            // FAULT_OUT_OF_RANGE requires its limits (#2959).
             if configuration & 1 != 0 && kind != ObjectType::ANALOG_OUTPUT {
                 expected.extend([
-                    (P::FAULT_HIGH_LIMIT, true, false),
-                    (P::FAULT_LOW_LIMIT, true, false),
+                    (P::FAULT_HIGH_LIMIT, false, false),
+                    (P::FAULT_LOW_LIMIT, false, false),
                 ]);
             }
             if configuration & 2 != 0 {
@@ -551,17 +553,18 @@ fn pics_binary_commandable_property_metadata_is_exact() {
                         )
                         .unwrap();
                 }
-                let optional = kind == ObjectType::BINARY_VALUE;
+                let value = kind == ObjectType::BINARY_VALUE;
                 let mut expected = base.to_vec();
+                // Required on a commandable Value as on an Output (#2959).
                 expected.splice(
                     17..17,
                     [
-                        (P::PRIORITY_ARRAY, optional, false),
-                        (P::RELINQUISH_DEFAULT, optional, true),
-                        (P::CURRENT_COMMAND_PRIORITY, optional, false),
+                        (P::PRIORITY_ARRAY, false, false),
+                        (P::RELINQUISH_DEFAULT, false, true),
+                        (P::CURRENT_COMMAND_PRIORITY, false, false),
                     ],
                 );
-                if optional {
+                if value {
                     expected.push((P::ALARM_VALUE, false, true));
                 } else {
                     expected.insert(20, (P::POLARITY, false, false));
@@ -667,14 +670,14 @@ fn pics_multistate_property_metadata_is_exact() {
                         .unwrap();
                 }
                 let mut expected = base.to_vec();
+                // Required on a commandable Value as on an Output (#2959).
                 if kind != ObjectType::MULTI_STATE_INPUT {
-                    let optional = kind == ObjectType::MULTI_STATE_VALUE;
                     expected.splice(
                         18..18,
                         [
-                            (P::PRIORITY_ARRAY, optional, false),
-                            (P::RELINQUISH_DEFAULT, optional, true),
-                            (P::CURRENT_COMMAND_PRIORITY, optional, false),
+                            (P::PRIORITY_ARRAY, false, false),
+                            (P::RELINQUISH_DEFAULT, false, true),
+                            (P::CURRENT_COMMAND_PRIORITY, false, false),
                         ],
                     );
                 }

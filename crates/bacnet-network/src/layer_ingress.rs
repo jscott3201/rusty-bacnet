@@ -82,7 +82,7 @@ impl Ingress {
                 direct_response: received.direct_response,
                 apdu,
                 source_mac: received.source_mac,
-                ingress_network: None,
+                ingress_network: received.provenance.ingress_network(),
                 source_network,
                 link_layer_group: received.link_layer_group,
                 is_group,
@@ -175,13 +175,39 @@ impl ApduReceiver {
     /// `Empty` means none is queued now; `Disconnected`, that the queue is
     /// closed and drained.
     pub fn try_recv(&mut self) -> Result<ReceivedApdu, mpsc::error::TryRecvError> {
+        self.try_recv_counted().map(|(apdu, _)| apdu)
+    }
+
+    /// [`Self::try_recv`], with how many queued NPDUs it took: the APDU's own
+    /// and those ahead of it that carried none. A caller that keeps count of
+    /// the NPDUs in the queue takes so many off, whatever came meanwhile. An
+    /// `Err` doesn't say how many it took before the queue was empty: the
+    /// caller's count starts again at 0, as the full server's does.
+    pub fn try_recv_counted(&mut self) -> Result<(ReceivedApdu, usize), mpsc::error::TryRecvError> {
         let mut queue = self.npdu_rx.locked();
+        let mut taken = 0;
         loop {
             let received = queue.try_recv()?;
+            taken += 1;
             if let Some(apdu) = self.ingress.take(received) {
-                return Ok(apdu);
+                return Ok((apdu, taken));
             }
         }
+    }
+
+    /// The NPDUs the transport has queued and nobody has taken yet.
+    ///
+    /// Network messages, and what [`Self::recv`] drops, are counted too, so
+    /// this can be higher than the number of APDUs `recv` will give: with
+    /// nothing but network messages queued, `recv` waits although this isn't
+    /// 0. [`Self::try_recv`] doesn't wait.
+    pub fn len(&self) -> usize {
+        self.queue().len()
+    }
+
+    /// Whether no NPDU is queued, as [`Self::len`] counts them.
+    pub fn is_empty(&self) -> bool {
+        self.queue().is_empty()
     }
 
     /// Stop the transport handing up more NPDUs, keeping those it already

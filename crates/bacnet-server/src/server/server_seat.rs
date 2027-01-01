@@ -36,8 +36,10 @@
 //!
 //! A registered Network Port is the node's: the node reserves it before its
 //! link starts and publishes it after, and a seated build takes the port it
-//! names ([`SeatedServerBuilder::node_registered_port`]) for wildcard reads,
-//! refusing one the builder names itself.
+//! names ([`NodeSeatedServerBuilder::node_registered_port`]) for wildcard
+//! reads, refusing one the builder names itself.
+//!
+//! [`NodeSeatedServerBuilder::node_registered_port`]: crate::host::NodeSeatedServerBuilder::node_registered_port
 //!
 //! The server and the node's client share the node's pool of invoke IDs by
 //! the reserves the node gave it (#2617): on a node with both roles each
@@ -46,24 +48,38 @@
 //!
 //! [`NOTIFICATION_RESERVE`]: bacnet_endpoint_core::coordinator::NOTIFICATION_RESERVE
 
+use bacnet_objects::host::{DeviceRuntime, ForwarderPorts, NetworkPorts};
+use bacnet_objects::network_port::ScPortAtStart;
 use std::any::Any;
 use std::future::Future;
 
-use bacnet_endpoint_core::seat::{
-    ClientCopies, NodeDevice, SeatHolds, SeatNumber, ServerDcc, ServerSeat,
+use bacnet_endpoint_core::host::SeatParts as _;
+use bacnet_endpoint_core::host::{
+    ClientCopies, NodeDevice, SeatHolds, SeatNumber, ServerDcc, ServerSeatParts,
 };
+use bacnet_endpoint_core::seat::ServerSeat;
 use bacnet_network::layer::{ApduReceiver, ReceivedApdu, ReceivedNetworkControl};
 use bacnet_network::router_learning::RouterReports;
 
 use super::audit_recipient_routes::AuditRoutes;
+use super::reinitialize::ReinitializeAudit;
 use super::*;
 use crate::device_view::DeviceExecution;
 use bacnet_types::error::Refusal;
+use bacnet_types::sc_port::ScPortBeforeDial;
 
 /// Where the dispatch loop takes its APDUs from.
 pub(super) trait Apdus: Send + 'static {
     /// The next APDU, or `None` once the source has closed. Cancel safe.
     fn recv(&mut self) -> impl Future<Output = Option<ReceivedApdu>> + Send + '_;
+
+    /// The next APDU already there, without waiting, and how many of the
+    /// queued frames that took: its own and those passed over. `None` with
+    /// none there, whether the source is open or closed.
+    fn try_recv(&mut self) -> Option<(ReceivedApdu, usize)>;
+
+    /// The frames that wait to be taken: at least as many as there are APDUs.
+    fn queued(&self) -> usize;
 }
 
 /// A standalone server's own layer: the very future it always awaited.
@@ -71,6 +87,14 @@ impl Apdus for ApduReceiver {
     #[inline(always)]
     fn recv(&mut self) -> impl Future<Output = Option<ReceivedApdu>> + Send + '_ {
         ApduReceiver::recv(self)
+    }
+
+    fn try_recv(&mut self) -> Option<(ReceivedApdu, usize)> {
+        self.try_recv_counted().ok()
+    }
+
+    fn queued(&self) -> usize {
+        self.len()
     }
 }
 
@@ -97,6 +121,16 @@ impl Apdus for SeatApdus {
             }
             self.queue.recv().await
         }
+    }
+
+    // Asked only while a transfer is open, so the gate is gone by then. The
+    // node hands over APDUs only, so none is ever passed over.
+    fn try_recv(&mut self) -> Option<(ReceivedApdu, usize)> {
+        Some((self.queue.try_recv().ok()?, 1))
+    }
+
+    fn queued(&self) -> usize {
+        self.queue.len()
     }
 }
 
@@ -126,6 +160,8 @@ pub(super) struct Started<T: TransportPort, A> {
     /// On a seat, where a request reassembled from segments that the node's
     /// client hears a copy of goes (#2743).
     pub(super) client_copies: Option<ClientCopies>,
+    /// On a seat, told of each ReinitializeDevice the server accepts.
+    pub(super) accepted_reinitialize: Option<ReinitializeAudit>,
 }
 
 /// How the server comes by its network layer.
@@ -133,7 +169,11 @@ pub(super) trait Link<T: TransportPort + 'static>: Send + Sized + 'static {
     /// Where its APDUs come from.
     type Apdus: Apdus;
 
-    /// The transport, before the link is up.
+    /// Whether the transport is already running when the server checks its
+    /// settings against it: a node's seat, whose node started the link.
+    const STARTED: bool;
+
+    /// The transport, before the server's side of the link is up.
     fn transport(&self) -> &T;
 
     /// Bring the link up, with the registered Network Port and the Audit
@@ -154,6 +194,8 @@ pub(super) struct Own<T>(pub(super) T);
 
 impl<T: TransportPort + 'static> Link<T> for Own<T> {
     type Apdus = ApduReceiver;
+
+    const STARTED: bool = false;
 
     fn transport(&self) -> &T {
         &self.0
@@ -180,25 +222,30 @@ impl<T: TransportPort + 'static> Link<T> for Own<T> {
             dcc: None,
             number: None,
             client_copies: None,
+            accepted_reinitialize: None,
         })
     }
 
     async fn abandon(network: Arc<NetworkLayer<T>>) -> Result<(), Error> {
-        // Another holder still has the network the cleanup must own.
-        let network = Arc::try_unwrap(network)
-            .map_err(|_| Error::limit_reached("startup cleanup has an unexpected network owner"))?;
-        super::heap_futures::boxed(|| {
-            super::network_port::StartingNetwork::from_network(network).cleanup()
-        })
-        .await
+        // Through the layer's shared reference (#2637): a clone still held
+        // elsewhere sees it stopped.
+        let runtime = tokio::runtime::Handle::current();
+        super::heap_futures::boxed(|| super::network_port::stop_on_task(&runtime, network)).await
     }
 }
 
-/// A node's seat, and the node's gate on its queue.
-pub(super) struct Seat<T: TransportPort>(ServerSeat<T>, Option<oneshot::Receiver<()>>);
+/// A node's seat, the node's gate on its queue, and what the node's source
+/// Audit is told of each accepted ReinitializeDevice.
+pub(super) struct Seat<T: TransportPort>(
+    ServerSeatParts<T>,
+    Option<oneshot::Receiver<()>>,
+    Option<ReinitializeAudit>,
+);
 
 impl<T: TransportPort + 'static> Link<T> for Seat<T> {
     type Apdus = SeatApdus;
+
+    const STARTED: bool = true;
 
     fn transport(&self) -> &T {
         self.0.network.transport()
@@ -210,7 +257,7 @@ impl<T: TransportPort + 'static> Link<T> for Seat<T> {
         config: &ServerConfig,
         routes: AuditRoutes,
     ) -> Result<Started<T, Self::Apdus>, Error> {
-        let ServerSeat {
+        let ServerSeatParts {
             network,
             coordinator,
             apdus,
@@ -220,7 +267,6 @@ impl<T: TransportPort + 'static> Link<T> for Seat<T> {
             node,
             client_copies,
             router_reports,
-            ..
         } = self.0;
         // The node's link is up already: the Audit routes take its facts
         // now. A refusal leaves the link as it is; it is the node's.
@@ -243,6 +289,7 @@ impl<T: TransportPort + 'static> Link<T> for Seat<T> {
             dcc: Some(dcc),
             number: Some(number),
             client_copies: Some(client_copies),
+            accepted_reinitialize: self.2,
         })
     }
 
@@ -271,7 +318,7 @@ impl Seated {
 pub struct SeatedServerBuilder<T: TransportPort> {
     config: ServerConfig,
     db: Option<ObjectDatabase>,
-    seat: ServerSeat<T>,
+    seat: ServerSeatParts<T>,
     configured_device_bindings: Vec<DeviceBinding>,
     clock_zone: ClockConfig,
     /// Whether the builder had a transport of its own set, which a seated
@@ -284,6 +331,9 @@ pub struct SeatedServerBuilder<T: TransportPort> {
     gate: Option<oneshot::Receiver<()>>,
     /// The node's registered Network Port, which it reserved and published.
     node_port: Option<ObjectIdentifier>,
+    /// What the node's source Audit is told of each accepted
+    /// ReinitializeDevice.
+    accepted_reinitialize: Option<ReinitializeAudit>,
 }
 
 impl<T: TransportPort + 'static> ServerBuilder<T> {
@@ -296,19 +346,22 @@ impl<T: TransportPort + 'static> ServerBuilder<T> {
         SeatedServerBuilder {
             config: self.config,
             db: self.db,
-            seat,
+            seat: seat.into_parts(),
             configured_device_bindings: self.configured_device_bindings,
             clock_zone: self.clock_zone,
             had_transport: self.transport.is_some(),
             node_identity: None,
             gate: None,
             node_port: None,
+            accepted_reinitialize: None,
         }
     }
+}
 
-    /// What a node checks of this builder before its link starts (#2617).
-    #[doc(hidden)]
-    pub fn node_facts(&self) -> NodeBuilderFacts {
+impl<T: TransportPort + 'static> crate::host::sealed::Sealed for ServerBuilder<T> {}
+
+impl<T: TransportPort + 'static> crate::host::NodeServerBuilder for ServerBuilder<T> {
+    fn node_facts(&self) -> NodeBuilderFacts {
         NodeBuilderFacts {
             transport: self.transport.is_some(),
             database: self.db.is_some(),
@@ -326,18 +379,15 @@ impl<T: TransportPort + 'static> ServerBuilder<T> {
         }
     }
 
-    /// Refuse, before a node's link starts, what a seated build of this
-    /// builder would refuse without the started link (#2617), so the node
-    /// stays as it was: an identity, `cov_retry_timeout_ms` or
-    /// `notification_retries` that contradicts the node's, a database
-    /// Device, the node's own `db`, that declares other APDU timing, and
-    /// whatever every start checks of its settings (its policies and
-    /// budgets, the Device's segment timeout, the device bindings against
-    /// the link's group rule, the Audit Reporters and their routes), on the
-    /// settings the seat gives the server. Checking the Audit routes marks
-    /// each Reporter's route as a start does, which the start marks again.
-    #[doc(hidden)]
-    pub fn check_node(
+    fn restore_sc_ports_before_dial(
+        &self,
+        ports: &[ScPortAtStart],
+        link: &dyn ScPortBeforeDial,
+    ) -> impl Future<Output = Result<(), Error>> + Send {
+        super::sc_port_start::restore_before_dial(ports, &self.config, link)
+    }
+
+    fn check_node(
         &self,
         identity: &bacnet_objects::DeviceIdentity,
         node: NodeDevice,
@@ -349,12 +399,15 @@ impl<T: TransportPort + 'static> ServerBuilder<T> {
         config.device = identity
             .resolve(node.client_max_apdu_length)?
             .resolve(link.capacity)?;
-        config.cov_retry_timeout_ms = node.apdu_timeout_ms;
+        config.cov_retry_timeout_ms = node.apdu_timeout_ms();
         config.notification_retries = node.apdu_retries;
         let bindings = self.configured_device_bindings.clone();
         let settled = super::lifecycle::settings::settle(&mut config, bindings, link.is_group)?;
         if let Some(db) = db {
             crate::local_device::validate_startup(db, &config.device)?;
+            db.check_forwarder_ports(super::lifecycle::settings::router_ports(
+                link.attached_networks,
+            ))?;
             let bindings = &settled.device_bindings;
             AuditRoutes::prepare_for(db, &config, bindings, link.bip_broadcast, link.is_group)?;
         }
@@ -363,8 +416,7 @@ impl<T: TransportPort + 'static> ServerBuilder<T> {
 }
 
 /// What a node's link says of itself before it starts (#2617), for
-/// [`ServerBuilder::check_node`].
-#[doc(hidden)]
+/// [`NodeServerBuilder::check_node`](crate::host::NodeServerBuilder::check_node).
 pub struct NodeLink<'a> {
     /// The largest APDU the link will accept.
     pub capacity: u16,
@@ -373,11 +425,13 @@ pub struct NodeLink<'a> {
     pub is_group: &'a dyn Fn(&[u8]) -> bool,
     /// The link's B/IP broadcast endpoint, on B/IP.
     pub bip_broadcast: Option<std::net::SocketAddrV4>,
+    /// The networks of the router whose application port the link is
+    /// ([`TransportPort::attached_networks`]); empty for any other link.
+    pub attached_networks: &'a [u16],
 }
 
 /// What a node checks of a [`ServerBuilder`] before it builds the server on
 /// its seat, so a refusal leaves its link unstarted (#2617).
-#[doc(hidden)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NodeBuilderFacts {
     /// A transport of its own is set.
@@ -440,9 +494,9 @@ impl<T: TransportPort + 'static> SeatedServerBuilder<T> {
     ///
     /// The server is the one a transport of its own gives, with the same
     /// services, policies and counters. It answers what the node hands it:
-    /// every request but a ConfirmedCOVNotification, which is a seated
-    /// client's, the answers to its own requests, and a requester's Abort or
-    /// Segment-ACK. What differs:
+    /// every request but a confirmed COV notification of either form, which
+    /// is a seated client's, the answers to its own requests, and a
+    /// requester's Abort or Segment-ACK. What differs:
     ///
     /// - the node has the one owner of the local network number, so the
     ///   server answers no What-Is-Network-Number and takes the number the
@@ -457,7 +511,7 @@ impl<T: TransportPort + 'static> SeatedServerBuilder<T> {
     ///   duration runs out, an ENABLE or an accepted WARMSTART or COLDSTART,
     ///   or the server stops or is dropped;
     /// - when the seat carries the node's device settings, as the
-    ///   endpoint's session gives it, the server serves the node's Device:
+    ///   endpoint's node gives it, the server serves the node's Device:
     ///   the node's identity, with Max_APDU_Length_Accepted the smaller of
     ///   the two roles' (Clause 12.11.18); the node's APDU_Timeout and
     ///   Number_Of_APDU_Retries, which its confirmed notifications use too
@@ -465,7 +519,16 @@ impl<T: TransportPort + 'static> SeatedServerBuilder<T> {
     ///   with a client role, Protocol_Services_Supported listing I-Am,
     ///   I-Have and both COV notifications beside the server's services.
     ///   Segmentation_Supported is the identity's, which the server follows,
-    ///   as the endpoint's session has its client do too;
+    ///   as the endpoint's node has its client do too;
+    /// - on a node with a client role, a ConfirmedCOVNotification or
+    ///   ConfirmedCOVNotificationMultiple that comes while no client is
+    ///   attached reaches the server, which answers it as a client with its
+    ///   default policy would (#3029): one that decodes is acknowledged with
+    ///   a Simple-ACK, counted in the seat's
+    ///   [`unclaimed_cov_notifications`](bacnet_endpoint_core::seat::ServerSeatCounters::unclaimed_cov_notifications)
+    ///   and dropped, and one that doesn't draws the client's Reject. A
+    ///   server with no client role beside it rejects both services as ones
+    ///   it doesn't execute (UNRECOGNIZED_SERVICE);
     /// - target Audit routes its recipient by the number the node publishes.
     ///
     /// Fails, before it changes anything, on a builder that had a transport
@@ -511,7 +574,7 @@ impl<T: TransportPort + 'static> SeatedServerBuilder<T> {
         // server's own link.
         if let Some(oid) = self.node_port {
             let activation = self.config.on_reinitialize.is_some();
-            if let Err(error) = db.set_network_port_activation_internal(oid, activation) {
+            if let Err(error) = db.set_network_port_activation(oid, activation) {
                 return Err(StartError::new(error, Some(db)));
             }
             self.config.registered_network_port = Some(oid);
@@ -521,17 +584,17 @@ impl<T: TransportPort + 'static> SeatedServerBuilder<T> {
         if let (Some(node), true) = (node, state_timing)
             && let Some(mut device) = db
                 .get_mut(&self.config.device.device_oid())
-                .and_then(|device| device.device_authority_internal())
+                .and_then(|device| device.device_authority())
         {
             device.set_apdu_timing(
-                u32::try_from(node.apdu_timeout_ms).unwrap_or(u32::MAX),
+                u32::try_from(node.apdu_timeout_ms()).unwrap_or(u32::MAX),
                 u32::from(node.apdu_retries),
             );
         }
         BACnetServer::start_on_link(
             self.config,
             db,
-            Seat(self.seat, self.gate),
+            Seat(self.seat, self.gate, self.accepted_reinitialize),
             Some(self.clock_zone),
             self.configured_device_bindings,
         )
@@ -539,46 +602,31 @@ impl<T: TransportPort + 'static> SeatedServerBuilder<T> {
     }
 }
 
-impl<T: TransportPort + 'static> SeatedServerBuilder<T> {
-    /// The node's Device identity, which the server serves when the seat
-    /// carries the node's device settings (the endpoint's session gives
-    /// both).
-    #[doc(hidden)]
-    pub fn node_identity(mut self, identity: bacnet_objects::DeviceIdentity) -> Self {
+impl<T: TransportPort + 'static> crate::host::sealed::Sealed for SeatedServerBuilder<T> {}
+
+impl<T: TransportPort + 'static> crate::host::NodeSeatedServerBuilder for SeatedServerBuilder<T> {
+    fn node_identity(mut self, identity: bacnet_objects::DeviceIdentity) -> Self {
         self.node_identity = Some(identity);
         self
     }
 
-    /// Take nothing from the seat's queue until `gate` is sent or dropped:
-    /// the node finishes its own start first, and what arrives meanwhile
-    /// waits in the queue, which the node's ingress bounds (#2617). The
-    /// hold delays only the server's reading of its queue: its stop and
-    /// drop end its dispatch whether or not the node has let go.
-    #[doc(hidden)]
-    pub fn hold_requests_until(mut self, gate: oneshot::Receiver<()>) -> Self {
+    fn hold_requests_until(mut self, gate: oneshot::Receiver<()>) -> Self {
         self.gate = Some(gate);
         self
     }
 
-    /// Serve `oid`, the registered Network Port the node reserved and
-    /// published, for wildcard reads (#2617).
-    #[doc(hidden)]
-    pub fn node_registered_port(mut self, oid: ObjectIdentifier) -> Self {
+    fn node_registered_port(mut self, oid: ObjectIdentifier) -> Self {
         self.node_port = Some(oid);
         self
     }
 
-    /// Tell `observer` of each ReinitializeDevice the server accepts: the
-    /// node's source Audit records it (#2617).
-    #[doc(hidden)]
-    pub fn on_accepted_reinitialize(
-        mut self,
-        observer: super::reinitialize::EndpointReinitializeAudit,
-    ) -> Self {
-        self.config.accepted_reinitialize_audit = Some(observer);
+    fn on_accepted_reinitialize(mut self, observer: ReinitializeAudit) -> Self {
+        self.accepted_reinitialize = Some(observer);
         self
     }
+}
 
+impl<T: TransportPort + 'static> SeatedServerBuilder<T> {
     /// Take the node's device settings in place of the builder's, refusing
     /// any the builder set that differ from them (#2617). Whether the
     /// Device is to be given the node's timing: a stock one is, and a
@@ -594,7 +642,7 @@ impl<T: TransportPort + 'static> SeatedServerBuilder<T> {
         // The node accepts the smaller of its roles' largest APDUs
         // (Clause 12.11.18); the link's capacity bounds it further at start.
         self.config.device = identity.resolve(node.client_max_apdu_length)?;
-        self.config.cov_retry_timeout_ms = node.apdu_timeout_ms;
+        self.config.cov_retry_timeout_ms = node.apdu_timeout_ms();
         self.config.notification_retries = node.apdu_retries;
         Ok(state_timing)
     }
@@ -639,7 +687,7 @@ fn node_contradictions(
             "cov_retry_timeout_ms",
             config.cov_retry_timeout_ms,
             defaults.cov_retry_timeout_ms,
-            node.apdu_timeout_ms,
+            node.apdu_timeout_ms(),
         ),
         (
             "notification_retries",
@@ -682,13 +730,13 @@ fn node_contradictions(
             Some(u64::from(model.apdu_retries)),
         );
         let node_timing = (
-            Some(node.apdu_timeout_ms),
+            Some(node.apdu_timeout_ms()),
             Some(u64::from(node.apdu_retries)),
         );
         state_timing = declared == defaults;
         if state_timing {
             tracing::debug!(
-                apdu_timeout_ms = node.apdu_timeout_ms,
+                apdu_timeout_ms = node.apdu_timeout_ms(),
                 apdu_retries = node.apdu_retries,
                 "the database's Device declares the object model's default APDU timing: \
                      it is given the node's"
@@ -699,7 +747,7 @@ fn node_contradictions(
                     "a server on a node's seat serves the node's APDU_Timeout ({} ms) and \
                      Number_Of_APDU_Retries ({}): the database's Device declares others",
                 )
-                .with_values(node.apdu_timeout_ms, u64::from(node.apdu_retries)),
+                .with_values(node.apdu_timeout_ms(), u64::from(node.apdu_retries)),
             ));
         }
     }
@@ -722,6 +770,11 @@ mod tests;
 #[cfg(test)]
 #[path = "server_seat_node_tests.rs"]
 mod node_tests;
+
+/// A confirmed COV notification no client on the node took (#3029).
+#[cfg(test)]
+#[path = "server_seat_cov_tests.rs"]
+mod cov_tests;
 
 /// The server's share of the node's invoke IDs beside its client (#2617).
 #[cfg(test)]

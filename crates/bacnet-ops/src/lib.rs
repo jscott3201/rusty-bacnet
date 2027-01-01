@@ -12,8 +12,12 @@
 //!   `present-value[3]`, `72.5@8`);
 //! - [`format`](mod@format) and [`label`]: values as display text, and how objects
 //!   and properties are named;
+//! - [`quoted`]: a character string in double quotes, escaped as the
+//!   formatter shows it and the value grammar reads it back
+//!   (`"x\" -> \"safe"`);
 //! - [`limits`]: the global request-rate cap, the one-request-per-device
-//!   gate, rates per network and per-caller accounts;
+//!   gate, the turns of the devices behind one router, rates per network,
+//!   per-caller accounts, and requests to one device kept together;
 //! - [`client`](mod@client): [`Client`], the high-level client: its connect
 //!   builders ([`Client::bip`] and the others), and discovery over those
 //!   limits: devices ([`Discover`]) and the devices that hold an object
@@ -47,6 +51,10 @@
 //!   frame from the transport's frame tap ([`IAmArrivals`]), with its
 //!   arrival time and who put it on the link: the device, a forwarding
 //!   BBMD or a router;
+//! - [`sc_port`]: a BACnet/SC port's certificates on another device:
+//!   [`Device::sc_port`] finds their Files, then a certificate is staged,
+//!   the device's verdict read and the changes activated, each step its own
+//!   call;
 //! - [`sc_report`]: what a BACnet/SC TLS connection negotiated, decoded
 //!   once for every front end ([`Client::sc_link`]), with the note beside a
 //!   key-exchange policy that is not the default and the hint after a
@@ -57,30 +65,45 @@
 //!   managed COV subscription or poller per point however many listeners
 //!   share it.
 //!
+//! The modules with no I/O in them ([`decode`], [`format`](mod@format),
+//! [`label`], [`parse`], [`quoted`], and of [`write`](mod@write) the
+//! command [`Priority`] and what a write at one does) are the
+//! `bacnet-ops-core` crate (#2995), re-exported here at these paths: an
+//! application that can't build the client, such as one for WebAssembly,
+//! depends on that crate alone.
+//!
 //! The parts only the `bacnet` tool uses (the write-safety core, command
 //! classes and the BBMD survey) are the `bacnet-tool`
 //! crate (#2560).
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![forbid(unsafe_code)]
 
 pub mod arrival;
 pub mod client;
-pub mod decode;
 pub mod device;
 pub mod error;
 pub mod export;
-pub mod format;
 pub mod inventory;
-pub mod label;
 pub mod limits;
-pub mod octets;
-pub mod parse;
 pub mod raw;
 pub mod reading;
+pub mod sc_port;
 pub mod sc_report;
 pub mod target;
 pub mod watch;
 pub mod write;
+
+/// The I/O-free modules, which live in `bacnet-ops-core` (#2995) and are
+/// re-exported here whole, at the paths they always had.
+pub use bacnet_ops_core::{decode, format, label, parse, quoted};
+
+#[cfg(test)]
+mod codec_text_parity_tests;
+#[cfg(test)]
+mod format_alarms_tests;
+#[cfg(test)]
+mod format_logged_tests;
 
 pub use arrival::{IAmArrival, IAmArrivals};
 pub use client::{
@@ -105,6 +128,12 @@ pub use write::{
 /// `.into()`. The low-level client's type, re-exported so an application
 /// needs no direct `bacnet-client` dependency to name one.
 pub use bacnet_client::client::Station;
+
+/// How the low-level client's receive side ended ([`Client::receive_end`],
+/// #3160): a stop the host asked for, or an end that calls for the link to
+/// be opened again. The low-level client's type, re-exported as [`Station`]
+/// is.
+pub use bacnet_client::client::ReceiveEnd;
 
 /// Where a routed path's size limit comes from ([`RoutedPathStatus::source`]):
 /// the default, a limit set by hand, or one learned from a router's too-long

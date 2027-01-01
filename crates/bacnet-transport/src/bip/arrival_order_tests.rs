@@ -27,14 +27,14 @@ const STAMPS: bool = cfg!(any(
 
 fn held(arrival_stamp: Option<u128>, read: u64) -> Held {
     Held {
-        datagram: ReceivedDatagram {
+        received: Ok(ReceivedDatagram {
             len: 0,
             peer: SocketAddr::from((Ipv4Addr::LOCALHOST, 47808)),
             destination: IpAddr::V4(Ipv4Addr::LOCALHOST),
             arrival_index: None,
             os_group_delivery: None,
             arrival_stamp,
-        },
+        }),
         read,
     }
 }
@@ -50,6 +50,13 @@ fn the_arrival_stamp_decides_and_the_read_order_breaks_ties() {
     assert!(!held(early, 2).before(&held(early, 1)));
     assert!(held(None, 1).before(&held(late, 2)));
     assert!(!held(early, 2).before(&held(None, 1)));
+    // An error of a read has no time: it waits its turn too (#3161).
+    let failed = |read| Held {
+        received: Err(std::io::Error::other("failed")),
+        read,
+    };
+    assert!(held(late, 1).before(&failed(2)));
+    assert!(failed(1).before(&held(early, 2)));
 }
 
 /// A plain socket bound to `127.0.0.1` on a port the OS picks.

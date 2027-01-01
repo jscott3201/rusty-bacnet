@@ -92,7 +92,7 @@ class NotificationForwarderRegistrationTests(unittest.TestCase):
         )
 
     def test_refused_seeds_leave_nothing_pending(self) -> None:
-        server = BACnetServer(9873)
+        server = BACnetServer.bip(9873)
         server.add_notification_forwarder(1, "Full", recipients=[ALWAYS] * 32)
         # A 33rd destination is refused as a client's write would be.
         with self.assertRaises(BacnetProtocolError) as raised:
@@ -129,7 +129,7 @@ class NotificationForwarderServerTests(unittest.IsolatedAsyncioTestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.state = Path(directory.name) / "state"
-        self.server = BACnetServer(9871, interface="127.0.0.1", port=0)
+        self.server = BACnetServer.bip(9871, interface="127.0.0.1", port=0)
         self.server.add_notification_forwarder(
             1,
             "Forwarder",
@@ -150,7 +150,7 @@ class NotificationForwarderServerTests(unittest.IsolatedAsyncioTestCase):
 
         self.addAsyncCleanup(stop_server)
         self.address = await self.server.local_address()
-        self.client = BACnetClient(interface="127.0.0.1", port=0)
+        self.client = BACnetClient.bip(interface="127.0.0.1", port=0)
         await self.client.__aenter__()
 
         async def stop_client() -> None:

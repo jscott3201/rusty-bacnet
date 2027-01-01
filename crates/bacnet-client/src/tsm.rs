@@ -15,6 +15,7 @@ use std::sync::Arc;
 use tokio::sync::oneshot;
 
 mod ack_form;
+pub(crate) use ack_form::takes_complex as takes_complex_ack;
 mod final_segment;
 #[cfg(test)]
 pub(crate) use final_segment::TerminalResponseAdmission;
@@ -23,6 +24,8 @@ mod segmented_response;
 pub(crate) use segmented_response::SegmentedResponseAdmission;
 mod completion;
 mod coordinated;
+mod held;
+pub(crate) use held::HeldLeases;
 mod progress;
 use bacnet_endpoint_core::coordinator::LeaseToken;
 use coordinated::PendingRelease;
@@ -31,30 +34,38 @@ pub(crate) use coordinated::{
     SegmentedAckArrival,
 };
 use progress::TransactionShared;
-pub(crate) use progress::{ProgressReceiver, TransactionProgress};
+pub(crate) use progress::{ProgressReceiver, TransactionIdentity, TransactionProgress};
 
 /// The settings the TSM itself reads. A client makes them from its
 /// [`ClientConfig`](crate::client::ClientConfig) once, when it starts. The
 /// APDU timeout and retries a request waits by are not here: the request
-/// reads them from the client's configuration (#2896).
+/// reads them from the client's configuration (#2896). The one copy of the
+/// APDU timeout here, [`dropped_request_hold`](Self::dropped_request_hold),
+/// is for the TSM's own use: how long a dropped request's invoke ID is held
+/// (#3037).
 #[derive(Debug, Clone)]
 pub struct TsmConfig {
-    /// Segment timeout in milliseconds (default 6000). The TSM uses it when
-    /// it reassembles a segmented request that this client answers. A
-    /// client sets it from its
-    /// [`apdu_segment_timeout_ms`](crate::client::ClientConfig::apdu_segment_timeout_ms),
-    /// or from its APDU timeout when that is unset.
-    pub apdu_segment_timeout_ms: u64,
+    /// Segment timeout (default 6 s). The TSM uses it when it reassembles
+    /// a segmented request that this client answers. A client sets it from
+    /// its [`requests`](crate::client::ClientConfig::requests): the segment
+    /// timeout in force there.
+    pub segment_timeout: std::time::Duration,
     /// See [`ClientConfig::accept_complex_ack_for_simple_services`](crate::client::ClientConfig::accept_complex_ack_for_simple_services)
     /// (default `false`).
     pub accept_complex_ack_for_simple_services: bool,
+    /// How long the invoke ID of a request its caller dropped stays leased
+    /// once the request has ended (default 6 s, #3037): a client sets it to
+    /// the APDU timeout in force in its
+    /// [`requests`](crate::client::ClientConfig::requests).
+    pub dropped_request_hold: std::time::Duration,
 }
 
 impl Default for TsmConfig {
     fn default() -> Self {
         Self {
-            apdu_segment_timeout_ms: 6000,
+            segment_timeout: std::time::Duration::from_secs(6),
             accept_complex_ack_for_simple_services: false,
+            dropped_request_hold: std::time::Duration::from_secs(6),
         }
     }
 }
@@ -144,6 +155,15 @@ fn remote_failure(
         RemoteError::Error { class, code } => Err(Error::with_detail(class, code, detail)),
         _ => Err(Error::Remote(error)),
     }
+}
+
+/// [`Error::ReceiveEnded`](bacnet_types::error::Error::ReceiveEnded): the
+/// client's receive side ended without a stop (#3160). Out of line, as only
+/// the cold paths of that end build it.
+#[cold]
+#[inline(never)]
+pub(crate) fn receive_ended(sent: bool) -> bacnet_types::error::Error {
+    bacnet_types::error::Error::ReceiveEnded { sent }
 }
 
 /// The error a [`TsmResponse::Failed`] holds, taken out of its box here
@@ -289,15 +309,27 @@ pub struct Tsm {
     /// The coordinator a new transaction leases from: `coordinator` itself,
     /// except while the node this client is seated on restricts initiation
     /// (DeviceCommunicationControl), while the client's requests are its
-    /// node's to audit (source Audit), and once its seat has closed (#2617).
-    /// Registration reads only this, so neither costs a request anything it
-    /// didn't already check; `restricted` and `diverted` say, on the cold
-    /// path of a refused registration, which emptied it.
+    /// node's to audit (source Audit) or it records its requests (#3149),
+    /// once its seat has closed (#2617), once the client stopped (#2637),
+    /// and once its receive side ended (#3160). Registration reads only
+    /// this, so
+    /// none costs a request anything it didn't already check; `stopped`,
+    /// `receive_end`, `restricted` and `diverted` say, on the cold path of
+    /// a refused registration, which emptied it.
     leasing: Option<Arc<bacnet_endpoint_core::coordinator::OutboundTransactionCoordinator>>,
     /// The node restricts initiation (DeviceCommunicationControl).
     restricted: bool,
-    /// The client's registrations go to its node's source Audit.
+    /// The client's registrations go to its cold path: to its node's
+    /// source Audit, or, for a client that records its requests (#3149),
+    /// to be registered there, where the request's watch is told.
     diverted: bool,
+    /// The client has stopped, or is stopping (#2637): no transaction is
+    /// registered again.
+    stopped: bool,
+    /// How the client's receive side ended, other than by a stop of the
+    /// client or of its node (#3160): no answer can arrive, so no
+    /// transaction is registered again, and a refusal says why.
+    receive_end: Option<crate::client::ReceiveEnd>,
     /// The task reassembling the segmented requests this client answers,
     /// once the first came (#2646). Only the cold branches of the dispatch,
     /// `stop`, the drop and a closing seat touch it.
@@ -309,7 +341,7 @@ impl Tsm {
     /// The segment timeout this client's transfers use, which the
     /// reassembly of segmented requests takes when it starts (#2646).
     pub(crate) fn segment_timeout(&self) -> std::time::Duration {
-        std::time::Duration::from_millis(self.config.apdu_segment_timeout_ms)
+        self.config.segment_timeout
     }
 
     // Inlined into each registration, as it was when one body registered
@@ -624,6 +656,21 @@ impl Tsm {
             .expect("pending transaction exists");
         self.release_pending(pending, PendingRelease::Release);
         SegmentTimerExpiration::TimedOut
+    }
+
+    /// Whether the device has begun a segmented answer to `owner`'s
+    /// transaction: a segment of it was taken, so the request reached the
+    /// device, also when that answer was given up since
+    /// ([`reset_segmented_response`](Self::reset_segmented_response)).
+    pub(crate) fn answer_has_begun(
+        &self,
+        source_mac: &[u8],
+        invoke_id: u8,
+        owner: &TransactionOwner,
+    ) -> bool {
+        let key = (MacAddr::from_slice(source_mac), invoke_id);
+        (self.pending.get(&key))
+            .is_some_and(|pending| pending.owner.same_as(owner) && pending.segment_generation > 0)
     }
 
     pub(crate) fn owner_is_current(

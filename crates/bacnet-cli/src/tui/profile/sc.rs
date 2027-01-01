@@ -6,7 +6,7 @@ use crate::transport::{
     DEFAULT_SC_CONNECT_TIMEOUT_MS, check_sc_connect_timeout, parse_sc_device_uuid_arg,
     parse_sc_vmac_arg, same_hub_url,
 };
-use bacnet_ops::octets::{hex, hex_sep};
+use bacnet_ops::format::sc_port::{uuid_text, vmac_text};
 use bacnet_transport::sc::{
     ScAuthenticationPolicy, ScHubKeyPins, ScHubNameCheck, ScKeyExchangePolicy, ScKeyPin,
     ScPeerChainLimit, ScReconnectConfig,
@@ -312,6 +312,43 @@ impl HubKeyPins {
     fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    /// Pins from their texts, as a profile's `hub_key_pins` is read: each
+    /// by the `--sc-hub-key-pin` parser, then the set by the transport's
+    /// rules (at most 8, none twice). The TUI's profile editor reads its
+    /// field through here too (#2903), so the two accept the same lists.
+    pub(crate) fn parse<'a>(
+        pins: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Self, KeyPinsRefusal> {
+        let pins = pins
+            .into_iter()
+            .enumerate()
+            .map(|(index, pin)| {
+                crate::transport::parse_sc_key_pin_arg(pin)
+                    .map_err(|why| KeyPinsRefusal::Pin { index, why })
+            })
+            .collect::<Result<Vec<ScKeyPin>, KeyPinsRefusal>>()?;
+        ScHubKeyPins::new(pins)
+            .map(Self)
+            .map_err(|refusal| KeyPinsRefusal::Set(refusal.to_string()))
+    }
+}
+
+/// Why [`HubKeyPins::parse`] refused a list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum KeyPinsRefusal {
+    /// The pin at `index`, counting from 0, is not one: the parser's words.
+    Pin { index: usize, why: String },
+    /// The pins together break the transport's rules for the set.
+    Set(String),
+}
+
+impl fmt::Display for KeyPinsRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Pin { why, .. } | Self::Set(why) => f.write_str(why),
+        }
+    }
 }
 
 impl Serialize for HubKeyPins {
@@ -322,14 +359,8 @@ impl Serialize for HubKeyPins {
 
 impl<'de> Deserialize<'de> for HubKeyPins {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let pins = Vec::<String>::deserialize(deserializer)?
-            .iter()
-            .map(|pin| crate::transport::parse_sc_key_pin_arg(pin))
-            .collect::<Result<Vec<ScKeyPin>, String>>()
-            .map_err(serde::de::Error::custom)?;
-        ScHubKeyPins::new(pins)
-            .map(Self)
-            .map_err(serde::de::Error::custom)
+        let pins = Vec::<String>::deserialize(deserializer)?;
+        Self::parse(pins.iter().map(String::as_str)).map_err(serde::de::Error::custom)
     }
 }
 
@@ -404,9 +435,10 @@ impl Sc {
                 return Err(format!("{label} path is required"));
             }
         }
-        if self.min_interval_ms > bacnet_client::client::MAX_MIN_REQUEST_INTERVAL_MS {
+        if self.min_interval_ms > crate::args::MAX_MIN_INTERVAL_MS {
             return Err("min_interval_ms must be at most 3600000".into());
         }
+        crate::args::check_timeout_ms(self.timeout_ms)?;
         Ok(())
     }
 
@@ -548,22 +580,13 @@ impl DeviceUuid {
 
 impl fmt::Display for Vmac {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&hex_sep(&self.0, ":"))
+        f.write_str(&vmac_text(&self.0))
     }
 }
 
 impl fmt::Display for DeviceUuid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let b = &self.0;
-        write!(
-            f,
-            "{}-{}-{}-{}-{}",
-            hex(&b[..4]),
-            hex(&b[4..6]),
-            hex(&b[6..8]),
-            hex(&b[8..10]),
-            hex(&b[10..])
-        )
+        f.write_str(&uuid_text(&self.0))
     }
 }
 

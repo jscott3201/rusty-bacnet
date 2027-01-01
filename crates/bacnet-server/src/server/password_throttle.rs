@@ -12,6 +12,10 @@
 //! wrong-password refusal: its timing can tell that the throttle is active,
 //! never anything about the password. A service with no configured password
 //! has nothing to guess and is never throttled.
+//!
+//! A source is what request admission's per-peer share counts (#2936,
+//! #2954): the verified certificate of a direct BACnet/SC peer making its
+//! own request, and for every other request the address it claims.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -19,11 +23,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use bacnet_encoding::npdu::NpduAddress;
+use bacnet_transport::port::TransportProvenance;
 use bacnet_types::error::Error;
 use bacnet_types::sync::MutexExt;
 
 use super::dcc_disable_rate::{Credit, Rate};
-use super::request_peer::{CanonicalRequester, canonical_requester};
+use super::request_peer::{CanonicalRequester, admission_requester};
 use super::{BipServerBuilder, ServerBuilder, TransportPort, runtime_clock};
 use crate::handlers::device_mgmt::{PasswordRefusal, password_matches};
 
@@ -63,6 +68,15 @@ impl PasswordFailureLimit {
 ///
 /// The defaults let a source make 5 wrong guesses at once and then one a
 /// minute, and the whole server 50 at once and then one every 6 seconds.
+///
+/// **What a source is.** A direct BACnet/SC peer making its own request is
+/// its verified leaf certificate, the principal request admission counts
+/// (`ScPrincipal`: the SHA-256 of the certificate, so a renewed
+/// certificate is a new source). Its bucket follows the certificate across
+/// VMACs and reconnections, and a new VMAC opens no fresh one. Every other
+/// source is the address the request claims: the link address, a
+/// hub-relayed BACnet/SC VMAC, or the routed source of a request a router
+/// forwarded, a direct BACnet/SC router included.
 ///
 /// **Forged addresses can lock an operator out.** Source addresses are
 /// claims anyone on the network can forge, so per-source buckets alone
@@ -180,19 +194,20 @@ impl PasswordGuard {
     }
 
     /// Check `supplied` against `configured` for a request from link
-    /// address `source_mac`, or from `source` when a router relayed it.
-    /// No configured password admits every request, unthrottled.
+    /// address `source_mac`, or from `source` when a router relayed it,
+    /// that arrived with `provenance`. No configured password admits every
+    /// request, unthrottled.
     pub(crate) fn check(
         &self,
         configured: Option<&str>,
         supplied: Option<&str>,
-        source_mac: &[u8],
-        source: Option<&NpduAddress>,
+        (source_mac, source): (&[u8], Option<&NpduAddress>),
+        provenance: &TransportProvenance,
     ) -> Result<(), PasswordRefusal> {
         let Some(expected) = configured else {
             return Ok(());
         };
-        let key = canonical_requester(source_mac, source);
+        let key = source_key(source_mac, source, provenance);
         // No await while the table is held. Taken poisoned or not: every
         // update is a single field write that a later refill repairs.
         let mut table = self.table.locked();
@@ -268,6 +283,21 @@ impl PasswordGuard {
     pub(crate) fn sources(&self) -> usize {
         self.table.locked().sources.len()
     }
+}
+
+/// The source a password check is charged to: request admission's key, so
+/// a direct BACnet/SC peer making its own request is its verified
+/// certificate whatever VMAC it claims, and every other request its
+/// claimed source (#2954). Out of line, so that the certificate case stays
+/// off the two services' own paths and the helpers every request shares
+/// gain no inlined caller here (#2817, #2913); not `#[cold]` (#2820).
+#[inline(never)]
+fn source_key(
+    source_mac: &[u8],
+    source: Option<&NpduAddress>,
+    provenance: &TransportProvenance,
+) -> CanonicalRequester {
+    admission_requester(source_mac, source, provenance)
 }
 
 impl<T: TransportPort + 'static> super::BACnetServer<T> {

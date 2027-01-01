@@ -13,21 +13,21 @@ use ratatui::crossterm::event::KeyCode;
 use super::site::{ClientLimits, Quirks, Server, Site};
 use super::writes::*;
 use super::*;
-use crate::tui::app::safety::Modal;
+use crate::tui::app::safety::{CONFIRM_GUARD, Modal};
 use crate::tui::profile::Safety;
-use crate::tui::safety::ledger::{Entry, Ledger, State};
+use crate::tui::safety::ledger::{Entry, Ledger, State, VERSION};
 use crate::tui::safety::{Outcome, SafetyCommand, SafetyEvent, Stored};
 use crate::tui::worker::write::STALE;
 use crate::tui::worker::{EVENT_CHANNEL_CAPACITY, EventSink};
 
 /// A ledger file holding `entries`, as an earlier run left it.
-fn leave_ledger(dir: &Path, entries: &[Entry]) {
-    let file = serde_json::json!({ "version": 1, "entries": entries });
+pub(super) fn leave_ledger(dir: &Path, entries: &[Entry]) {
+    let file = serde_json::json!({ "version": VERSION, "entries": entries });
     std::fs::write(dir.join("ledger.json"), file.to_string()).unwrap();
 }
 
 /// AO:1 commanded to 42 at priority 8 by an earlier run, in `state`.
-fn earlier(state: State) -> Entry {
+pub(super) fn earlier(state: State) -> Entry {
     Entry {
         id: 1,
         run: "earlier-run".into(),
@@ -123,6 +123,33 @@ async fn the_worker_refuses_a_batch_naming_one_property_twice() {
         2,
         "names its targets"
     );
+    site.stop().await;
+}
+
+/// A batch with an element and the whole of one array is refused before
+/// anything is written, in either order (#2988): one ledger entry would
+/// take both before the device answered either.
+#[tokio::test(start_paused = true)]
+async fn a_batch_with_an_element_and_its_whole_array_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut site = lab(dir.path(), Safety::default(), Server::lab(100, LAB)).await;
+    arm(&mut site).await;
+    let how = "multi-state-value 1 state-text appears as an element and as the whole array";
+    for line in [
+        "writem 100 msv:1 state-text[2] \"Q\" msv:1 state-text \"A\"",
+        "writem 100 msv:1 state-text \"A\" msv:1 state-text[2] \"Q\"",
+    ] {
+        site.press(KeyCode::Char(':')).await;
+        super::type_text(&mut site.app, line);
+        site.press(KeyCode::Enter).await;
+        site.pump_events_until(|event| {
+            matches!(event, WorkerEvent::Safety(SafetyEvent::Refused { reason, .. })
+                if reason.contains(how))
+        })
+        .await;
+    }
+    assert_eq!(writes_sent(&site), 0);
+    assert!(site.app.safety.ledger.is_empty());
     site.stop().await;
 }
 
@@ -345,11 +372,16 @@ async fn a_send_cut_short_by_a_crash_is_recorded_as_unknown() {
 }
 
 /// After a restart nothing has been discovered yet: revert finds the
-/// device first rather than failing.
+/// device first rather than failing. A T1 change of one's own, so on the
+/// ledger's light `y`, with no armed session (#2968).
 #[tokio::test(start_paused = true)]
 async fn revert_after_a_restart_finds_the_device_first() {
     let dir = tempfile::tempdir().unwrap();
-    leave_ledger(dir.path(), &[earlier(State::Applied)]);
+    let t1 = Entry {
+        priority: Some(12),
+        ..earlier(State::Applied)
+    };
+    leave_ledger(dir.path(), &[t1]);
     let options = options(dir.path(), Safety::default(), false);
     let mut site = Site::start_with_options(
         vec![Server::lab(100, LAB)],
@@ -360,10 +392,11 @@ async fn revert_after_a_restart_finds_the_device_first() {
     site.pump_until(|app| app.safety.policy.is_some()).await;
     assert!(matches!(modal(&site.app), Some(Modal::Ledger { .. })));
     site.press(KeyCode::Char('R')).await;
+    advance(&mut site.app, CONFIRM_GUARD);
     site.press(KeyCode::Char('y')).await;
     site.pump_until(|app| app.safety.ledger.is_empty() && app.safety.pending.is_none())
         .await;
     assert_eq!(writes_sent(&site), 1);
-    assert_eq!(slot(&site, 8).await, PropertyValue::Null);
+    assert_eq!(slot(&site, 12).await, PropertyValue::Null);
     site.stop().await;
 }

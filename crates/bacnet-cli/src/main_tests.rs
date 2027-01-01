@@ -59,7 +59,8 @@ fn run_guarded(args: &'static [&'static str]) -> (std::process::ExitCode, bool) 
 }
 
 /// A refused one-shot never reaches runtime, tracing or transport
-/// setup, so nothing can go on the wire (#972).
+/// setup, so nothing can go on the wire (#972). A write or writem without
+/// `--profile` is refused there too, whatever else it is given (#2979).
 #[test]
 fn a_refused_one_shot_never_reaches_the_network() {
     let refused = std::process::ExitCode::from(guard::EXIT_REFUSED);
@@ -76,10 +77,6 @@ fn a_refused_one_shot_never_reaches_the_network() {
             "warmstart",
         ],
         &["bacnet", "--json", "--yes", "control", "10.0.0.1", "enable"],
-    ] {
-        assert_eq!(run_guarded(args), (refused, false), "{args:?}");
-    }
-    for args in [
         &[
             "bacnet",
             "write",
@@ -88,7 +85,22 @@ fn a_refused_one_shot_never_reaches_the_network() {
             "pv",
             "1",
             "--allow-write",
-        ][..],
+        ],
+        &[
+            "bacnet",
+            "--allow-write",
+            "--yes",
+            "--accept-tier",
+            "t3",
+            "wpm",
+            "10.0.0.1",
+            "av:1",
+            "pv=1",
+        ],
+    ] {
+        assert_eq!(run_guarded(args), (refused, false), "{args:?}");
+    }
+    for args in [
         &[
             "bacnet",
             "--allow-write",
@@ -96,9 +108,8 @@ fn a_refused_one_shot_never_reaches_the_network() {
             "reinit",
             "10.0.0.1",
             "warmstart",
-        ],
+        ][..],
         &["bacnet", "read", "10.0.0.1", "av:1", "pv"],
-        &["bacnet", "--allow-write", "wpm", "10.0.0.1", "av:1", "pv=1"],
         &["bacnet", "tui"],
     ] {
         assert_eq!(
@@ -107,6 +118,24 @@ fn a_refused_one_shot_never_reaches_the_network() {
             "{args:?}"
         );
     }
+}
+
+/// A write refused once it was planned comes back from the network path
+/// as a [`guard::Refusal`], and exits as one (#2979); any other error is
+/// still the caller's to report.
+#[test]
+fn a_refusal_from_the_network_path_exits_as_a_refusal() {
+    let refusal = || {
+        let message = "write is a T2 change; nothing was sent".to_string();
+        let reason = guard::Reason::TierNotAccepted;
+        let class = Some(bacnet_tool::class::Class::Write);
+        guard::Refusal::because(reason, "write", class, vec!["--accept-tier t2"], message)
+    };
+    let read = || one_shot(&["bacnet", "--json", "read", "10.0.0.1", "av:1", "pv"]);
+    let status = dispatch(read(), &mut Piped, |_| Err(Box::new(refusal()))).unwrap();
+    assert_eq!(status, std::process::ExitCode::from(guard::EXIT_REFUSED));
+    let failed = dispatch(read(), &mut Piped, |_| Err("no route".into()));
+    assert_eq!(failed.unwrap_err().to_string(), "no route");
 }
 
 /// A format the command doesn't print is a usage error (status 2) before
@@ -186,7 +215,7 @@ async fn a_bip6_address_target_resolves_to_the_vmac_there() {
     let mut server = Bip6Transport::new(Ipv6Addr::LOCALHOST, 0, Some(1234));
     let _server_rx = server.start().await.unwrap();
     let port = server.local_address().unwrap().port();
-    let mut client = BACnetClient::bip6_builder()
+    let client = BACnetClient::bip6_builder()
         .interface(Ipv6Addr::LOCALHOST)
         .port(0)
         // An instance VMAC: a random one needs a multicast probe at start,
@@ -243,6 +272,12 @@ fn a_fatal_error_reports_with_display_and_its_sources() {
     );
     let held = bacnet_types::error::Error::Transport(std::io::Error::other("denied"));
     assert_eq!(reported(&held), "Error: transport error: denied\n");
+    // What a peer put in a source can't drive the terminal (#2909).
+    let hostile = Outer(std::io::Error::other("\u{1b}[2J\u{202e}gone"));
+    assert_eq!(
+        reported(&hostile),
+        "Error: could not open the store: \\u{1b}[2J\\u{202e}gone\n"
+    );
 }
 
 /// A broadcast refused on a loopback interface names the CLI's own option,

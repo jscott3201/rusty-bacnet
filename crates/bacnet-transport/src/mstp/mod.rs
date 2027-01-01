@@ -30,7 +30,6 @@ use bacnet_types::error::{Error, Refusal};
 pub use bacnet_mstp_codec as codec;
 mod adapter;
 mod diagnostics;
-mod echo;
 mod execution;
 pub mod monitor;
 mod queues;
@@ -233,7 +232,7 @@ pub const HOST_REPLY_TIMEOUT: std::time::Duration =
     std::time::Duration::from_nanos(bacnet_mstp_core::MAX_REPLY_TIMEOUT.as_nanos());
 
 /// The baud rate a host tool joins a trunk at unless told otherwise: 38,400.
-/// The `bacnet` CLI's `--mstp-baud`, the Python bindings' `mstp_baud` and
+/// The `bacnet` CLI's `--mstp-baud`, the Python bindings' `baud` and
 /// `bacnet_ops::Client::mstp` all start from it.
 ///
 /// Clause 9.2.3 makes 9600 and 38,400 the two rates every node supports.

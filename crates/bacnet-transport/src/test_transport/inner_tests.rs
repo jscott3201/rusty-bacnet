@@ -133,9 +133,7 @@ fn a_network_port_lease_goes_to_whoever_reported_the_port() {
     let mut outer = TestTransport::builder()
         .inner(TestTransport::builder().normal_bip(endpoint).build())
         .build();
-    outer
-        .retain_network_port_lease_internal(Arc::clone(&lease))
-        .unwrap();
+    outer.retain_network_port_lease(Arc::clone(&lease)).unwrap();
     assert_eq!(Arc::strong_count(&lease), 2);
     drop(outer);
     assert_eq!(Arc::strong_count(&lease), 1);
@@ -143,19 +141,13 @@ fn a_network_port_lease_goes_to_whoever_reported_the_port() {
     // The test transport reported it: it holds the lease itself, until a
     // stop (even a failing one) or the drop releases it.
     let mut outer = TestTransport::builder().normal_bip(endpoint).build();
-    outer
-        .retain_network_port_lease_internal(Arc::clone(&lease))
-        .unwrap();
+    outer.retain_network_port_lease(Arc::clone(&lease)).unwrap();
     assert_eq!(Arc::strong_count(&lease), 2);
     drop(outer);
 
     // No port anywhere: refused, and nobody keeps the lease.
     let mut outer = TestTransport::builder().inner(TestTransport::new()).build();
-    assert!(
-        outer
-            .retain_network_port_lease_internal(Arc::clone(&lease))
-            .is_err()
-    );
+    assert!(outer.retain_network_port_lease(Arc::clone(&lease)).is_err());
     assert_eq!(Arc::strong_count(&lease), 1);
 }
 
@@ -301,8 +293,10 @@ async fn a_fresh_channel_each_start_closes_when_the_link_stops() {
     assert_eq!(&first.recv().await.unwrap().npdu[..], &[1]);
 
     // Stopping drops the handle's sender; the receiver closes once the test
-    // drops its own clone.
+    // drops its own clone. The link reads as closed on purpose (#3160).
+    assert!(!transport.closed_on_purpose());
     transport.stop().await.unwrap();
+    assert!(transport.closed_on_purpose());
     assert!(handle.inbound().is_none());
     drop(tx);
     assert!(first.recv().await.is_none());
@@ -310,7 +304,9 @@ async fn a_fresh_channel_each_start_closes_when_the_link_stops() {
     // A second start makes a new channel; abort closes it too.
     let mut second = transport.start().await.unwrap();
     assert!(handle.inbound().is_some());
+    assert!(!transport.closed_on_purpose(), "a start opens it again");
     transport.abort();
+    assert!(transport.closed_on_purpose());
     assert!(handle.inbound().is_none());
     assert!(second.recv().await.is_none());
     assert_eq!(handle.starts(), 2);
@@ -497,8 +493,7 @@ fn a_b_ipv6_port_lease_is_held_where_the_port_is() {
     };
     let lease = Arc::new(());
     let mut own = TestTransport::builder().bip6_port(port()).build();
-    own.retain_network_port_lease_internal(Arc::clone(&lease))
-        .unwrap();
+    own.retain_network_port_lease(Arc::clone(&lease)).unwrap();
     assert_eq!(Arc::strong_count(&lease), 2);
     drop(own);
     assert_eq!(Arc::strong_count(&lease), 1);
@@ -507,9 +502,7 @@ fn a_b_ipv6_port_lease_is_held_where_the_port_is() {
         .inner(TestTransport::builder().bip6_port(port()).build())
         .build();
     assert!(outer.bip6_port().is_some());
-    outer
-        .retain_network_port_lease_internal(Arc::clone(&lease))
-        .unwrap();
+    outer.retain_network_port_lease(Arc::clone(&lease)).unwrap();
     assert_eq!(Arc::strong_count(&lease), 2);
 }
 
@@ -588,4 +581,49 @@ async fn forward_first_puts_the_frame_on_the_link_before_the_hook_and_controls()
         .build();
     assert!(bare.send_broadcast(&[1]).await.is_err());
     assert_eq!(bare.sent().len(), 1);
+}
+
+/// A BACnet/SC view lent to the builder is the transport's, the very one,
+/// before an inner transport's; with none lent, the inner's answers.
+#[test]
+fn a_lent_sc_view_is_the_transport_s() {
+    use bacnet_types::enums::ScHubConnectorState;
+    use bacnet_types::sc_port::{ScPortSettings, ScPortStatus};
+
+    struct View;
+    impl ScPortStatus for View {
+        fn hub_connector_state(&self) -> ScHubConnectorState {
+            ScHubConnectorState::NO_HUB_CONNECTION
+        }
+        fn vmac(&self) -> Option<[u8; 6]> {
+            None
+        }
+        fn settings(&self) -> Option<ScPortSettings> {
+            None
+        }
+    }
+    let lent: Arc<dyn ScPortStatus> = Arc::new(View);
+    let own = TestTransport::builder()
+        .sc_port_status(Arc::clone(&lent))
+        .build();
+    assert!(Arc::ptr_eq(&own.sc_port_status().unwrap(), &lent));
+    assert!(TestTransport::builder().build().sc_port_status().is_none());
+    let outer = TestTransport::builder()
+        .inner(
+            TestTransport::builder()
+                .sc_port_status(Arc::clone(&lent))
+                .build(),
+        )
+        .build();
+    assert!(Arc::ptr_eq(&outer.sc_port_status().unwrap(), &lent));
+    let other: Arc<dyn ScPortStatus> = Arc::new(View);
+    let both = TestTransport::builder()
+        .sc_port_status(Arc::clone(&other))
+        .inner(
+            TestTransport::builder()
+                .sc_port_status(Arc::clone(&lent))
+                .build(),
+        )
+        .build();
+    assert!(Arc::ptr_eq(&both.sc_port_status().unwrap(), &other));
 }

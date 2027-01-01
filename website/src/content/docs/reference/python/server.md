@@ -4,7 +4,7 @@ description: "BACnetServer, its policies and counters, and ScHub, generated from
 ---
 
 :::note[On `dev` after the release]
-This page is generated from the type stub on the `dev` branch and tracks the next release, so it can list classes, methods and keywords merged after v0.16.0 that the released wheel doesn't have. The [v0.16.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.16.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
+This page is generated from the type stub on the `dev` branch and tracks the next release, so it can list classes, methods and keywords merged after v0.17.0 that the released wheel doesn't have. The [v0.17.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.17.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
 :::
 
 The server, its policies and counters, and the BACnet/SC hub. The [Python reference](/rusty-bacnet/reference/python/) lists every group. Each page opens with its main classes, then the other classes, the dictionaries (`TypedDict`) and the type aliases, in stub order.
@@ -15,35 +15,34 @@ The server, its policies and counters, and the BACnet/SC hub. The [Python refere
 
 BACnet server that hosts objects and responds to client requests.
 
-For SC, sc\_ca\_cert, sc\_client\_cert, and sc\_client\_key must be nonempty
-paths; omission, None, or empty strings raise ValueError at construction.
-Their None defaults preserve non-SC use and positional layout only.
-start() loads the explicit site CA and operational cert/key, each file read
-up to 1 MiB, before dialing or draining registrations. Local TLS
-configuration errors, a larger file included, raise RuntimeError;
-repair the files and retry on the same server. So does any other refused
-start: a `registered_network_port` that names no Network Port or
-differs from the transport's, an SC hub that refuses the dial, a Device
+Made by its link's constructor: `BACnetServer.bip(...)` (BACnet/IP),
+`BACnetServer.ipv6(...)` (BACnet/IPv6), `BACnetServer.sc(...)`
+(BACnet/SC) or `BACnetServer.mstp(...)` (BACnet MS/TP);
+`BACnetServer(...)` itself raises TypeError. A device on a
+`BACnetRouter` is a `BACnetNode.router(...)`. Every argument but
+`device_instance` is a keyword. Each constructor takes its link's
+keywords, those of `BACnetNode`'s constructor for the same link with
+the same defaults, and a keyword of another link is a TypeError. It
+checks them and opens nothing: `start()` opens the link.
+
+A refused start gives the registrations back, so repair the cause and
+start the same server again: a TLS file that can't be used
+(RuntimeError), a serial port that doesn't open, a
+`registered_network_port` that names no Network Port or differs from
+the link's, an SC hub that refuses the dial, a Device
 that cannot be prepared (#2748), and a refusal inside the Rust server's
 own startup, such as a transport that will not bind (#2752). Only a
 cancel that lands once the registrations are in the Rust server's
-builder drops them: an SC dial and a router lookup wait before that
-hand-off, while a B/IP, B/IPv6 or MS/TP start hands them over at once.
+builder drops them: an SC dial waits before that hand-off, while a
+B/IP, B/IPv6 or MS/TP start hands them over at once.
 
 Every `add_*` builder checks its object at the call (#2711, #2748):
 instance 4194303 raises BacnetError; an identifier or name the Device or
 an earlier registration already has raises ValueError. A repeated
 identifier is refused, not replaced: register each object once.
 
-SC also requires keyword-only sc\_device\_uuid: exactly 16 bytes, not all zero,
-copied at construction. Missing, None, wrong length, or all-zero values
-raise ValueError after credential-presence validation, before file/network I/O.
-Provision before deployment and durably reuse the same UUID for the device's
-lifetime. No generation, persistence, change detection, or version/variant
-enforcement is provided. Non-SC transports ignore this option.
-
-Segmentation defaults to SEGMENTED\_BOTH, as the Rust server's and the
-endpoints' do (#2617); `segmentation_supported=Segmentation.NO_SEGMENTATION`
+Segmentation defaults to SEGMENTED\_BOTH, as the Rust server's and a
+node's do (#2617); `segmentation_supported=Segmentation.NO_SEGMENTATION`
 keeps every request and answer to one APDU. While it segments,
 apdu\_segment\_timeout\_ms must be positive; it supplies Device
 APDU\_SEGMENT\_TIMEOUT, response SegmentACK waits, and the 4\*Tseg receive
@@ -54,68 +53,175 @@ no-progress resource limit aborts abandoned request transfers with OTHER.
 no object may have it, so it, or anything larger, raises ValueError at
 construction (#2171).
 
-`await endpoint.server()` returns this class too (#2617): the server
-the endpoint's session runs on the endpoint's one address, with its
-objects and the endpoint's server keywords. Its runtime calls work as
-here. Its `start()` and `stop()` raise RuntimeError, since the
-endpoint starts it and the endpoint's `close()` stops it, after which
-its calls raise RuntimeError too; so do its `add_*` and `configure_*`
-calls, since the endpoint configures it before its start.
+`node.server` is a server of this class on a `BACnetNode`'s link
+(#2617), on the node's one address, with the server keywords of the
+node's constructor. Its `add_*`, `configure_*` and runtime calls work
+as here. Its `start()` and `stop()` raise RuntimeError: the node's
+`start()` starts it and the node's `close()` stops it.
 
 Usage:
 
 ```python
-server = BACnetServer(device_instance=1234, device_name="My Device")
+server = BACnetServer.bip(1234, device_name="My Device")
 server.add_analog_input(1, "Temperature", units=62)
 await server.start()
 ```
 
-For B/IP, `interface` accepts an IPv4 literal or the exact OS interface
-name (the adapter friendly name on Windows), resolved once, at
-construction, to one usable IPv4 address; `broadcast_address` is not
-derived from it. See "Selecting an interface" in docs/python-api.md.
+The keywords every link shares:
+
+`mutation_policy` (default `"permissive"`): who may
+change the server's objects. `"permissive"` lets every peer,
+`"deny_all"` none, COV subscriptions included, and a callable
+decides each mutation from its `MutationContext`. `"read_only"`
+(#2617) refuses every write, create, delete, list change, file write
+and WriteGroup Channel write and answers the three COV subscription
+services: the stance of the Rust `read_only_server()`. It leaves
+time synchronization to `time_sync_policy`; `{"enabled": False}`
+there keeps peers off the clock too. Any other string raises
+ValueError, any other type TypeError.
+
+`dcc_password` and `reinit_password` hold 1 to 20 characters; a
+longer one (#2060) or an empty one (#2094) raises ValueError here.
+None configures no password. `reinit_password` needs
+`on_reinitialize`: without a handler every ReinitializeDevice is
+refused before its password is compared, so `start()` raises
+BacnetError naming both.
+
+`password_throttle` (default None: the defaults): a
+`PasswordThrottle` dict for the throttle on wrong `dcc_password`
+and `reinit_password` guesses (#2915), which is always on. A source
+out of guesses gets PASSWORD\_FAILURE for the right password too until
+a token comes back. A key it doesn't have, or a value of the wrong
+type, raises TypeError; a negative or oversized integer OverflowError;
+a value out of range ValueError.
+
+`protocol_revision` (default 22): the
+Protocol\_Revision the device claims, 22, 23 or 24 (#2846). The
+Device's Protocol\_Revision reads it, and
+Protocol\_Object\_Types\_Supported has the length that revision gives it:
+63 bits at 22 and 23, 65 at 24. An `add_*` call for something a
+later revision added raises ValueError naming the revision to claim:
+`add_color` and `add_color_temperature`, and a lighting output's
+trim and colour keywords, need `protocol_revision=24`. Any other
+integer raises ValueError naming the three.
+
+`on_reinitialize` (default None): carry out ReinitializeDevice
+(#1566). It is called with a `ReinitializeRequest` once a request
+has passed its password and state checks, while the server holds its
+object database, so it must return at once: no awaiting, no blocking,
+and no other `rusty_bacnet` call (one would raise RuntimeError).
+That check sees only its own thread: never wait on the event loop or
+another thread from it (`run_coroutine_threadsafe(...).result()`,
+`Thread.join`, any future's `.result()`), which deadlocks the
+server. An `async def` handler is answered SERVICES / OTHER. Return
+None or True to accept, False to refuse with SERVICES /
+SERVICE\_REQUEST\_DENIED, or an `(ErrorClass, ErrorCode)` tuple to
+refuse with those. An exception, or any other return value, answers
+SERVICES / OTHER and goes to `sys.unraisablehook`. Without it every
+request is refused. With it, a registered BBMD port's BDT and
+foreign-device rows take writes, which ACTIVATE\_CHANGES or WARMSTART
+puts into effect.
+
+`after_reinitialize` (default None; needs `on_reinitialize`):
+called with the `ReinitializeRequest` on the event loop that started
+the server, once the accepted request's SimpleACK has been handed to
+the transport. Restart, back up or restore here. It never runs for a
+refused request, nor after a `stop()` that began before the
+hand-off. A coroutine it returns runs as a task. On MS/TP, handed off
+means queued: the frame still waits for the token, so stopping at once
+can drop the reply; wait a short while first.
+
+`utc_offset_minutes` / `daylight_savings` (default 0
+and False): the zone the Device clock starts in, as `set_clock_zone`
+takes them and checked the same way, at construction. Every
+`start()` begins in it, so the Schedule pass that runs as the server
+starts already judges local time there; `set_clock_zone` changes it
+while the server runs, until `stop()`.
+
+`clock_zone_writable` (default False): let peers write
+the Device's UTC\_Offset and Daylight\_Savings\_Status. Off, both are
+read-only on the wire, as before. On, a WriteProperty or
+WritePropertyMultiple of either moves the clock as `set_clock_zone`
+does, and an Audit Reporter monitoring the Device reports it like any
+write. UTC\_Offset takes a multiple of 15 within -1440..=1440 (else
+VALUE\_OUT\_OF\_RANGE), Daylight\_Savings\_Status a BOOLEAN. Without
+`device_storage_path` a written zone lasts until `set_clock_zone`,
+which is newer, or `stop()`; the next `start()` uses the
+constructor's zone. With it, the written half is kept and wins over
+the constructor's zone at the next start.
+
+`device_storage_path` (default None): the file in
+which the Device keeps what peers write to it (#2730): a written
+Description, and with `clock_zone_writable` a written UTC\_Offset and
+Daylight\_Savings\_Status. Each such write is saved before it is
+answered, and the next server started on the same path serves it
+again. Without it the writes are answered and served until `stop()`,
+then lost. The Device has no Tags row. A relative path is resolved
+against the current directory here. A missing file or directory starts
+with nothing kept; `start()` raises BacnetError, naming the path,
+for a file it can't read or load (damaged, from a newer release, or
+another Device's, which names both Devices: remove or move it, or give
+each instance its own path), and leaves the file alone. A write whose
+save fails is refused with DEVICE / OPERATIONAL\_PROBLEM. One server at
+a time per path; an empty path raises BacnetError, as an object's
+`storage_path` does. The full rules are in docs/rust-api.md, "The
+Device's storage".
+
+`registered_network_port` (`bip` and `ipv6` only, else
+ValueError; 1 to 255): the Network Port object, added with
+`add_bip_network_port` on B/IP or `add_bip6_network_port` on
+B/IPv6, that represents the server's link. Start checks the object's
+address and UDP port against the link's, then publishes the bound
+port. A B/IPv6 port also publishes its VMAC and multicast group, and
+reports BACnet\_IPv6\_Mode NORMAL (0), or FOREIGN (1) with
+`foreign_device=` and its FD\_BBMD\_Address and
+FD\_Subscription\_Lifetime rows. With `on_reinitialize`, a client may
+write those two rows; a ReinitializeDevice ACTIVATE\_CHANGES then
+registers with the new values at once.
 
 Properties:
 
-- `protocol_revision: int`: The Protocol\_Revision this server's device claims (#2846): the constructor's `protocol_revision`, 22 unless given; on an endpoint's server, the endpoint's. The Device's Protocol\_Revision reads the same.
+- `protocol_revision: int`: The Protocol\_Revision this server's device claims (#2846): the constructor's `protocol_revision`, 22 unless given; on a node's server, the node's. The Device's Protocol\_Revision reads the same.
 
-### BACnetServer.__init__
+### BACnetServer()
 
 ```python
-def __init__(
-    self,
+BACnetServer(*_args: Any, **_kwargs: Any)
+```
+
+Raises TypeError naming the constructors.
+
+### BACnetServer.bip
+
+```python
+@classmethod
+def bip(
+    cls,
     device_instance: int,
-    device_name: str = "BACnet Device",
+    *,
     interface: str = "0.0.0.0",
     port: int = 0xBAC0,
     broadcast_address: str = "255.255.255.255",
-    transport: str = "bip",
-    sc_hub: Optional[str] = None,
-    sc_vmac: Optional[bytes] = None,
-    sc_ca_cert: Optional[str] = None,
-    sc_client_cert: Optional[str] = None,
-    sc_client_key: Optional[str] = None,
-    sc_heartbeat_interval_ms: Optional[int] = None,
-    sc_heartbeat_timeout_ms: Optional[int] = None,
-    ipv6_interface: Optional[str] = None,
+    share_port_by_address: bool = False,
+    share_wildcard_port: bool = False,
+    bbmd: Optional[Bbmd] = None,
+    foreign_device: Optional[ForeignDevice] = None,
+    multicast: Optional[Multicast] = None,
+    device_name: str = "BACnet Device",
+    registered_network_port: Optional[int] = None,
+    segmentation_supported: Segmentation = ...,
+    apdu_segment_timeout_ms: int = 5000,
+    protocol_revision: int = 22,
+    device_storage_path: Optional[str] = None,
+    mutation_policy: Literal["permissive", "deny_all", "read_only"] | MutationHandler = ...,
     dcc_password: Optional[str] = None,
-    reinit_password: Optional[str] = None,
-    *,
-    mutation_policy: Literal["permissive", "deny_all"] | MutationHandler = "permissive",
     dcc_policy: str = "deny_all",
     dcc_source_restriction: list[tuple[int | None, bytes]] | None = None,
     dcc_disable_rate_limit: tuple[int, int] | None = None,
-    serial_port: Optional[str] = None,
-    mstp_baud: int = 38400,
-    mstp_mac: int = 1,
-    mstp_max_master: int = 127,
-    mstp_max_info_frames: int = 1,
-    mstp_extended_frames: bool = False,
-    mstp_echo: bool = False,
-    mstp_echo_grace_ms: Optional[int] = None,
-    mstp_transmit_latency_pad_ms: Optional[int] = None,
-    mstp_usage_timeout_ms: Optional[int] = None,
-    mstp_reply_timeout_ms: Optional[int] = None,
+    reinit_password: Optional[str] = None,
+    password_throttle: PasswordThrottle | None = None,
+    on_reinitialize: Optional[ReinitializeHandler] = None,
+    after_reinitialize: Optional[AfterReinitialize] = None,
     max_confirmed_in_flight: int = 64,
     max_unconfirmed_in_flight: int = 32,
     max_confirmed_in_flight_per_peer: int = 16,
@@ -140,215 +246,345 @@ def __init__(
     event_information_max_objects: int = 4096,
     event_information_max_returned_summaries: int = 256,
     event_information_max_service_ack_bytes: int = 16384,
-    sc_device_uuid: Optional[bytes | bytearray] = None,
-    registered_network_port: Optional[int] = None,
     cov_policy: CovPolicy | None = None,
     time_sync_policy: TimeSyncPolicy | None = None,
-    password_throttle: PasswordThrottle | None = None,
     utc_offset_minutes: int = 0,
     daylight_savings: bool = False,
     clock_zone_writable: bool = False,
-    device_storage_path: Optional[str] = None,
-    share_port_by_address: bool = False,
-    share_wildcard_port: bool = False,
-    segmentation_supported: Segmentation = Segmentation.SEGMENTED_BOTH,
-    apdu_segment_timeout_ms: int = 5000,
-    bbmd: Optional[Bbmd] = None,
-    foreign_device: Optional[ForeignDevice] = None,
-    multicast: Optional[Multicast] = None,
-    sc_npdu_per_origin_limit: int | None = None,
-    sc_control_rate_limit: tuple[int, int] | None = None,
-    on_reinitialize: Optional[ReinitializeHandler] = None,
-    after_reinitialize: Optional[AfterReinitialize] = None,
-    router: Optional[BACnetRouter] = None,
-    protocol_revision: int = 22,
-    sc_key_exchange: ScKeyExchangePolicy | None = None,
-    sc_peer_chain_limit: int | None = None,
-    sc_hub_name_check: ScHubNameCheck | None = None,
-    sc_hub_key_pins: Sequence[str] | None = None,
-    sc_authentication: ScAuthenticationPolicy | None = None,
-) -> None
+) -> BACnetServer
 ```
 
-`sc_key_exchange` (#2871, SC only, else ValueError): the TLS
-key-exchange policy of every hub dial, an `ScKeyExchangePolicy`
-name; any other value raises ValueError. None, the default, is
-`"prefer-hybrid"`.
+A server on one B/IP UDP socket.
 
-`sc_peer_chain_limit` (#2891), `sc_hub_name_check` and
-`sc_hub_key_pins` (#2855), and `sc_authentication` (#2872),
-each SC only, else ValueError: as on `BACnetClient`.
+`interface` accepts an IPv4 literal or the exact OS interface name
+(the adapter friendly name on Windows), resolved once, at
+construction, to one usable IPv4 address; `broadcast_address` is not
+derived from it. See "Selecting an interface" in docs/python-api.md.
+An address that isn't one raises ValueError.
 
-`dcc_password` and `reinit_password` hold 1 to 20
-characters; a longer one (#2060) or an empty one (#2094) raises
-ValueError here. None configures no password.
+`bbmd` / `foreign_device` (at most one, else ValueError): run the
+device as a BBMD, or register it with a BBMD on another subnet as a
+foreign device (#938). See `Bbmd` and `ForeignDevice`. A
+registered Network Port reports the mode in BACnet\_IP\_Mode (normal 0,
+foreign 1, BBMD 2). `multicast` sends the server's broadcasts to a
+group (Annex J.8).
 
-`password_throttle` (keyword-only, default None: the defaults): a
-`PasswordThrottle` dict for the throttle on wrong `dcc_password`
-and `reinit_password` guesses (#2915), which is always on. A
-source out of guesses gets PASSWORD\_FAILURE for the right password
-too until a token comes back. A key it doesn't have, or a value of
-the wrong type, raises TypeError; a negative or oversized integer
-OverflowError; a value out of range ValueError.
+`share_port_by_address` (default False): bind the interface address
+itself, so devices on other addresses of this host can share the port.
+Needs an explicit interface. With `port=0` the server opens a free
+port, which `local_address()` reports, and takes unicast on that
+interface address only; on macOS and the BSDs a receive-only broadcast
+socket still binds `0.0.0.0` on the port, and drops unicast.
+Broadcasts and unicast are still handled in the order they arrived.
 
-`transport="router"` with `router` (a `BACnetRouter` built
-with `application="client_and_server"`): host the device on the
-router's own application entity (#2071), answering at the router's
-address on each of its networks, beside a `BACnetClient` on the
-same router. `start()` takes the server's share from the running
-router, once per router start; before the router starts, or when a
-server already took it, it raises RuntimeError. Confirmed requests
-to the router reach this server, except confirmed COV notifications,
-which go to the client, and confirmed event notifications, which
-reach both with only this server's answer sent; confirmed audit
-notifications reach this server alone. Unconfirmed requests reach
-both. A start refused before the Rust server's own startup, such as
-a Device that cannot be prepared, leaves the share
-for the next start; one that server refuses after it took the share
-spends it, though the registrations come back (#2752). Its
-local broadcasts, such as its I-Am and an unconfirmed event
-notification to a local-broadcast recipient, go to each of the
-router's networks, isolated ports included (#2601); a recipient
-that names one network's number reaches that network alone.
-`apdu_segment_timeout_ms` must be under 60000. `router` without
-`transport="router"`, or the reverse, raises ValueError.
+`share_wildcard_port` (default False): share an explicitly requested
+port with other sockets on this host that bind it the same way. By
+default the server claims its port, so a second bind of it fails, and
+`start()` raises when another socket holds it. With sharing,
+broadcasts reach every socket on the port, but each unicast reaches
+only one of them; prefer `share_port_by_address` (B/IP) or separate
+ports. macOS and the BSDs never let two sockets share one address and
+port this way, so there the keyword only lets a stack bound to
+`0.0.0.0` or `::` start beside one bound to a specific address (a
+B/IPv6 foreign device), or the reverse.
 
-`protocol_revision` (keyword-only, default 22): the
-Protocol\_Revision the device claims, 22, 23 or 24 (#2846). The
-Device's Protocol\_Revision reads it, and
-Protocol\_Object\_Types\_Supported has the length that revision gives
-it: 63 bits at 22 and 23, 65 at 24. An `add_*` call for something
-a later revision added raises ValueError naming the revision to
-claim: `add_color` and `add_color_temperature`, and a lighting
-output's trim and colour keywords, need `protocol_revision=24`.
-Any other integer raises ValueError naming the three, and so does 24
-with `transport="sc"` for now (#2852): claim 23 there.
+### BACnetServer.ipv6
 
-`on_reinitialize` (default None): carry out ReinitializeDevice
-(#1566). It is called with a `ReinitializeRequest` once a request
-has passed its password and state checks, while the server holds its
-object database, so it must return at once: no awaiting, no blocking,
-and no other `rusty_bacnet` call (one would raise RuntimeError).
-That check sees only its own thread: never wait on the event loop or
-another thread from it (`run_coroutine_threadsafe(...).result()`,
-`Thread.join`, any future's `.result()`), which deadlocks the
-server. An `async def` handler is answered SERVICES / OTHER.
-Return None or True to accept, False to refuse with SERVICES /
-SERVICE\_REQUEST\_DENIED, or an `(ErrorClass, ErrorCode)` tuple to
-refuse with those. An exception, or any other return value, answers
-SERVICES / OTHER and goes to `sys.unraisablehook`. Without it every
-request is refused. With it, a registered BBMD port's BDT and
-foreign-device rows take writes, which ACTIVATE\_CHANGES or WARMSTART
-puts into effect.
+```python
+@classmethod
+def ipv6(
+    cls,
+    device_instance: int,
+    *,
+    interface: str,
+    port: int = 0xBAC0,
+    share_wildcard_port: bool = False,
+    foreign_device: Optional[ForeignDevice] = None,
+    device_name: str = "BACnet Device",
+    registered_network_port: Optional[int] = None,
+    segmentation_supported: Segmentation = ...,
+    apdu_segment_timeout_ms: int = 5000,
+    protocol_revision: int = 22,
+    device_storage_path: Optional[str] = None,
+    mutation_policy: Literal["permissive", "deny_all", "read_only"] | MutationHandler = ...,
+    dcc_password: Optional[str] = None,
+    dcc_policy: str = "deny_all",
+    dcc_source_restriction: list[tuple[int | None, bytes]] | None = None,
+    dcc_disable_rate_limit: tuple[int, int] | None = None,
+    reinit_password: Optional[str] = None,
+    password_throttle: PasswordThrottle | None = None,
+    on_reinitialize: Optional[ReinitializeHandler] = None,
+    after_reinitialize: Optional[AfterReinitialize] = None,
+    max_confirmed_in_flight: int = 64,
+    max_unconfirmed_in_flight: int = 32,
+    max_confirmed_in_flight_per_peer: int = 16,
+    max_unconfirmed_in_flight_per_peer: int = 8,
+    confirmed_recovery_reserve: int = 4,
+    max_recovery_in_flight_per_peer: int = 1,
+    max_segmented_responses_per_peer: int = 8,
+    rpm_max_result_elements: int = 256,
+    rpm_max_service_ack_bytes: int = 16384,
+    alarm_summary_max_objects: int = 4096,
+    alarm_summary_max_service_ack_bytes: int = 16384,
+    enrollment_summary_max_objects: int = 4096,
+    enrollment_summary_max_service_ack_bytes: int = 16384,
+    atomic_read_file_max_requested_stream_octets: int = 16384,
+    atomic_read_file_max_requested_records: int = 256,
+    atomic_read_file_max_service_ack_bytes: int = 16384,
+    atomic_write_file_max_stream_payload_octets: int = 16384,
+    atomic_write_file_max_records: int = 256,
+    atomic_write_file_max_record_payload_bytes: int = 16384,
+    read_range_max_returned_items: int = 256,
+    read_range_max_service_ack_bytes: int = 16384,
+    event_information_max_objects: int = 4096,
+    event_information_max_returned_summaries: int = 256,
+    event_information_max_service_ack_bytes: int = 16384,
+    cov_policy: CovPolicy | None = None,
+    time_sync_policy: TimeSyncPolicy | None = None,
+    utc_offset_minutes: int = 0,
+    daylight_savings: bool = False,
+    clock_zone_writable: bool = False,
+) -> BACnetServer
+```
 
-`after_reinitialize` (default None; needs `on_reinitialize`):
-called with the `ReinitializeRequest` on the event loop that
-started the server, once the accepted request's SimpleACK has been
-handed to the transport. Restart, back up or restore here. It never
-runs for a refused request, nor after a `stop()` that began before
-the hand-off. A coroutine it returns runs as a task. On MS/TP, handed
-off means queued: the frame still waits for the token, so stopping
-at once can drop the reply; wait a short while first.
+A server on one B/IPv6 UDP socket.
 
-`share_port_by_address` (B/IP only, default False): bind the
-interface address itself, so devices on other addresses of this host
-can share the port. Needs an explicit interface and a nonzero port;
-broadcasts and unicast are still handled in the order they arrived.
+`interface` is an IPv6 address; `"::"` takes every interface. A
+text that isn't one raises ValueError. The server's VMAC is its
+`device_instance` (Clause H.7.2), `bip6:0x0004D2` for 1234; the
+start fails when another node on the link already uses it.
 
-`share_wildcard_port` (B/IP and B/IPv6 only, default False): share
-an explicitly requested port with other sockets on this host that
-bind it the same way. By default the server claims its port, so a
-second bind of it fails, and `start()` raises when another socket
-holds it. With sharing, broadcasts reach every socket on the port,
-but each unicast reaches only one of them; prefer
-`share_port_by_address` (B/IP) or separate ports. macOS and the
-BSDs never let two sockets share one address and port this way, so
-there the keyword only lets a stack bound to `0.0.0.0` or `::`
-start beside one bound to a specific address (a B/IPv6 foreign
-device), or the reverse. Another transport raises ValueError.
+`foreign_device` (default None): register the device with a B/IPv6
+BBMD on another subnet (#1941). See `ForeignDevice`. A registered
+Network Port reports the mode in BACnet\_IPv6\_Mode (normal 0, foreign
+1).
 
-`utc_offset_minutes` / `daylight_savings` (keyword-only,
-default 0 and False): the zone the Device clock starts in, as
-`set_clock_zone` takes them and checked the same way, at
-construction. Every `start()` begins in it, so the Schedule pass
-that runs as the server starts already judges local time there;
-`set_clock_zone` changes it while the server runs, until `stop()`.
+`share_wildcard_port` (default False): share an explicitly requested
+port with other sockets on this host that bind it the same way. By
+default the server claims its port, so a second bind of it fails, and
+`start()` raises when another socket holds it. With sharing,
+broadcasts reach every socket on the port, but each unicast reaches
+only one of them; prefer `share_port_by_address` (B/IP) or separate
+ports. macOS and the BSDs never let two sockets share one address and
+port this way, so there the keyword only lets a stack bound to
+`0.0.0.0` or `::` start beside one bound to a specific address (a
+B/IPv6 foreign device), or the reverse.
 
-`clock_zone_writable` (keyword-only, default False): let peers
-write the Device's UTC\_Offset and Daylight\_Savings\_Status. Off, both
-are read-only on the wire, as before. On, a WriteProperty or
-WritePropertyMultiple of either moves the clock as
-`set_clock_zone` does, and an Audit Reporter monitoring the Device
-reports it like any write. UTC\_Offset takes a multiple of 15 within
--1440..=1440 (else VALUE\_OUT\_OF\_RANGE), Daylight\_Savings\_Status a
-BOOLEAN. Without `device_storage_path` a written zone lasts until
-`set_clock_zone`, which is newer, or `stop()`; the next
-`start()` uses the constructor's zone. With it, the written half
-is kept and wins over the constructor's zone at the next start.
+### BACnetServer.sc
 
-`device_storage_path` (keyword-only, default None): the file in
-which the Device keeps what peers write to it (#2730): a written
-Description, and with `clock_zone_writable` a written UTC\_Offset
-and Daylight\_Savings\_Status. Each such write is saved before it is
-answered, and the next server started on the same path serves it
-again. Without it the writes are answered and served until
-`stop()`, then lost. The Device has no Tags row. A relative path
-is resolved against the current directory here. A missing file or
-directory starts with nothing kept; `start()` raises BacnetError,
-naming the path, for a file it can't read or load (damaged, from a
-newer release, or another Device's, which names both Devices: remove
-or move it, or give each instance its own path), and leaves the file
-alone. A write whose save fails is refused with DEVICE /
-OPERATIONAL\_PROBLEM. One server at a time per path; an empty path
-raises BacnetError, as an object's `storage_path` does. The full
-rules are in docs/rust-api.md, "The Device's storage".
+```python
+@classmethod
+def sc(
+    cls,
+    device_instance: int,
+    *,
+    hub: str,
+    vmac: bytes | bytearray,
+    device_uuid: bytes | bytearray,
+    ca_cert: str,
+    client_cert: str,
+    client_key: str,
+    heartbeat_interval_ms: int = 30000,
+    heartbeat_timeout_ms: int = 60000,
+    reconnect: Optional[ScReconnect] = None,
+    failover_hub: str | None = None,
+    connect_timeout_ms: int | None = None,
+    key_exchange: ScKeyExchangePolicy = "prefer-hybrid",
+    peer_chain_limit: int = 4,
+    hub_name_check: ScHubNameCheck = "required",
+    hub_key_pins: Sequence[str] | None = None,
+    authentication: ScAuthenticationPolicy = "any-supported",
+    npdu_per_origin_limit: int | None = None,
+    control_rate_limit: tuple[int, int] | None = None,
+    port_change_policy: Literal["deny_all"] | ScPortChangeHandler | None = None,
+    certificate_storage: Optional[str] = None,
+    device_name: str = "BACnet Device",
+    registered_network_port: Optional[int] = None,
+    segmentation_supported: Segmentation = ...,
+    apdu_segment_timeout_ms: int = 5000,
+    protocol_revision: int = 22,
+    device_storage_path: Optional[str] = None,
+    mutation_policy: Literal["permissive", "deny_all", "read_only"] | MutationHandler = ...,
+    dcc_password: Optional[str] = None,
+    dcc_policy: str = "deny_all",
+    dcc_source_restriction: list[tuple[int | None, bytes]] | None = None,
+    dcc_disable_rate_limit: tuple[int, int] | None = None,
+    reinit_password: Optional[str] = None,
+    password_throttle: PasswordThrottle | None = None,
+    on_reinitialize: Optional[ReinitializeHandler] = None,
+    after_reinitialize: Optional[AfterReinitialize] = None,
+    max_confirmed_in_flight: int = 64,
+    max_unconfirmed_in_flight: int = 32,
+    max_confirmed_in_flight_per_peer: int = 16,
+    max_unconfirmed_in_flight_per_peer: int = 8,
+    confirmed_recovery_reserve: int = 4,
+    max_recovery_in_flight_per_peer: int = 1,
+    max_segmented_responses_per_peer: int = 8,
+    rpm_max_result_elements: int = 256,
+    rpm_max_service_ack_bytes: int = 16384,
+    alarm_summary_max_objects: int = 4096,
+    alarm_summary_max_service_ack_bytes: int = 16384,
+    enrollment_summary_max_objects: int = 4096,
+    enrollment_summary_max_service_ack_bytes: int = 16384,
+    atomic_read_file_max_requested_stream_octets: int = 16384,
+    atomic_read_file_max_requested_records: int = 256,
+    atomic_read_file_max_service_ack_bytes: int = 16384,
+    atomic_write_file_max_stream_payload_octets: int = 16384,
+    atomic_write_file_max_records: int = 256,
+    atomic_write_file_max_record_payload_bytes: int = 16384,
+    read_range_max_returned_items: int = 256,
+    read_range_max_service_ack_bytes: int = 16384,
+    event_information_max_objects: int = 4096,
+    event_information_max_returned_summaries: int = 256,
+    event_information_max_service_ack_bytes: int = 16384,
+    cov_policy: CovPolicy | None = None,
+    time_sync_policy: TimeSyncPolicy | None = None,
+    utc_offset_minutes: int = 0,
+    daylight_savings: bool = False,
+    clock_zone_writable: bool = False,
+) -> BACnetServer
+```
 
-`bbmd` / `foreign_device` (at most one, else ValueError): run
-the device as a BBMD (B/IP only), or register it with a BBMD on
-another subnet as a foreign device (#938). `foreign_device` also
-applies to `transport="ipv6"` with a B/IPv6 BBMD (#1941). See
-`Bbmd` and `ForeignDevice`. A registered Network Port reports
-the mode in BACnet\_IP\_Mode (normal 0, foreign 1, BBMD 2), or on
-B/IPv6 in BACnet\_IPv6\_Mode (normal 0, foreign 1).
+A server on one BACnet/SC hub connection.
 
-`registered_network_port` (B/IP or B/IPv6, 1 to 255): the Network
-Port object, added with `add_bip_network_port` (`transport="bip"`)
-or `add_bip6_network_port` (`transport="ipv6"`), that represents
-the server's link. Start checks the object's address and UDP port
-against the transport's, then publishes the bound port. A B/IPv6
-port also publishes its VMAC and multicast group, and reports
-BACnet\_IPv6\_Mode NORMAL (0), or FOREIGN (1) with `foreign_device=`
-and its FD\_BBMD\_Address and FD\_Subscription\_Lifetime rows. With
-`on_reinitialize`, a client may write those two rows; a
-ReinitializeDevice ACTIVATE\_CHANGES then registers with the new
-values at once.
+`hub` is the hub's `wss://` URL, and `vmac` this server's VMAC:
+exactly six bytes (RuntimeError), neither all zero nor all 0xff
+(ValueError).
 
-`sc_npdu_per_origin_limit` (SC only, default None): maximum
-queued, unconsumed NPDUs per ingress path and source. None keeps 32;
-explicit values must be 1 through 256. Invalid values or a non-SC
-transport raise ValueError before file or network I/O. Negative or
-unrepresentably large values raise OverflowError. The aggregate
-receive queue remains 256; see `sc_npdu_drop_counts`.
+`ca_cert`, `client_cert` and `client_key` are PEM file paths; an
+empty one raises ValueError. `start()` reads them, each file up to 1
+MiB; invalid TLS configuration, a larger file included, raises
+RuntimeError before dialing. No system-root or unauthenticated-client
+fallback is available.
 
-`sc_control_rate_limit` (SC only, default None): `(burst, per_second)`, the network-layer messages one source may send back to
-back and then each second (#1969). None keeps 256 then 32 a second.
-The burst must be 1 through 4096 and the rate at least 1; invalid
-values or a non-SC transport raise ValueError before file or network
-I/O, and negative values raise OverflowError. A message over its
-source's budget is dropped and counted in `control_rate_drops`.
+`device_uuid` is exactly 16 bytes, not all zero (ValueError), copied
+at construction. Provision it before deployment and durably reuse the
+same UUID for the device's lifetime. No generation, persistence,
+change detection, or version/variant enforcement is provided.
 
-`mstp_extended_frames` (MS/TP only, default False): take and send
-extended frames (Types 32 and 33), which carry NPDUs of up to 1497
-octets, so the device accepts APDUs of up to 1476 instead of 480.
+`heartbeat_interval_ms` (default 30000) is 3000 to 300000, and
+`heartbeat_timeout_ms` (default 60000) more than the interval, else
+ValueError.
 
-`mstp_echo` and `mstp_echo_grace_ms` (MS/TP only) declare an
-adapter that returns every octet this station sends, as for
-`BACnetClient`; a negative grace, or one above 4294967295, raises
-OverflowError when the server is built.
+`reconnect` (default None, no reconnection): an `ScReconnect`, how
+the server dials its hub again after a lost connection.
 
-`mstp_transmit_latency_pad_ms`, `mstp_usage_timeout_ms` and
-`mstp_reply_timeout_ms` (MS/TP only) set the transmit-latency pad
-and the two timeouts, in milliseconds, as for `BACnetClient`.
+`failover_hub`, `connect_timeout_ms`, `key_exchange`,
+`peer_chain_limit`, `hub_name_check`, `hub_key_pins`,
+`authentication`, `npdu_per_origin_limit` and
+`control_rate_limit` read as on `BACnetClient.sc`.
+
+`port_change_policy` (#2852, default None): who may change the
+certificates and settings of the server's BACnet/SC Network Port,
+which peers can from `protocol_revision=24`. `"deny_all"`, which
+None also means, lets no peer; a callable decides each change from its
+`ScPortChangeContext`. A `mutation_policy` that lets peers write
+does not let them change the port. Given below revision 24 it raises
+ValueError, as does a callable beside `mutation_policy="deny_all"`
+or `"read_only"`: it would never be asked.
+
+`certificate_storage` (#2852, default None): the file that keeps the
+port's certificates. Until a certificate has been activated, each
+start runs `ca_cert` and `client_cert` as they are then. Once one
+has, all those the port ran at that moment run from the first dial of
+each start, and those two are ignored, a CA taken out of them
+included, until the file is deleted: a start that ignores them logs a
+warning with both sets' fingerprints. An activated direct-connect
+setting is kept on its own and leaves the certificates to `ca_cert`
+and `client_cert`. While the port lends a `hub` those two run, and
+activated certificates stay in the file. The file holds certificates,
+never a key. Keep its directory writable by this process's user alone.
+On Unix a directory or file others can write to is refused; on Windows
+nothing checks who can write the file or its directory (no access
+control list is read, #3113), so keep that directory to the device's
+own account. A start at revision 24 is refused, before it dials, where
+a save can never be made durable: on a file system that can't
+synchronize a directory (on Windows a save is written through, #3078;
+on a network share that promise is the share's server's to keep). Both
+keywords need the port, `add_sc_network_port`, or `start()` raises
+ValueError.
+
+`protocol_revision=24` lets peers change the port's certificates
+(#2852), so `start()` refuses it with BacnetError, before it dials
+the hub, unless the server has all of: `add_sc_network_port`, one
+port; `certificate_storage`; `on_reinitialize`; `reconnect`;
+heartbeat and reconnect times of whole seconds; a client certificate
+file with one certificate and no intermediates, a CA file with at most
+two; and a key that can sign a certificate signing request. The error
+names what is missing.
+
+### BACnetServer.mstp
+
+```python
+@classmethod
+def mstp(
+    cls,
+    device_instance: int,
+    *,
+    serial_port: str,
+    mac: int = 1,
+    baud: int = 38400,
+    max_master: int = 127,
+    max_info_frames: int = 1,
+    extended_frames: bool = False,
+    echo: bool = False,
+    echo_grace_ms: Optional[int] = None,
+    transmit_latency_pad_ms: Optional[int] = None,
+    usage_timeout_ms: Optional[int] = None,
+    reply_timeout_ms: Optional[int] = None,
+    device_name: str = "BACnet Device",
+    registered_network_port: Optional[int] = None,
+    segmentation_supported: Segmentation = ...,
+    apdu_segment_timeout_ms: int = 5000,
+    protocol_revision: int = 22,
+    device_storage_path: Optional[str] = None,
+    mutation_policy: Literal["permissive", "deny_all", "read_only"] | MutationHandler = ...,
+    dcc_password: Optional[str] = None,
+    dcc_policy: str = "deny_all",
+    dcc_source_restriction: list[tuple[int | None, bytes]] | None = None,
+    dcc_disable_rate_limit: tuple[int, int] | None = None,
+    reinit_password: Optional[str] = None,
+    password_throttle: PasswordThrottle | None = None,
+    on_reinitialize: Optional[ReinitializeHandler] = None,
+    after_reinitialize: Optional[AfterReinitialize] = None,
+    max_confirmed_in_flight: int = 64,
+    max_unconfirmed_in_flight: int = 32,
+    max_confirmed_in_flight_per_peer: int = 16,
+    max_unconfirmed_in_flight_per_peer: int = 8,
+    confirmed_recovery_reserve: int = 4,
+    max_recovery_in_flight_per_peer: int = 1,
+    max_segmented_responses_per_peer: int = 8,
+    rpm_max_result_elements: int = 256,
+    rpm_max_service_ack_bytes: int = 16384,
+    alarm_summary_max_objects: int = 4096,
+    alarm_summary_max_service_ack_bytes: int = 16384,
+    enrollment_summary_max_objects: int = 4096,
+    enrollment_summary_max_service_ack_bytes: int = 16384,
+    atomic_read_file_max_requested_stream_octets: int = 16384,
+    atomic_read_file_max_requested_records: int = 256,
+    atomic_read_file_max_service_ack_bytes: int = 16384,
+    atomic_write_file_max_stream_payload_octets: int = 16384,
+    atomic_write_file_max_records: int = 256,
+    atomic_write_file_max_record_payload_bytes: int = 16384,
+    read_range_max_returned_items: int = 256,
+    read_range_max_service_ack_bytes: int = 16384,
+    event_information_max_objects: int = 4096,
+    event_information_max_returned_summaries: int = 256,
+    event_information_max_service_ack_bytes: int = 16384,
+    cov_policy: CovPolicy | None = None,
+    time_sync_policy: TimeSyncPolicy | None = None,
+    utc_offset_minutes: int = 0,
+    daylight_savings: bool = False,
+    clock_zone_writable: bool = False,
+) -> BACnetServer
+```
+
+A server on one MS/TP serial port, as one master station.
+
+`serial_port` is the port's name, as `list_serial_ports()` gives
+it; `start()` opens it. The other link keywords read as on
+`BACnetClient.mstp`. With `extended_frames=True` the device
+accepts APDUs of up to 1476 octets instead of 480.
 
 ### BACnetServer.add_analog_input
 
@@ -358,7 +594,7 @@ def add_analog_input(
     instance: int,
     name: str,
     units: EngineeringUnits | int = 62,
-    present_value: float = 0.0,
+    present_value: float | None = None,
     *,
     tags: Optional[list[NameValue]] = None,
     profile_location: Optional[str] = None,
@@ -375,8 +611,7 @@ def add_analog_input(
 ```
 
 The nine analog, binary and multi-state builders check each
-registration as the endpoints' builders do, in the same order
-(#2711), before anything is kept: instance 4194303 or past raises
+registration before anything is kept, in the same order (#2711): instance 4194303 or past raises
 BacnetError; an object identifier or name the Device or an earlier
 registration already has raises ValueError (a repeated identifier
 used to replace the earlier object silently); then the profile
@@ -384,8 +619,10 @@ keywords and the values. A refused registration leaves the others
 for start and touches no `storage_path` file, even with
 `clear_written_reporting=True`. `present_value` must
 be finite: NaN or an infinity raises BacnetProtocolError
-VALUE\_OUT\_OF\_RANGE. A multi-state builder takes 1 to 1024 states;
-another count raises BacnetError.
+VALUE\_OUT\_OF\_RANGE. On an Analog Input it counts as a reading from
+the application; None gives none, and Present\_Value starts at 0.0.
+A multi-state builder takes 1 to 1024 states; another count raises
+BacnetError.
 
 `tags`, `profile_location` and `profile_name` provision the
 optional Tags, Profile\_Location and Profile\_Name rows; each is served
@@ -472,6 +709,7 @@ def add_analog_output(
     name: str,
     units: EngineeringUnits | int = 62,
     *,
+    present_value: float | None = None,
     tags: Optional[list[NameValue]] = None,
     profile_location: Optional[str] = None,
     profile_name: Optional[str] = None,
@@ -486,6 +724,10 @@ def add_analog_output(
 ) -> None
 ```
 
+`present_value` sets Relinquish\_Default. The priority array starts
+empty, so Present\_Value reads as that value until something is
+commanded. None keeps the object type's default.
+
 Profile and parameter keywords as on `add_analog_input`.
 
 ### BACnetServer.add_analog_value
@@ -497,6 +739,7 @@ def add_analog_value(
     name: str,
     units: EngineeringUnits | int = 62,
     *,
+    present_value: float | None = None,
     present_value_access: Literal["commandable", "writable", "read_only"] = "commandable",
     value_source_tracking: bool = False,
     audit_level: Literal["default", "none", "audit_config", "audit_all"] | None = None,
@@ -518,6 +761,13 @@ def add_analog_value(
 
 Optional AV Audit rows: None is absent; priority 'inherit' is present NULL.
 
+`present_value` is the initial value. With
+`present_value_access="commandable"` (the default) it sets
+Relinquish\_Default and the priority array starts empty, so
+Present\_Value reads as that value until something is commanded; with
+"writable" or "read\_only" it sets Present\_Value directly. None keeps
+the object type's default.
+
 `present_value_access` is `"commandable"` (writes go through
 Priority\_Array), `"writable"` (a write replaces Present\_Value) or
 `"read_only"` (peers write it only while out of service).
@@ -535,6 +785,7 @@ def add_binary_input(
     instance: int,
     name: str,
     *,
+    present_value: int | None = None,
     polarity: Polarity | int = 0,
     tags: Optional[list[NameValue]] = None,
     profile_location: Optional[str] = None,
@@ -546,6 +797,11 @@ def add_binary_input(
     clear_written_reporting: bool = False,
 ) -> None
 ```
+
+`present_value` is the logical value (already after Polarity): it
+sets Present\_Value, and the object derives its physical input state
+from it. It counts as a reading from the application; None gives
+none, and the object keeps its unset physical-input state.
 
 Profile and parameter keywords as on `add_analog_input`.
 
@@ -564,6 +820,7 @@ def add_binary_output(
     instance: int,
     name: str,
     *,
+    present_value: int | None = None,
     polarity: Polarity | int = 0,
     tags: Optional[list[NameValue]] = None,
     profile_location: Optional[str] = None,
@@ -574,6 +831,10 @@ def add_binary_output(
     clear_written_reporting: bool = False,
 ) -> None
 ```
+
+`present_value` sets Relinquish\_Default. The priority array starts
+empty, so Present\_Value reads as that value until something is
+commanded. None keeps the object type's default.
 
 Profile and parameter keywords as on `add_analog_input`.
 
@@ -592,6 +853,7 @@ def add_binary_value(
     instance: int,
     name: str,
     *,
+    present_value: int | None = None,
     present_value_access: Literal["commandable", "writable", "read_only"] = "commandable",
     value_source_tracking: bool = False,
     audit_level: Literal["default", "none", "audit_config", "audit_all"] | None = None,
@@ -609,6 +871,14 @@ def add_binary_value(
 ```
 
 Optional BV Audit rows: None is absent; priority 'inherit' is present NULL.
+
+`present_value` is the initial value. With
+`present_value_access="commandable"` (the default) it sets
+Relinquish\_Default and the priority array starts empty, so
+Present\_Value reads as that value until something is commanded; with
+"writable" or "read\_only" it sets Present\_Value directly. None keeps
+the object type's default.
+
 Access, Value\_Source and profile keywords as on `add_analog_value`,
 parameter keywords as on `add_analog_input`.
 
@@ -621,6 +891,7 @@ def add_multistate_input(
     name: str,
     number_of_states: int,
     *,
+    present_value: int | None = None,
     tags: Optional[list[NameValue]] = None,
     profile_location: Optional[str] = None,
     profile_name: Optional[str] = None,
@@ -631,6 +902,9 @@ def add_multistate_input(
     clear_written_reporting: bool = False,
 ) -> None
 ```
+
+`present_value` sets Present\_Value directly, as a reading from the
+application. None keeps the object type's default.
 
 Profile and parameter keywords as on `add_analog_input`.
 
@@ -643,6 +917,7 @@ def add_multistate_output(
     name: str,
     number_of_states: int,
     *,
+    present_value: int | None = None,
     tags: Optional[list[NameValue]] = None,
     profile_location: Optional[str] = None,
     profile_name: Optional[str] = None,
@@ -652,6 +927,10 @@ def add_multistate_output(
     clear_written_reporting: bool = False,
 ) -> None
 ```
+
+`present_value` sets Relinquish\_Default. The priority array starts
+empty, so Present\_Value reads as that value until something is
+commanded. None keeps the object type's default.
 
 Profile and parameter keywords as on `add_analog_input`.
 
@@ -664,6 +943,7 @@ def add_multistate_value(
     name: str,
     number_of_states: int,
     *,
+    present_value: int | None = None,
     present_value_access: Literal["commandable", "writable", "read_only"] = "commandable",
     value_source_tracking: bool = False,
     tags: Optional[list[NameValue]] = None,
@@ -676,6 +956,13 @@ def add_multistate_value(
     clear_written_reporting: bool = False,
 ) -> None
 ```
+
+`present_value` is the initial value. With
+`present_value_access="commandable"` (the default) it sets
+Relinquish\_Default and the priority array starts empty, so
+Present\_Value reads as that value until something is commanded; with
+"writable" or "read\_only" it sets Present\_Value directly. None keeps
+the object type's default.
 
 Access, Value\_Source and profile keywords as on `add_analog_value`,
 parameter keywords as on `add_analog_input`.
@@ -709,6 +996,7 @@ def add_schedule(
     weekly_schedule: Optional[list[list[TimeValue]]] = None,
     exception_schedule: Optional[list[SpecialEvent]] = None,
     effective_period: Optional[tuple[BACnetDate, BACnetDate]] = None,
+    write_every_scheduled_action: bool = False,
 ) -> None
 ```
 
@@ -723,6 +1011,20 @@ specific or wholly unspecified (the default covers every date). What
 the Schedule refuses, such as a time given twice in a day, a value
 that isn't primitive or a priority outside 1 to 16, raises
 BacnetProtocolError and nothing is registered.
+
+`write_every_scheduled_action` sets Write\_Every\_Scheduled\_Action,
+which protocol revision 24 added: with it True the Schedule writes
+its references each time another time-value or Schedule\_Default
+comes into effect, a clock change included, even when the value is
+the one already written (a NULL entry is an action too: one that
+hands control to Schedule\_Default writes it again, and an
+exception's NULL that hands control back to a weekly entry already
+in effect writes that entry's value again, so an exception made only
+of NULLs rewrites the weekly value at each of its entries); False
+writes only a change of value. A
+server claiming 24 serves the property (False unless set, and
+writable); below 24 it has none, and True raises ValueError naming
+24.
 
 ### BACnetServer.add_date_value
 
@@ -823,9 +1125,17 @@ RESOURCES / NO\_SPACE\_TO\_WRITE\_PROPERTY.
 `recipients` seeds Recipient\_List in order; more than 32 destinations,
 or an address MAC past 18 octets, raises BacnetProtocolError, as a
 client's write would be refused. With `storage_path`, a
-Recipient\_List a client wrote, once saved, wins over the seed. `port_filter` serves Port\_Filter as
-`(port_id, enabled)` pairs; the server receives through Port\_ID 0.
-Without it Port\_Filter is absent.
+Recipient\_List a client wrote, once saved, wins over the seed.
+
+`port_filter` serves Port\_Filter as `(port_id, enabled)` pairs. The
+server receives through Port\_ID 0, and without `port_filter` the
+property is absent. On a router there is one pair for each router port,
+with Port IDs from 1 in the order the router was given its ports: left
+out, the start fills it in with every port enabled, and a list that
+doesn't name each port once makes `start()` raise BacnetError. There,
+name each recipient's network by its number, and broadcast only on
+networks the router is attached to: a local broadcast without a number
+gets no copy of a received notification.
 
 ### BACnetServer.add_trend_log
 
@@ -957,11 +1267,17 @@ the record. Read the records with `read_range`.
 `total_record_count` seeds Total\_Record\_Count as on
 `add_trend_log`.
 
-`storage_path` keeps the log in `<storage_path>.slot0` and
-`.slot1`. It is a `str`; a `pathlib.Path` raises TypeError. The
-log commits a snapshot every 100 records or, while it changes, once a
-minute, and once more at `stop()`, so a power loss costs at most
-about a minute of records; a failed commit is retried. A log reopened
+`storage_path` keeps the log in `<storage_path>.slot0`,
+`.slot1`, `.journal` and `.lock`. It is a `str`; a
+`pathlib.Path` raises TypeError. Each record is appended to the
+journal as the log takes it, and the journal is synchronized every
+100 records or, while the log changes, once a minute, and once more
+at `stop()`: a power loss costs at most about a minute of records,
+and a process that dies loses only the few records not yet written.
+Storage that fails is retried with the whole log. One process opens
+a log at a time; back the four files up and restore them together,
+with the server stopped. Files that 0.16 wrote are upgraded at the
+first open, and 0.16 then refuses them. A log reopened
 from those files serves its saved records, Total\_Record\_Count,
 BUFFER\_READY counts and Notification\_Threshold, Enable,
 Stop\_When\_Full and every setting a peer can write, Notification\_Class,
@@ -974,10 +1290,15 @@ and stopped); the saved state wins over the keyword arguments.
 `buffer_size` wins over the saved Buffer\_Size: a smaller one keeps
 the newest records. A durable Trend Log Multiple holds at most 15848
 records (178426 for an Event Log, 828251 for a Trend Log); a larger
-`buffer_size`, or a file pair that can't be read or holds another
-object's state, raises BacnetError. To tell whether a log will
-reopen, check whether either slot file exists before the call. The
-files outlive the log: one added again on them reopens.
+`buffer_size`, or files that can't be read, that another process
+has open or that hold another object's state, raise BacnetError. To
+tell whether a log will
+reopen, check before the call whether either slot file exists and is
+not empty: a first start that was cut short can leave both empty. The
+files outlive the log: one added again on them reopens. One log has
+the files open at a time; `await server.stop()` lets go of them,
+so a server built after it can add the log again at once. A stopped
+server's logs store nothing more.
 
 ### BACnetServer.add_event_log
 
@@ -1028,8 +1349,18 @@ def add_audit_log(
     name: str,
     storage_path: str,
     buffer_size: int = 100,
+    allow_unlocked_storage: bool = False,
 ) -> None
 ```
+
+Register an Audit Log kept in files beside storage\_path.
+
+The log keeps two image slots (the files 0.16 wrote, which open as
+they are and are then written again in a form 0.16 refuses), a
+journal, and a lock file it holds while open, so a second opener is
+refused. Each record is synchronized before it is served or
+acknowledged. On a file system without file locks, registration
+raises BacnetError unless allow\_unlocked\_storage is True.
 
 ### BACnetServer.add_device_binding
 
@@ -1037,15 +1368,17 @@ def add_audit_log(
 def add_device_binding(self, device_instance: int, address: str) -> None
 ```
 
-Register a direct B/IP (IPv4) Device binding on a transport="bip" server.
+Register a direct B/IP (IPv4) Device binding on a B/IP server.
 
 Accept IPv4:port or exactly six hex bytes (four IPv4 octets and two port octets).
-Other transports or parsed address lengths raise ValueError without retention.
+Another link or parsed address length raises ValueError without retention.
 The shared parser's broader grammar remains available to other APIs, not bindings.
 Invalid instance/address or duplicate Device raises ValueError. No overwrite,
-routing or discovery. Syntax validation precedes the frozen-state check; after
-start() consumes configuration, parseable calls raise RuntimeError before the
-transport/shape checks, including after stop. start() refuses a binding at a
+routing or discovery. Syntax validation precedes the state check: once a
+start has taken the objects and while the server runs, parseable calls
+raise RuntimeError before the transport/shape checks. Bindings persist
+across runs: after stop() the call works again, and adding a binding
+still held raises ValueError. start() refuses a binding at a
 broadcast or other group address of the link (a multicast address,
 255.255.255.255, or the broadcast IP at another port), raising BacnetError
 naming the device and the address; bind each device at its unicast address.
@@ -1066,8 +1399,11 @@ Set a registered Audit Log's remote parent; valid pre-start calls replace it.
 
 Identifiers are integers in 0..=4194303, not bool. Invalid/missing/duplicate
 local logs or a local parent Device raise ValueError without mutation.
-Startup revalidates local identity; settings freeze at ownership transfer.
-Reapply on a new server after reopen. Only the selected inbound sink forwards,
+Startup revalidates local identity. Once a start has taken the objects
+and while the server runs it raises RuntimeError. The parent persists
+across runs with its log instance: the log added again after stop()
+gets it at the next start and forwards, with no second call. No call
+clears it. Only the selected inbound sink forwards,
 using a configured direct B/IP binding with the existing one-attempt confirmed
 policy, never deletion or a durable queue. IPv6/SC/MS/TP forwarding is not exposed.
 
@@ -1086,19 +1422,56 @@ Select one registered Audit Log before start(); omission denies receipt.
 
 Invalid policy/instance, missing or duplicate log raises ValueError without
 mutation. Startup revalidates before transport preparation/registration
-transfer. A running server raises RuntimeError. Payload Source\_Device and
+transfer. Once a start has taken the objects and while the server runs
+it raises RuntimeError. The sink persists across runs: a restart needs
+its Audit Log added again, or start() raises ValueError ("no pending
+Audit Log object with instance N"). Payload Source\_Device and
 Target\_Device remain peer-reported, not verified origin. No Python callbacks.
 
 ### BACnetServer.add_audit_reporter
 
 ```python
-def add_audit_reporter(self, instance: int, name: str) -> None
+def add_audit_reporter(
+    self,
+    instance: int,
+    name: str,
+    *,
+    audit_level: Literal["none", "audit_config", "audit_all"] | None = None,
+    auditable_operations: int | None = None,
+    issue_confirmed_notifications: bool = False,
+) -> None
 ```
+
+Add an Audit Reporter before start().
+
+A target Reporter is added by `instance` and `name` alone:
+`configure_audit_reporters` selects it and gives it its settings.
+
+The Reporter a `BACnetNode`'s `source_audit_reporter` names,
+which reports what the node itself sends, gets its settings here:
+`audit_level` and
+`auditable_operations` (bit n for AuditOperation n), which it
+needs, and `issue_confirmed_notifications`. Nothing changes them
+later, and an added object can't be taken back, so this call raises
+ValueError for that Reporter without both, with nothing added;
+`audit_level="none"` is a choice, and records nothing. After
+`close()` give them again with the Reporter.
+
+ValueError for any other Reporter given one of the three, since
+nothing would audit by it: a target Reporter's settings come from
+`configure_audit_reporters`. On a standalone `BACnetServer`, and
+on a node without `source_audit_reporter`, that is every one.
 
 ### BACnetServer.configure_audit_recipient
 
 ```python
-def configure_audit_recipient(self, recipient: AuditRecipientInput) -> None
+def configure_audit_recipient(
+    self,
+    recipient: AuditRecipientInput,
+    *,
+    audit_level: Literal["default", "none", "audit_config", "audit_all"] | None = None,
+    auditable_operations: int | None = None,
+) -> None
 ```
 
 Provision the copied Device-owned recipient before startup.
@@ -1108,8 +1481,19 @@ direct unicast IPv4 BACnetAddress on B/IP. The selected target Reporter
 requires provision even at Audit\_Level NONE. Add Device routes with
 add\_device\_binding independently. Missing Device routes start with
 CONFIGURATION\_ERROR; live changes require usable old and new routes.
-This setter freezes at ownership transfer. Use Device property writes
-after start for atomic old/new delivery. No NULL recipient sentinel.
+A start reads it when it takes the objects; from then until stop() the
+call raises RuntimeError. The recipient persists across runs and may
+change after stop(); no call clears it. Use Device property writes after start for atomic
+old/new delivery. No NULL recipient sentinel.
+
+The Device serves Audit\_Level and Auditable\_Operations beside the
+recipient, both writable. audit\_level and auditable\_operations take
+the forms add\_analog\_value takes; each left out keeps its default:
+"default", which inherits the Reporter's level, and every operation
+but READ, NOTIFICATION and SUBSCRIPTION.
+
+ValueError on a node with `source_audit_reporter`: its Device's one
+recipient is the node's `audit_recipient`.
 
 ### BACnetServer.configure_audit_reporters
 
@@ -1123,7 +1507,12 @@ Each configuration identifies a registered concrete Reporter (0..4194302).
 Invalid instance values (including bool and non-int), duplicate identities,
 invalid settings or missing objects raise ValueError. Wrong container types
 and wrong types for other setting fields raise TypeError. The entire input
-is copied and validated before pending changes. Startup freezes this API.
+is copied and validated before pending changes. Once a start has taken
+the objects and while the server runs it raises RuntimeError. The
+settings persist across runs: a restart needs each configured Reporter
+added again, which gets them at the next start; otherwise start() raises
+ValueError ("no pending Audit Reporter object with instance N"). No call
+clears them.
 Omitted optional fields reset to catch-all selectors, all priorities and
 absent delay/control properties. maximum\_send\_delay accepts None or an
 integer 0..3600: zero exposes immediate Maximum\_Send\_Delay/Send\_Now;
@@ -1139,6 +1528,9 @@ Empty/all-None selectors select no nominal targets. Mandatory Reporter
 writes and Device recipient changes have separate bounded capture rules.
 All Reporters use the one provisioned Device recipient and share the same
 64-operation admission budget. Source reporting remains exactly one.
+
+ValueError on a node with `source_audit_reporter`, which can't have
+target Audit beside it: its Device has one Audit recipient.
 
 ### BACnetServer.add_loop
 
@@ -1560,8 +1952,7 @@ def add_group(
 
 Group whose Present\_Value is rebuilt from `members` on each read.
 
-`members` has the `read_property_multiple` spec shape and the
-endpoint `add_group` checks: a member with no properties, or one
+`members` has the `read_property_multiple` spec shape. A member with no properties, or one
 reporting a group's Present\_Value, raises ValueError naming its
 position and the rule. Any property identifier is taken, those ASHRAE
 assigns above 4194303 included. Indexes outside unsigned32 raise
@@ -2000,10 +2391,17 @@ def add_elevator_group(
     instance: int,
     name: str,
     machine_room_id: Optional[ObjectIdentifier] = None,
+    *,
+    members: Optional[list[ObjectIdentifier]] = None,
 ) -> None
 ```
 
 Add an Elevator Group; machine\_room\_id must be a Positive Integer Value.
+
+members fills Group\_Members with lifts or escalators; any other
+object type raises BacnetProtocolError (VALUE\_OUT\_OF\_RANGE).
+Group\_Mode, Landing\_Calls and Landing\_Call\_Control are served only
+while one member is a Lift.
 
 ### BACnetServer.add_escalator
 
@@ -2242,7 +2640,7 @@ def add_bip_network_port(
     apdu_length: int = 1476,
     subnet_mask: str = "0.0.0.0",
     default_gateway: str = "0.0.0.0",
-    dns_servers: Optional[List[str]] = None,
+    dns_servers: Optional[list[str]] = None,
 ) -> None
 ```
 
@@ -2270,7 +2668,7 @@ def add_bip6_network_port(
     apdu_length: int = 1476,
     prefix_length: int = 64,
     default_gateway: str = "::",
-    dns_servers: Optional[List[str]] = None,
+    dns_servers: Optional[list[str]] = None,
     multicast_address: str = "ff05::bac0",
     vmac: Optional[bytes] = None,
 ) -> None
@@ -2280,7 +2678,7 @@ Add a configured, unbound IPV6 (B/IPv6) Network Port snapshot.
 
 The B/IPv6 counterpart of `add_bip_network_port`: every row is
 read-only and nothing binds a socket. `vmac` is the 3-octet
-MAC\_Address until a registered `transport="ipv6"` server publishes
+MAC\_Address until a registered B/IPv6 server publishes
 the VMAC it uses; `multicast_address` is the broadcast group.
 Raises ValueError for an address that isn't IPv6 or a `vmac` that
 isn't 3 octets; BacnetProtocolError for an instance outside 1..255,
@@ -2289,6 +2687,67 @@ a `network_number` of 65535, an `apdu_length` under 50, an empty
 `multicast_address` that isn't multicast or an IPv4-mapped
 `ip_address`; OverflowError for a number too large for its type;
 RuntimeError once the server has started.
+
+### BACnetServer.add_sc_network_port
+
+```python
+def add_sc_network_port(
+    self,
+    instance: int,
+    name: str,
+    *,
+    network_number: int = 0,
+    apdu_length: int = 1476,
+    operational_certificate_file: int | None = None,
+    issuer_certificate_files: tuple[int, int] | None = None,
+    certificate_signing_request_file: int | None = None,
+    hub: ScHub | None = None,
+    hub_accept_uris: list[str] | None = None,
+) -> None
+```
+
+Add the server's BACnet/SC Network Port (#2852).
+
+Only on a BACnet/SC link: the port's VMAC is the link's `vmac`. At
+start the port is lent the link's view, so its MAC\_Address is the
+VMAC the link connected with, which a hub's duplicate refusal can
+change. Network\_Type reads 64, a proprietary value, below protocol
+revision 24. From 24 the port also serves its certificate Files and
+a signing request, which peers the `port_change_policy` allows
+can change and activate, and the server has one such port at most: a
+second raises ValueError.
+`operational_certificate_file`, `issuer_certificate_files` and
+`certificate_signing_request_file` name the File instances the
+port's certificate rows point at: one, a pair and one, all four
+distinct, each left out keeping its default (4194299, (4194300,
+4194301) and 4194302). Raises ValueError on another link
+and for a repeated or unaddressable File instance; BacnetProtocolError
+for a `network_number` of 65535 or an `apdu_length` under 50;
+RuntimeError once the server has started.
+
+`hub`, a running `ScHub` this device hosts, is lent to the port
+as its hub function: the port serves the hub's connections
+(`ScHubFunctionConnection`) and the requests it refused
+(`ScFailedConnectionRequest`), and `hub_accept_uris`, the URIs
+nodes reach the hub by (informational; at most 16 printable ASCII
+URIs of 256 octets, none with user information). The port gets a
+read-only view of the hub's records, never a way to change the hub.
+The view keeps that run's records: after the hub stops it serves
+them as ended, and a hub started again is not followed. The records
+are dated by the server's clock; a hub lent to two servers is dated
+by the clock of the server that lent it last. Every
+reader of the port learns the address, VMAC and device UUID of
+each node the hub accepted and of each peer it refused; a site that
+must not show them does not lend the hub. The rows are served at
+protocol revision 24; there, a port that lends a hub refuses every
+write to its certificate Files, whatever the policy says, since the
+hub runs on certificates of its own, the ones the `ScHub` was made
+with.
+Raises
+BacnetStateError (a RuntimeError) for a hub not running, and
+ValueError for `hub_accept_uris` without a hub or one the row
+can't show. A lend never waits for the hub, so a `status()` call
+in flight doesn't hold it up.
 
 ### BACnetServer.start
 
@@ -2299,24 +2758,31 @@ def start(self) -> Awaitable[None]
 Start the server and begin accepting BACnet requests.
 
 Every registration was checked at its `add_*` call, so the database
-takes them all. A refused start keeps them, with the Audit recipient,
-the forwarders' save counters and the forwarding configuration, for
-the next call: a `registered_network_port` that names no port or
+takes them all. A refused start keeps them, with the forwarders' save
+counters, for the next call: a `registered_network_port` that names no port or
 differs from the transport's, an SC hub that refuses the dial, a
 Device that cannot be prepared (#2748), and a refusal from the Rust
 server's own start, such as a port already in use or start-up
-validation (#2752). That last kind spends a router's application
-port: start the router again before the next start. A
-cancel gives the registrations back only before they reach the Rust
-server: an SC dial and a router lookup wait before that, while a
-B/IP, B/IPv6 or MS/TP start hands them over at once, so cancelling it
-once it runs drops them. What a cancelled start gives back returns
-when its future is dropped, so an immediate retry can raise "in
-progress" once. A running
+validation (#2752). A cancel gives the registrations back only
+before they reach the Rust server: an SC dial waits before that,
+while a B/IP, B/IPv6 or MS/TP start hands them over at once, so
+cancelling it once it runs drops them. What a cancelled start gives
+back returns when its future is dropped, so an immediate retry can
+raise "in progress" once. A running
 server raises RuntimeError; so do `add_*`, `set_file_*`, Audit
-selection and a second `start()` while a start is in progress. An endpoint's server
-(`await endpoint.server()`) raises RuntimeError: it started with its
-endpoint.
+selection and a second `start()` while a start is in progress. A
+node's server (`node.server`) raises RuntimeError: its node starts
+it.
+
+A start takes the registered objects; after `stop()`, add them
+again before the next start. The Audit configuration (recipient,
+Reporters and their settings, Audit Log parents, device bindings and
+sink) is not taken: it persists across runs and may change between
+them, and no call clears it. A restart therefore needs each configured
+Reporter and the sink's Audit Log added again; otherwise start()
+raises ValueError ("no pending Audit Reporter object with instance N",
+"no pending Audit Log object with instance N"). An Audit Log added
+again under its instance keeps its parent and forwards to it.
 
 ### BACnetServer.stop
 
@@ -2324,9 +2790,9 @@ endpoint.
 def stop(self) -> Awaitable[None]
 ```
 
-Join admitted work and release the owned transport. An endpoint's
-server (`await endpoint.server()`) raises RuntimeError: the
-endpoint's `close()` stops it.
+Join admitted work and release the owned transport. A node's
+server (`node.server`) raises RuntimeError: the node's `close()`
+stops it.
 
 Cancelling the returned Future retains shutdown ownership. Call stop()
 again to join it; a cleanup error also retains the owner for retry.
@@ -2340,6 +2806,13 @@ for a request that stop() cut short is dropped, and stop() waits, with
 no limit, until every save those objects queued has run, so storage
 holds what they serve. While storage holds it up, a warning naming the
 objects still saving is logged after 5 s and every 30 s after that.
+
+A log that keeps its records in files lets go of them here, so the
+same files can be opened again when stop() returns. When a log's
+storage failed and could not be written again by then, the files
+may hold less than the log served: stop() still stops everything and
+frees the files, then raises BacnetError naming each such log.
+Call stop() again, which then returns, to finish the shutdown.
 
 ### BACnetServer.local_address
 
@@ -2462,12 +2935,14 @@ counterpart; a commandable one raises OPTIONAL\_FUNCTIONALITY\_NOT\_SUPPORTED
 (use `write_property_local` with a priority). Binary values are
 BACnet logical values after Polarity, not raw hardware/interface levels
 (a raw Binary Input state goes through `set_physical_input_local`).
-An object with Out\_Of\_Service set rejects this update to preserve
-network simulation ownership. A Life Safety Point or Zone takes an
-Enumerated BACnetLifeSafetyState (standard, or 256..=65535) whether or
-not Out\_Of\_Service is set, since clients never write its Present\_Value;
-Tracking\_Value, Silenced and Operation\_Expected stay as they are. Other
-object types are not writable through this method.
+While Out\_Of\_Service is set, Present\_Value stays as it is to preserve
+network simulation ownership: an Input keeps the update, and its
+Present\_Value becomes the latest one on the return to service; a
+Value or Loop raises WRITE\_ACCESS\_DENIED. A Life Safety Point or Zone
+takes an Enumerated BACnetLifeSafetyState (standard, or 256..=65535)
+whether or not Out\_Of\_Service is set, since clients never write its
+Present\_Value; Tracking\_Value, Silenced and Operation\_Expected stay as
+they are. Other object types are not writable through this method.
 
 ### BACnetServer.set_reliability_local
 
@@ -2764,8 +3239,8 @@ def report_device_reset_local(self) -> Awaitable[None]
 Record a reset the application makes for its own reasons: a
 DEVICE\_RESET Audit record from this device, with no invoke ID
 (#1564). A peer's accepted restart is recorded already. RuntimeError
-when the server is not running. On an endpoint's server (#2617) the
-record goes through the endpoint's `source_audit_reporter`, as its
+when the server is not running. On a node's server (#2617) the
+record goes through the node's `source_audit_reporter`, as its
 peers' resets do, and nothing is recorded without one.
 
 ### BACnetServer.purge_audit_log
@@ -2914,6 +3389,7 @@ Get the DeviceCommunicationControl state.
 
 Returns `EnableDisable.ENABLE` or `EnableDisable.DISABLE_INITIATION`;
 the server refuses the deprecated `DISABLE`, so it never reports it.
+ENABLE is 0 and so false: compare with the members.
 Raises RuntimeError before start and after stop.
 
 ### BACnetServer.cov_counters
@@ -3024,6 +3500,104 @@ the broadcast of a binding check's second read, when a station other
 than the one claiming the device answered it. The device is asked
 again later; a configured `add_device_binding` settles it. Zero at
 each start. Raises RuntimeError before start and after stop.
+
+### BACnetServer.sc_port_activation
+
+```python
+def sc_port_activation(self) -> Awaitable[ScPortActivationStatus]
+```
+
+Whether changes to the server's BACnet/SC Network Port go into
+effect, and when they don't, why (#2852); and how many saves that
+were to put storage back after a refused activation failed
+(`storage_rollback_failures`). Read it after `start()`: a server
+whose certificate storage refuses a save starts all the same, with
+the port read-only. RuntimeError before start and after stop.
+
+### BACnetServer.stage_sc_certificate
+
+```python
+def stage_sc_certificate(
+    self,
+    port: int,
+    slot: Literal["operational", "issuer-1", "issuer-2"],
+    pem: bytes | str,
+) -> Awaitable[None]
+```
+
+Stage `pem` in `slot` of the server's own BACnet/SC port
+`port`, an instance (#2852). It replaces what the slot's File
+holds, as File\_Size 0 and then the certificate would, and waits,
+Changes\_Pending reading TRUE, until `activate_sc_port` or a peer's
+ReinitializeDevice puts it in force. `pem` is one PEM certificate;
+an empty one empties the slot. No `port_change_policy` is
+asked: the application owns the device. The change is logged and
+audited as from the local device. A node's server
+(`BACnetNode.server`) has the same calls.
+
+A wrong type raises TypeError and a slot name ValueError, when the
+call is made. On await: ValueError for an instance with no BACnet/SC
+port; `BacnetScPortRefusedError` when the port takes no change
+(`reason`: `"activation_off"`, `"takes_no_changes"` or
+`"hub_lent"`); `BacnetProtocolError` for octets the TLS library
+doesn't read as one certificate (SECURITY / CERTIFICATE\_MALFORMED)
+or too long for the File (OBJECT / FILE\_FULL); `BacnetStateError`
+before start, while the server stops and after.
+
+### BACnetServer.stage_sc_direct_connect
+
+```python
+def stage_sc_direct_connect(
+    self,
+    port: int,
+    *,
+    initiate: Optional[bool] = None,
+    accept: Optional[bool] = None,
+) -> Awaitable[None]
+```
+
+Stage one of the BACnet/SC port `port`'s direct-connect
+settings (#2852): `initiate` (SC\_Direct\_Connect\_Initiate\_Enable)
+or `accept` (SC\_Direct\_Connect\_Accept\_Enable), one per call. It
+waits as a staged certificate does. Neither or both raise ValueError
+when the call is made; a setting the link was not built for raises
+`BacnetProtocolError` (PROPERTY / WRITE\_ACCESS\_DENIED) on await,
+and the rest as `stage_sc_certificate`.
+
+### BACnetServer.validate_sc_port
+
+```python
+def validate_sc_port(self, port: int) -> Awaitable[ScPortVerdict]
+```
+
+Have the BACnet/SC port `port`'s link judge what waits, changing
+nothing, as a peer's VALIDATE\_CHANGES does, and return its verdict,
+which the port's Command\_Validation\_Result then reads (#2852). A
+write that lands after the copy the link judged makes it OBJECT /
+BUSY. On await, the refusals of `stage_sc_certificate`.
+
+### BACnetServer.activate_sc_port
+
+```python
+def activate_sc_port(self, port: int) -> Awaitable[None]
+```
+
+Put what waits on the BACnet/SC port `port` in force, as a
+peer's ReinitializeDevice ACTIVATE\_CHANGES would, without its
+password, policy and `on_reinitialize` (#2852): the link prepares
+what waits, storage keeps it, and the link then connects again
+under it. A refusal leaves the changes waiting and the connections
+as they were, and saves storage back to what runs. When that save
+fails, storage keeps the refused set, which the next start would
+run: it is logged at warning and counted in `sc_port_activation()`'s
+`storage_rollback_failures`.
+
+On await: `BacnetScPortRefusedError` with `reason`
+`"nothing_waits"` when nothing waits on the port;
+`BacnetProtocolError` for a set the link refuses (PROPERTY /
+INVALID\_CONFIGURATION\_DATA), a change that moved on since it was
+prepared, or storage's failure; and the other refusals of
+`stage_sc_certificate`.
 
 ### BACnetServer.sc_npdu_drop_counts
 
@@ -3171,11 +3745,10 @@ share its budget, and so do clients that share a certificate.
 Disconnect/Ack/close exchange and consumes the hub; dropping the hub
 without awaiting close only seals admission and cannot guarantee cleanup.
 
-### ScHub.__init__
+### ScHub()
 
 ```python
-def __init__(
-    self,
+ScHub(
     listen: str,
     cert: str,
     key: str,
@@ -3208,7 +3781,7 @@ def __init__(
     key_exchange: ScKeyExchangePolicy = "prefer-hybrid",
     peer_chain_limit: int = 4,
     authentication: ScAuthenticationPolicy = "any-supported",
-) -> None
+)
 ```
 
 ### ScHub.start
@@ -3341,6 +3914,28 @@ Properties:
 - `forwarding_peer_certificate: None`: Always None, for the reason `certificate` gives.
 - `invoke_id: Optional[int]`: A confirmed request's invoke ID; None for WriteGroup.
 
+## ScPortChangeContext
+
+One change a peer asks of the device's BACnet/SC port, which an
+`port_change_policy` callable allows or denies (#2852): a frozen, redacted copy of
+the request. It never holds an octet written to a certificate File nor a
+setting's new value. The addresses are what the request claims, not an
+authenticated identity. Not copyable or picklable.
+
+Properties:
+
+- `port: int`: The instance number of the Network Port that would change.
+- `kind: Literal['operational_certificate', 'issuer_certificate_1', 'issuer_certificate_2', 'direct_initiate', 'direct_accept', 'command', 'activate', 'other']`: What would change: a certificate, by a write to its File; a direct-connect setting; `"command"`, a write to the port's Command, whose value is in `command`; or `"activate"`, a ReinitializeDevice that puts what is `pending` into effect. `"other"` is a change this release has no name for: deny it.
+- `command: Optional[int]`: The value written to Command, for `kind` `"command"`.
+- `pending: tuple[str, ...]`: For `"activate"`, what waits to go into effect, in the names `kind` uses; empty for any other kind.
+- `source_mac: bytes`: The immediate link source: the requester, or the last router.
+- `source_network: Optional[int]`: The originating network a routed request claims, else None.
+- `source_address: Optional[bytes]`: The originating MAC a routed request claims, else None.
+- `provenance: Literal["unverified", "relayed_origin", "hub_channel", "direct_peer"]`: How the request arrived, as `MutationContext.provenance` gives it. Through a hub it is `relayed_origin`: the hub, not the peer's certificate, vouches for `source_mac`.
+- `principal: Optional[bytes]`: The SHA-256 of the originating peer's verified leaf certificate, for a direct BACnet/SC connection without a routed source. A Python server has no direct SC listener, so this is None.
+- `forwarding_peer_principal: Optional[bytes]`: The SHA-256 of the forwarding direct SC peer's leaf certificate, a router included; None, like `principal`, for a Python server.
+- `invoke_id: int`: The request's invoke ID.
+
 ## ScHubCertificateBinding
 
 Frozen installation group; exact leaf DER SHA-256, with redacted repr.
@@ -3354,16 +3949,15 @@ Properties:
 - `allowed_vmacs: tuple[bytes, ...]`
 - `leaf_sha256: tuple[bytes, ...]`
 
-### ScHubCertificateBinding.__init__
+### ScHubCertificateBinding()
 
 ```python
-def __init__(
-    self,
+ScHubCertificateBinding(
     *,
     uuid: bytes,
     allowed_vmacs: Sequence[bytes],
     leaf_sha256: Sequence[bytes],
-) -> None
+)
 ```
 
 ## CovCounters
@@ -3394,7 +3988,7 @@ Keys:
 
 `class CovPolicy(TypedDict, total=False)`
 
-BACnetServer(cov\_policy=...) COV limits, checked at construction; omitted keys keep their defaults.
+`BACnetServer`'s `cov_policy=` COV limits, checked at construction; omitted keys keep their defaults.
 
 Keys:
 
@@ -3413,7 +4007,7 @@ Keys:
 
 `class TimeSyncPolicy(TypedDict, total=False)`
 
-BACnetServer(time\_sync\_policy=...) inbound clock limits, checked at construction; omitted keys keep their defaults.
+`BACnetServer`'s `time_sync_policy=` inbound clock limits, checked at construction; omitted keys keep their defaults.
 
 Keys:
 
@@ -3490,6 +4084,39 @@ Keys:
 - `password_failure_total: int`
 - `throttled_total: int`
 
+## ScPortActivationStatus
+
+`class ScPortActivationStatus(TypedDict)`
+
+Whether a server puts changes to its BACnet/SC Network Port into
+effect (#2852), as its start decided.
+
+`activates` is true only for the `state` `"activates"`. Otherwise
+the port is read-only to peers: `"not_configured"` (no
+`on_reinitialize` or no certificate storage), `"no_port_takes_changes"`
+(no BACnet/SC port, or one below protocol revision 24) or
+`"storage_refused"`, when the start could not save to the storage, on a
+full disk say: `port` is then the Network Port's instance and `error`
+what the storage said, and both are None in every other state. Storage
+that can never keep a change refuses the start at 24 instead.
+`"other"` is a reason this release has no name for.
+
+`storage_rollback_failures` counts, since start, the saves that were
+to put storage back to what runs after an activation was refused (by
+`on_reinitialize`, or by the link once storage kept the set) and
+failed, each also logged at warning. Above zero, storage holds a refused
+set, and the next start runs it in place of what runs now: fix the
+storage, then activate a set before the device restarts so that the two
+agree again, or accept that the restart puts the refused set in force.
+
+Keys:
+
+- `activates: bool`
+- `state: Literal["activates", "not_configured", "no_port_takes_changes", "storage_refused", "other"]`
+- `port: int | None`
+- `error: str | None`
+- `storage_rollback_failures: int`
+
 ## ScNpduDropCounts
 
 `class ScNpduDropCounts(TypedDict)`
@@ -3509,12 +4136,16 @@ Keys:
 
 Independent counter samples, not a transactionally atomic aggregate.
 
+`confirmed_peak_active` is the most confirmed handlers live at once
+since start, protected recovery handlers included.
+
 Keys:
 
 - `recovery_active: int`
 - `recovery_admitted_total: int`
 - `recovery_overloaded_total: int`
 - `confirmed_active: int`
+- `confirmed_peak_active: int`
 - `confirmed_admitted_total: int`
 - `confirmed_overloaded_total: int`
 - `confirmed_global_overloaded_total: int`
@@ -3597,7 +4228,7 @@ PasswordThrottle = TypedDict(
 )
 ```
 
-BACnetServer(password\_throttle=...): the throttle on wrong DCC and ReinitializeDevice passwords (#2915), checked at construction; omitted keys keep their defaults. `per_source` and `global` are `(capacity, refill_interval_ms)` token buckets: capacity 1 to 65535, interval 1 to 86400000 ms. Each wrong or missing password spends a token from its source's bucket and from the global one; while either is empty, the source's requests get PASSWORD\_FAILURE whatever the password, the right one included. Defaults: 5 per source, one back a minute; 50 across the server, one back every 6 s. `max_sources` (1 to 65536, default 256) caps the table of sources; a new source past it replaces the one whose last wrong password is oldest. A source is the routed requester when a router relayed the request, else the link address. The throttle is always on, and applies only to a service with a configured password. The global bucket is there because source addresses can be forged; the price is that while an attacker keeps it empty, the operator's right password is refused too. Likewise, forging one operator's address keeps that operator out with a wrong password per refill interval. Declared in this form because `global` is a Python keyword.
+BACnetServer's `password_throttle=`: the throttle on wrong DCC and ReinitializeDevice passwords (#2915), checked at construction; omitted keys keep their defaults. `per_source` and `global` are `(capacity, refill_interval_ms)` token buckets: capacity 1 to 65535, interval 1 to 86400000 ms. Each wrong or missing password spends a token from its source's bucket and from the global one; while either is empty, the source's requests get PASSWORD\_FAILURE whatever the password, the right one included. Defaults: 5 per source, one back a minute; 50 across the server, one back every 6 s. `max_sources` (1 to 65536, default 256) caps the table of sources; a new source past it replaces the one whose last wrong password is oldest. A source is the routed requester when a router relayed the request, else the link address. The throttle is always on, and applies only to a service with a configured password. The global bucket is there because source addresses can be forged; the price is that while an attacker keeps it empty, the operator's right password is refused too. Likewise, forging one operator's address keeps that operator out with a wrong password per refill interval. Declared in this form because `global` is a Python keyword.
 
 ## ReinitializeHandler
 
@@ -3617,5 +4248,11 @@ AfterReinitialize = Callable[[ReinitializeRequest], Optional[Awaitable[None]]]
 
 ```python
 MutationHandler = Callable[[MutationContext], bool]
+```
+
+## ScPortChangeHandler
+
+```python
+ScPortChangeHandler = Callable[[ScPortChangeContext], bool]
 ```
 <!-- generated:end -->

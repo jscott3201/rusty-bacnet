@@ -5,6 +5,7 @@ use super::*;
 use crate::server::test_transport::TestTransport;
 use bacnet_objects::audit::AuditReporterObject;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
+use bacnet_objects::host::AuditReporterState;
 
 fn identity() -> bacnet_objects::DeviceIdentity {
     bacnet_objects::DeviceIdentity::new(10, 0).unwrap()
@@ -30,7 +31,7 @@ fn database(device: bool, recipient: bool, reporter: bool) -> ObjectDatabase {
         let logger = ObjectIdentifier::new(ObjectType::DEVICE, 20).unwrap();
         db.get_mut(&ObjectIdentifier::new(ObjectType::DEVICE, 10).unwrap())
             .unwrap()
-            .device_authority_internal()
+            .device_authority()
             .unwrap()
             .provision_audit_recipient(BACnetRecipient::Device(logger))
             .unwrap();
@@ -79,12 +80,12 @@ fn refusal(mut db: ObjectDatabase) -> String {
 fn observed(db: &mut ObjectDatabase) -> (Option<BACnetRecipient>, Option<u64>) {
     let recipient = db
         .get_mut(&ObjectIdentifier::new(ObjectType::DEVICE, 10).unwrap())
-        .and_then(|device| device.device_authority_internal())
+        .and_then(|device| device.device_authority())
         .and_then(|authority| authority.provisioned_audit_recipient().cloned());
     let epoch = db
         .get(&reporter_oid())
         .and_then(|object| object.audit_reporter())
-        .map(|reporter| reporter.status_internal().configuration_epoch());
+        .map(|reporter| reporter.status().configuration_epoch());
     (recipient, epoch)
 }
 

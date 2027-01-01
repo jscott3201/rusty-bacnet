@@ -260,10 +260,10 @@ fn the_index_then_the_name_are_checked_before_the_observer() {
     );
 }
 
-/// An input is taken in service and refused out of it, and reports to no
-/// observer even when one is given.
+/// An input is served in service and kept out of it until the object is back
+/// (#3156), and reports to no observer even when one is given.
 #[test]
-fn an_input_is_taken_in_service_and_reports_to_no_observer() {
+fn an_input_is_served_in_service_and_reports_to_no_observer() {
     let mut db = database();
     let mut observer = Heard::default();
     let real = PropertyValue::Real(22.5);
@@ -272,13 +272,13 @@ fn an_input_is_taken_in_service_and_reports_to_no_observer() {
     assert_eq!(read(&db, ai1(), P::PRESENT_VALUE), real);
     let oos = write(P::OUT_OF_SERVICE, PropertyValue::Boolean(true), None);
     assert_eq!(ok(apply(&mut db, ai1(), oos, None)), Applied::Written);
-    let later = input(PropertyValue::Real(30.0));
-    let result = heard(&mut db, ai1(), later, &mut observer, &[]);
-    assert_eq!(
-        refused(result),
-        (ErrorClass::PROPERTY, ErrorCode::WRITE_ACCESS_DENIED)
-    );
+    let later = PropertyValue::Real(30.0);
+    let result = heard(&mut db, ai1(), input(later.clone()), &mut observer, &[]);
+    assert_eq!(ok(result), Applied::Written);
     assert_eq!(read(&db, ai1(), P::PRESENT_VALUE), real);
+    let back = write(P::OUT_OF_SERVICE, PropertyValue::Boolean(false), None);
+    assert_eq!(ok(apply(&mut db, ai1(), back, None)), Applied::Written);
+    assert_eq!(read(&db, ai1(), P::PRESENT_VALUE), later);
     assert!(observer.calls.is_empty(), "{:?}", observer.calls);
 }
 

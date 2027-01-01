@@ -300,6 +300,8 @@ fn pics_device_union_applies_execution_view_to_every_instance() {
         assert_eq!(property(&raw, p), expected);
         assert_eq!(property(&served, p), expected);
     }
+    // The server runs both COV services, which require their lists
+    // (#2959).
     for p in [
         P::PROTOCOL_SERVICES_SUPPORTED,
         P::PROPERTY_LIST,
@@ -311,10 +313,7 @@ fn pics_device_union_applies_execution_view_to_every_instance() {
             Some(PropertyAccess {
                 readable: true,
                 writable: false,
-                optional: matches!(
-                    p,
-                    P::ACTIVE_COV_SUBSCRIPTIONS | P::ACTIVE_COV_MULTIPLE_SUBSCRIPTIONS
-                )
+                optional: false,
             })
         );
     }

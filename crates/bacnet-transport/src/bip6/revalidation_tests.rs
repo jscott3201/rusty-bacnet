@@ -15,9 +15,9 @@ use bacnet_types::error::Error;
 use tokio::net::UdpSocket;
 use tokio::time::Instant;
 
-use super::vmac_table::{REVALIDATE_AFTER, UNREACHABLE_FOR};
 use super::*;
 use crate::port::TransportPort;
+use bacnet_bip_core::bip6::{REVALIDATE_AFTER, UNREACHABLE_FOR};
 
 /// The peer's VMAC: device instance 1234.
 const PEER: [u8; 3] = [0x00, 0x04, 0xD2];
@@ -61,10 +61,8 @@ async fn settled(transport: &Bip6Transport) {
 }
 
 /// Let `by` go by in the table.
-fn backdate(transport: &Bip6Transport, by: Duration) {
-    transport
-        .resolver
-        .with_state(|state, _| state.table.backdate(by));
+fn backdate(transport: &Bip6Transport, by: bacnet_time::Duration) {
+    transport.resolver.with_state(|state, _| state.backdate(by));
 }
 
 fn kind(result: &Result<(), Error>) -> Option<std::io::ErrorKind> {
@@ -170,4 +168,55 @@ async fn a_quiet_peer_is_checked_by_unicast_and_removed_when_silent() {
     );
     assert_eq!(transport.lookup_vmac(peer_vmac), Some(peer_address));
     transport.stop().await.unwrap();
+}
+
+/// A start hands the table the prefixes of its link (#2971): `::1` is on
+/// the link, so it counts by itself and holds 16 peers. Counted as an
+/// off-link /64 it would hold 1,024.
+#[tokio::test]
+async fn a_started_transport_counts_an_on_link_address_singly() {
+    use bacnet_bip_core::bip6::{Heard, Learn, MAX_PER_ADDRESS};
+    let mut transport = Bip6Transport::new(Ipv6Addr::LOCALHOST, 0, Some(10));
+    let _rx = transport.start().await.unwrap();
+    let learned = transport.resolver.with_state(|state, now| {
+        let learn = |n: usize| {
+            let vmac = Bip6Vmac::new([0x10, 0, n as u8]);
+            let source = std::net::SocketAddrV6::new(Ipv6Addr::LOCALHOST, 40_000 + n as u16, 0, 0);
+            state.learn(vmac, source, Heard::Direct, now).outcome
+        };
+        (0..=MAX_PER_ADDRESS).map(learn).collect::<Vec<_>>()
+    });
+    let (last, rest) = learned.split_last().unwrap();
+    assert!(rest.iter().all(|learned| *learned == Learn::Bound));
+    assert_eq!(*last, Learn::SourceFull);
+    transport.stop().await.unwrap();
+}
+
+/// A lookup of an address's VMAC is answered though the address holds its
+/// whole share of the table (#2971): the answer is what this node asked
+/// for, so it is not dropped with that source's NPDUs. The peer is not
+/// learned.
+#[tokio::test]
+async fn a_virtual_address_resolution_succeeds_against_a_source_over_its_share() {
+    use bacnet_bip_core::bip6::{Heard, Learn, MAX_PER_ADDRESS};
+    let mut transport = Bip6Transport::new(Ipv6Addr::LOCALHOST, 0, Some(10));
+    let mut peer = Bip6Transport::new(Ipv6Addr::LOCALHOST, 0, Some(1234));
+    let _rx = transport.start().await.unwrap();
+    let _peer_rx = peer.start().await.unwrap();
+    transport.resolver.with_state(|state, now| {
+        for n in 0..MAX_PER_ADDRESS {
+            let vmac = Bip6Vmac::new([0x10, 0, n as u8]);
+            let source = std::net::SocketAddrV6::new(Ipv6Addr::LOCALHOST, 1 + n as u16, 0, 0);
+            let learned = state.learn(vmac, source, Heard::Direct, now);
+            assert_eq!(learned.outcome, Learn::Bound);
+        }
+    });
+    let peer_address = peer.local_address().unwrap();
+    let found = transport.resolve_virtual_address(peer_address).await;
+    assert_eq!(found.unwrap(), Bip6Vmac::new(PEER));
+    assert_eq!(transport.lookup_vmac(Bip6Vmac::new(PEER)), None);
+    assert_eq!(transport.resolution_counters().peers_refused_per_source, 1);
+    assert_eq!(transport.receive_counters().source_share_full, 0);
+    transport.stop().await.unwrap();
+    peer.stop().await.unwrap();
 }

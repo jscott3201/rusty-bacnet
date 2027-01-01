@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::database::ObjectDatabase;
+use crate::host::MembershipChanges;
 use crate::traits::StagingSource;
 use bacnet_types::constructed::BACnetStageLimitValue;
 use bacnet_types::enums::EngineeringUnits;
@@ -100,13 +101,13 @@ fn removing_a_staging_object_queues_its_nulls_and_wakes_the_server() {
     db.add(Box::new(object)).unwrap();
     let woken = alloc::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
     let counter = alloc::sync::Arc::clone(&woken);
-    db.set_membership_waker_internal(Some(alloc::sync::Arc::new(move || {
+    db.set_membership_waker(Some(alloc::sync::Arc::new(move || {
         counter.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     })));
     db.remove(&oid).unwrap().unwrap();
     assert_eq!(woken.load(core::sync::atomic::Ordering::Relaxed), 1);
     assert_eq!(
-        db.take_membership_work_internal().relinquishes,
+        db.take_membership_work().relinquishes,
         vec![(oid, null_to(8, &[1, 2]))]
     );
 }

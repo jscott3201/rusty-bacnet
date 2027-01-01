@@ -28,6 +28,7 @@ use crate::server::*;
 use bacnet_encoding::constructed::decode_event_notification;
 use bacnet_objects::analog::AnalogValueObject;
 use bacnet_objects::traits::BACnetObject;
+use bacnet_test_support::wait_until;
 use bacnet_types::constructed::BACnetRecipient;
 use bacnet_types::enums::{EnableDisable, EngineeringUnits, EventState, EventType};
 use tokio::time::Instant;
@@ -231,17 +232,6 @@ fn waiting(h: &Harness) -> usize {
 /// Destinations with a lane open.
 fn open_lanes(h: &Harness) -> usize {
     lanes(&h.server.notification_transactions).open()
-}
-
-/// Wait, on the paused clock, until `done` holds.
-async fn until(what: &str, mut done: impl FnMut() -> bool) {
-    for _ in 0..10_000 {
-        if done() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
-    panic!("never {what}");
 }
 
 /// The value that makes AV-1's `at`-th transition, from NORMAL: an alarm,
@@ -471,13 +461,16 @@ async fn writers_to_an_unbound_device_go_out_in_commit_order() {
         h.write_local(50.0),
         async {
             next_who_is(&h).await;
-            until("three committed", || sent_to(&h, &OTHER).len() == 3).await;
+            wait_until("three committed", async || sent_to(&h, &OTHER).len() == 3).await;
             assert_eq!(waiting(&h), 2, "two behind the head");
             transport.block_next_send();
             deliver(&h, &i_am(9), &DEVICE_9, None).await;
             transport.wait_blocked().await;
             tokio::join!(h.write_local_to(av2(), 50.0), async {
-                until("a fourth committed", || sent_to(&h, &OTHER).len() == 4).await;
+                wait_until("a fourth committed", async || {
+                    sent_to(&h, &OTHER).len() == 4
+                })
+                .await;
                 transport.release_sends(1);
             });
         }
@@ -563,7 +556,7 @@ async fn a_lane_waiting_for_the_i_am_fills_and_drops_the_newest() {
     let writes = futures_util::future::join_all((0..made).map(|at| h.write_local(flip(at))));
     tokio::join!(writes, async {
         next_who_is(&h).await;
-        until("all committed", || sent_to(&h, &OTHER).len() == made).await;
+        wait_until("all committed", async || sent_to(&h, &OTHER).len() == made).await;
         assert_eq!(waiting(&h), MAX_LANE_ENTRIES);
         let counters = h.server.event_notification_counters();
         let dropped = (made - 1 - MAX_LANE_ENTRIES) as u64;
@@ -631,7 +624,7 @@ async fn each_device_waits_on_its_own() {
     .await;
     tokio::join!(h.write_local(85.0), async {
         let mut looked_for = Vec::new();
-        until("two Who-Is", || {
+        wait_until("two Who-Is", async || {
             looked_for.extend(who_is_sent(&h).into_iter().map(|(_, who_is)| who_is));
             looked_for.len() == 2
         })

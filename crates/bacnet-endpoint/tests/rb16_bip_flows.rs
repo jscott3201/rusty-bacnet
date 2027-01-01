@@ -11,10 +11,11 @@
 //!   double) and `rb16_identity.rs` (determinism), never INSTEAD of these
 //!   real-UDP flows.
 //! - The endpoint's server role is the full server, read-only unless given
-//!   a policy (#2617). A confirmed COV notification draws
-//!   `Reject UNRECOGNIZED_SERVICE`, since only a full client on the session
-//!   takes one; a malformed confirmed event notification draws
-//!   `Reject INVALID_TAG`, since the server executes those.
+//!   a policy (#2617). With no client attached, the server answers a
+//!   confirmed COV notification as the client would (#3029), so a malformed
+//!   one draws the client's `Reject INVALID_TAG`; a malformed confirmed
+//!   event notification draws `Reject INVALID_TAG`, since the server
+//!   executes those.
 
 use std::net::Ipv4Addr;
 use std::time::Duration;
@@ -24,15 +25,16 @@ use bacnet_encoding::apdu::{
 };
 use bacnet_encoding::npdu::NpduAddress;
 use bacnet_encoding::npdu::{Npdu, decode_npdu, encode_npdu};
-use bacnet_endpoint::bip::BipEndpointBuilder;
 use bacnet_endpoint::identity::{DeviceIdentity, build_database_with_extra};
-use bacnet_endpoint::session::SessionRole;
+use bacnet_endpoint::{Node, read_only_server};
 use bacnet_network::layer::NetworkLayer;
 use bacnet_npdu::NetworkPriority;
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
+use bacnet_test_support::bounded_for;
 use bacnet_transport::bip::BipTransport;
 use bacnet_transport::bvll::{Bvll, decode_bvll, encode_bvll};
+use bacnet_transport::link::BipLink;
 use bacnet_types::MacAddr;
 use bacnet_types::enums::{
     AbortReason, ConfirmedServiceChoice, EngineeringUnits, ObjectType, PropertyIdentifier,
@@ -77,11 +79,12 @@ async fn bip_same_id_opposite_directions_routed_and_wrong_peer() {
     // destination on wire + routed reply; wrong-peer response isolation.
     let id = identity();
     let db = db_with_analog(&id, 1, 5.0);
-    let mut endpoint = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
-        .role(SessionRole::Both)
-        .database(db)
+    let mut endpoint = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))
         .device(id)
-        .build_session()
+        .database(db)
+        .server(read_only_server())
+        .build()
+        .await
         .unwrap();
     endpoint.start().await.unwrap();
 
@@ -129,10 +132,7 @@ async fn bip_same_id_opposite_directions_routed_and_wrong_peer() {
     // Wait for the outbound request to arrive so we learn the endpoint MAC,
     // then fire the inbound same-ID request concurrently (still in flight:
     // the outbound lease is held until we answer below).
-    let first = tokio::time::timeout(WAIT, rx_a.recv())
-        .await
-        .expect("outbound must arrive")
-        .expect("closed");
+    let first = bounded_for(WAIT, rx_a.recv()).await.expect("closed");
     let endpoint_mac = first.source_mac.clone();
     let first_iid = match decode_apdu(first.apdu).unwrap() {
         Apdu::ConfirmedRequest(r) => r.invoke_id,
@@ -175,30 +175,24 @@ async fn bip_same_id_opposite_directions_routed_and_wrong_peer() {
         .await
         .unwrap();
 
-    let out = tokio::time::timeout(WAIT, outbound)
+    let out = bounded_for(WAIT, outbound)
         .await
-        .expect("same-ID outbound hung")
         .unwrap()
         .expect("outbound failed");
     assert_eq!(out.object_identifier, oid(ObjectType::ANALOG_INPUT, 1));
     // Inbound reply arrives on the same peer channel (server→A, ID 0).
     let mut saw_inbound_ack = false;
-    let deadline = tokio::time::Instant::now() + WAIT;
-    while tokio::time::Instant::now() < deadline && !saw_inbound_ack {
-        match tokio::time::timeout(Duration::from_millis(200), rx_a.recv()).await {
-            Ok(recv) => {
-                let msg = recv.expect("closed");
-                if let Ok(Apdu::ComplexAck(a)) = decode_apdu(msg.apdu)
-                    && a.invoke_id == 0
-                {
-                    saw_inbound_ack = true;
-                }
-            }
-            _ => {
-                break;
+    bounded_for(WAIT, async {
+        while !saw_inbound_ack {
+            let msg = rx_a.recv().await.expect("closed");
+            if let Ok(Apdu::ComplexAck(a)) = decode_apdu(msg.apdu)
+                && a.invoke_id == 0
+            {
+                saw_inbound_ack = true;
             }
         }
-    }
+    })
+    .await;
     assert!(
         saw_inbound_ack,
         "same-ID inbound reply must arrive without cross-talk"
@@ -222,10 +216,7 @@ async fn bip_same_id_opposite_directions_routed_and_wrong_peer() {
             .await
     });
     // Wait until the request reaches A (lease held), then forge from B.
-    let req = tokio::time::timeout(WAIT, rx_a.recv())
-        .await
-        .expect("request must arrive")
-        .expect("closed");
+    let req = bounded_for(WAIT, rx_a.recv()).await.expect("closed");
     let live_iid = match decode_apdu(req.apdu.clone()).unwrap() {
         Apdu::ConfirmedRequest(r) => r.invoke_id,
         other => panic!("expected request, got {other:?}"),
@@ -289,11 +280,7 @@ async fn bip_same_id_opposite_directions_routed_and_wrong_peer() {
         .send_apdu(&genc, &endpoint_mac, false, NetworkPriority::Normal)
         .await
         .unwrap();
-    let done = tokio::time::timeout(WAIT, pending)
-        .await
-        .expect("wrong-peer test hung")
-        .unwrap()
-        .expect("failed");
+    let done = bounded_for(WAIT, pending).await.unwrap().expect("failed");
     assert_eq!(done.object_identifier, oid(ObjectType::ANALOG_INPUT, 1));
 
     endpoint.stop().await.unwrap();
@@ -307,11 +294,12 @@ async fn bip_routed_and_confirmed_cov_event_flows() {
     // event notifications draw Rejects. Raw UDP peer for full NPDU control.
     let id = identity();
     let db = db_with_analog(&id, 1, 3.0);
-    let mut endpoint = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
-        .role(SessionRole::Both)
-        .database(db)
+    let mut endpoint = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))
         .device(id)
-        .build_session()
+        .database(db)
+        .server(read_only_server())
+        .build()
+        .await
         .unwrap();
     endpoint.start().await.unwrap();
 
@@ -343,10 +331,7 @@ async fn bip_routed_and_confirmed_cov_event_flows() {
     });
     // Raw receives Original-Unicast BVLL + NPDU + ConfirmedRequest.
     let mut buf = vec![0u8; 2048];
-    let (len, src) = tokio::time::timeout(WAIT, raw.recv_from(&mut buf))
-        .await
-        .expect("raw must receive")
-        .unwrap();
+    let (len, src) = bounded_for(WAIT, raw.recv_from(&mut buf)).await.unwrap();
     let endpoint_socket = src;
     let bvll = decode_bvll(&buf[..len]).expect("bvll must decode");
     let npdu = decode_npdu(Bytes::copy_from_slice(&bvll.payload)).expect("npdu must decode");
@@ -394,11 +379,7 @@ async fn bip_routed_and_confirmed_cov_event_flows() {
     let mut rframe = BytesMut::new();
     encode_bvll(&mut rframe, &Bvll::OriginalUnicastNpdu(&rnpdu)).unwrap();
     raw.send_to(&rframe, endpoint_socket).await.unwrap();
-    let done = tokio::time::timeout(WAIT, outbound)
-        .await
-        .expect("outbound hung")
-        .unwrap()
-        .expect("failed");
+    let done = bounded_for(WAIT, outbound).await.unwrap().expect("failed");
     assert_eq!(done.object_identifier, oid(ObjectType::ANALOG_INPUT, 1));
 
     // Routed: endpoint client sends via router (raw peer as router MAC) to
@@ -416,10 +397,7 @@ async fn bip_routed_and_confirmed_cov_event_flows() {
             )
             .await
     });
-    let (len2, _) = tokio::time::timeout(WAIT, raw.recv_from(&mut buf))
-        .await
-        .expect("routed must arrive")
-        .unwrap();
+    let (len2, _) = bounded_for(WAIT, raw.recv_from(&mut buf)).await.unwrap();
     let bvll2 = decode_bvll(&buf[..len2]).expect("bvll2 decode");
     let npdu2 = decode_npdu(Bytes::copy_from_slice(&bvll2.payload)).expect("npdu2 decode");
     let dest = npdu2
@@ -475,9 +453,8 @@ async fn bip_routed_and_confirmed_cov_event_flows() {
     let mut f2 = BytesMut::new();
     encode_bvll(&mut f2, &Bvll::OriginalUnicastNpdu(&n2)).unwrap();
     raw.send_to(&f2, endpoint_socket).await.unwrap();
-    let routed_ack = tokio::time::timeout(WAIT, routed)
+    let routed_ack = bounded_for(WAIT, routed)
         .await
-        .expect("routed hung")
         .unwrap()
         .expect("routed failed");
     assert_eq!(
@@ -486,14 +463,15 @@ async fn bip_routed_and_confirmed_cov_event_flows() {
     );
 
     // Confirmed COV + event notifications with a malformed body draw a
-    // Reject on the wire (flow completes, no hang). The server executes no
-    // COV notification, which only a full client on the session takes, and
-    // executes the event notification, whose parameters it can't decode.
+    // Reject on the wire (flow completes, no hang). Both client handles are
+    // gone, so the server answers the COV notification in the client's
+    // place and rejects it as the client would (#3029); it executes the
+    // event notification, whose parameters it can't decode.
     for (choice, iid, expected) in [
         (
             ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION,
             61u8,
-            RejectReason::UNRECOGNIZED_SERVICE,
+            RejectReason::INVALID_TAG,
         ),
         (
             ConfirmedServiceChoice::CONFIRMED_EVENT_NOTIFICATION,
@@ -531,10 +509,7 @@ async fn bip_routed_and_confirmed_cov_event_flows() {
         let mut cf = BytesMut::new();
         encode_bvll(&mut cf, &Bvll::OriginalUnicastNpdu(&cn)).unwrap();
         raw.send_to(&cf, endpoint_socket).await.unwrap();
-        let (rl, _) = tokio::time::timeout(WAIT, raw.recv_from(&mut buf))
-            .await
-            .expect("reject must arrive")
-            .unwrap();
+        let (rl, _) = bounded_for(WAIT, raw.recv_from(&mut buf)).await.unwrap();
         let rb = decode_bvll(&buf[..rl]).unwrap();
         let rn = decode_npdu(Bytes::copy_from_slice(&rb.payload)).unwrap();
         match decode_apdu(rn.payload).unwrap() {
@@ -587,10 +562,7 @@ async fn bip_routed_and_confirmed_cov_event_flows() {
     let mut sf = BytesMut::new();
     encode_bvll(&mut sf, &Bvll::OriginalUnicastNpdu(&sn)).unwrap();
     raw.send_to(&sf, endpoint_socket).await.unwrap();
-    let (al, _) = tokio::time::timeout(WAIT, raw.recv_from(&mut buf))
-        .await
-        .expect("abort must arrive")
-        .unwrap();
+    let (al, _) = bounded_for(WAIT, raw.recv_from(&mut buf)).await.unwrap();
     let ab = decode_bvll(&buf[..al]).unwrap();
     let an = decode_npdu(Bytes::copy_from_slice(&ab.payload)).unwrap();
     match decode_apdu(an.payload).unwrap() {

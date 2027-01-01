@@ -750,6 +750,6 @@ async fn the_test_line_has_one_owner_at_a_time() {
     let busy = lines.participant(&args, &plain).await.err().expect("busy");
     assert!(busy.to_string().contains("still holds the port"), "{busy}");
     drop(reader);
-    let (mut client, _) = lines.participant(&args, &plain).await.unwrap();
+    let (client, _) = lines.participant(&args, &plain).await.unwrap();
     client.stop().await.unwrap();
 }

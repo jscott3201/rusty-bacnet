@@ -17,9 +17,11 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bacnet_ops::octets::hex;
+use bacnet_tool::safety::certs::CertFiles;
 use bacnet_tool::safety::desk::{Caller, Waiting};
-use bacnet_tool::safety::{DEFAULT_MINUTES, Level, Preview, Tier};
+use bacnet_tool::safety::{DEFAULT_MINUTES, Level, Preview, Tier, tiers};
+use bacnet_types::enums::{ObjectType, PropertyIdentifier};
+use bacnet_types::hex;
 use bacnet_types::sync::MutexExt;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -30,10 +32,15 @@ use self::seal::Sealer;
 use crate::policy::{ArmMode, PlanGrant, WritePolicy};
 
 /// The server's write state: its armed session, the plan grant's budget
-/// spent, the confirmation sealer, and the signals that tell subscribers
-/// of `bacnet://session` and `bacnet://ledger` they changed.
+/// spent, the confirmation sealer, the signals that tell subscribers of
+/// `bacnet://session` and `bacnet://ledger` they changed, and which Files
+/// each device's BACnet/SC ports name, as read this session (#3117).
 pub(crate) struct Writes {
     pub(crate) sealer: Sealer,
+    /// Which Files each device's BACnet/SC ports name, read before the
+    /// first write that reaches a File's contents there; a write or revert
+    /// to one is for a person only.
+    pub(crate) certs: CertFiles,
     armed: Mutex<Option<Armed>>,
     /// The plan grant's writes as last read from or saved to the
     /// workspace's count ([`budget`]), which is what a write is checked
@@ -79,6 +86,7 @@ impl Writes {
         let (used, count_error) = budget::load(policy);
         Self {
             sealer: Sealer::new(),
+            certs: CertFiles::new(),
             armed: Mutex::new(None),
             plan_used: AtomicU32::new(used),
             count_error: Mutex::new(count_error),
@@ -291,17 +299,34 @@ pub(crate) struct ClientElicitation {
     pub(crate) supported: bool,
 }
 
+/// The refusal of a change at `tier`, above T1, for why it is there: a
+/// client's confirmation can't approve it.
+pub(crate) fn needs_verified(tier: Tier, why: Option<&str>) -> Approval {
+    let why = why.map_or(String::new(), |why| format!(" ({why})"));
+    refused(
+        "needs-verified-approver",
+        format!(
+            "a {tier:?} change{why} needs an approver the server can verify: a plan grant that \
+             covers it, or the person at a bacnet TUI this server is attached to; a client's \
+             confirmation approves T1 only"
+        ),
+    )
+}
+
 impl Approver for ClientElicitation {
-    fn approve(&self, _: &str, _: &Preview, tier: Tier) -> Approval {
+    fn approve(&self, _: &str, preview: &Preview, tier: Tier) -> Approval {
         if tier != Tier::T1 {
-            return refused(
-                "needs-verified-approver",
-                format!(
-                    "a {tier:?} change needs an approver the server can verify (the TUI, in a \
-                     later release); a client's confirmation approves T1 only"
-                ),
-            );
+            return needs_verified(tier, preview.why);
         }
+        self.ask()
+    }
+}
+
+impl ClientElicitation {
+    /// The client's confirmation of a T1 change: asked for, arming a
+    /// session as well where the profile lets it, or refused when no
+    /// session is armed and none may be, or the client can't be asked.
+    pub(crate) fn ask(&self) -> Approval {
         let arm = match (self.armed, self.arm) {
             (true, _) => None,
             (false, ArmMode::Elicit) => Some(DEFAULT_MINUTES),
@@ -332,18 +357,44 @@ pub(crate) struct PlanApprover<'a> {
     pub(crate) workspace: &'a Path,
 }
 
+/// The refusal of a write `plan` doesn't cover, if it doesn't: to
+/// `target` (an object type and property) on `device` at `priority`,
+/// named `label`. A revert is held to the rule of the write it undoes
+/// (#2968).
+pub(crate) fn outside_plan(
+    plan: &PlanGrant,
+    (device, target, priority): (u32, (ObjectType, PropertyIdentifier), Option<u8>),
+    label: &str,
+) -> Option<Approval> {
+    if plan.covers(device, target, priority) {
+        return None;
+    }
+    // A property the plan lists on a device it covers, still not covered:
+    // its tier comes from the object type, which a plan's names don't
+    // single out, or its value is a priority or a place to write or report
+    // to, which its ranges don't bound (#2973).
+    let left = plan.leaves_to_a_person(device, target);
+    let why = match (tiers::reach(target.0, target.1).why(), left) {
+        (Some(why), Some(left)) => {
+            format!(" ({why}; {left}: a person sends it from the bacnet TUI)")
+        }
+        _ => String::new(),
+    };
+    Some(refused(
+        "outside-plan",
+        format!("{label} is outside the plan grant{why}"),
+    ))
+}
+
 impl Approver for PlanApprover<'_> {
     fn approve(&self, _: &str, preview: &Preview, _: Tier) -> Approval {
-        let outside = preview.items.iter().find(|item| {
-            !self
-                .plan
-                .covers(item.spec.device, item.spec.property, item.priority)
+        let outside = preview.items.iter().find_map(|item| {
+            let target = (item.spec.object.object_type(), item.spec.property);
+            let write = (item.spec.device, target, item.priority);
+            outside_plan(self.plan, write, &item.label())
         });
-        if let Some(item) = outside {
-            return refused(
-                "outside-plan",
-                format!("{} is outside the plan grant", item.label()),
-            );
+        if let Some(refusal) = outside {
+            return refusal;
         }
         let n = u32::try_from(preview.items.len()).unwrap_or(u32::MAX);
         match self.writes.spend(self.plan, n, self.workspace) {
@@ -364,8 +415,8 @@ pub(crate) fn preview_digest(preview: &Preview) -> String {
         .map(|item| {
             json!([
                 item.label(),
-                hex(&item.value.bytes),
-                item.before.as_ref().map(|b| hex(&b.bytes)),
+                hex::encode(&item.value.bytes),
+                item.before.as_ref().map(|b| hex::encode(&b.bytes)),
                 format!("{:?}", item.occupancy),
                 item.commandable,
                 item.gate.name(),
@@ -379,7 +430,7 @@ pub(crate) fn preview_digest(preview: &Preview) -> String {
         preview.gate.name(),
         items
     ]);
-    hex(&Sha256::digest(canonical.to_string().as_bytes()))
+    hex::encode(&Sha256::digest(canonical.to_string().as_bytes()))
 }
 
 /// The MCP front end as the desk's caller: its level, the fields its
@@ -559,6 +610,12 @@ impl Caller for McpCaller<'_> {
         at: &bacnet_ops::DeviceAddress,
     ) -> Option<String> {
         let reverting = self.reverting.as_ref()?;
+        // A revert is a write (#2968): what approved it must still hold as
+        // each one goes, so a session or plan grant that ended since stops
+        // the rest, as it stops a write.
+        if let Some(why) = self.refusal() {
+            return Some(why);
+        }
         if let Some(why) = self.claim_refusal(entry, at) {
             return Some(why);
         }
@@ -568,6 +625,15 @@ impl Caller for McpCaller<'_> {
                 entry.device
             )),
             _ => None,
+        }
+    }
+
+    /// The TUI's, on its desk; the server's own otherwise. Never a person:
+    /// a write or revert for a person only is refused for this caller.
+    fn cert_files(&self) -> Option<&CertFiles> {
+        match self.host {
+            Some(host) => host.cert_files(),
+            None => Some(&self.writes.certs),
         }
     }
 

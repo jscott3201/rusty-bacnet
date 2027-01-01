@@ -1,6 +1,7 @@
 use super::*;
 use crate::sc_tls::ScTlsInput;
 use bacnet_test_pki::{Ca, Key, KeyAlg, Spec};
+use bacnet_types::hex::Hex;
 use rustls::pki_types::{PrivatePkcs1KeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer};
 
 struct Material {
@@ -168,15 +169,9 @@ fn a_decoded_key_prints_no_key_bytes() {
             inner(format!("{run:?}")),
             inner(format!("{run:x?}")),
             inner(format!("{run:02x?}")),
-            run.iter().map(|byte| format!("{byte:02x}")).collect(),
-            run.iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<Vec<_>>()
-                .join(" "),
-            run.iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<Vec<_>>()
-                .join(":"),
+            Hex::lower(run).to_string(),
+            Hex::lower(run).separated(' ').to_string(),
+            Hex::lower(run).separated(':').to_string(),
         ];
         for form in forms {
             assert!(!shown.contains(&form), "key bytes {form} in {shown}");

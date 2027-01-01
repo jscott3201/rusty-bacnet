@@ -11,14 +11,14 @@ from rusty_bacnet import (
 
 class OrdinaryCovFieldsTests(unittest.IsolatedAsyncioTestCase):
     async def test_none_and_zero_lifetimes_deliver_initial_change_and_cancel(self):
-        server = BACnetServer(503_805, interface="127.0.0.1", port=0,
-                             broadcast_address="127.0.0.1")
+        server = BACnetServer.bip(503_805, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1")
         server.add_analog_input(1, "Indefinite COV", present_value=10.0)
         target = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
         await server.start()
         try:
-            async with BACnetClient(interface="127.0.0.1", port=0,
-                                    broadcast_address="127.0.0.1", apdu_timeout_ms=2000) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                        broadcast_address="127.0.0.1", apdu_timeout_ms=2000) as client:
                 notifications = asyncio.Queue()
                 iterator = await client.cov_notifications()
 

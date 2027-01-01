@@ -27,10 +27,11 @@ pub(super) fn decode_context<'a>(
     let end = pos.checked_add(tag.length as usize).ok_or_else(|| {
         DecodeError::new(DecodingKind::InvalidEncoding, pos, "length overflow").within(field)
     })?;
-    if end > data.len() {
-        return Err(Error::buffer_too_short(end, data.len()));
+    // `end` is at or past `pos`, so only the data's end can refuse.
+    match data.get(pos..end) {
+        Some(contents) => Ok((contents, end)),
+        None => Err(Error::buffer_too_short(end, data.len())),
     }
-    Ok((&data[pos..end], end))
 }
 
 /// Read a context-tagged Unsigned that fits in 32 bits.

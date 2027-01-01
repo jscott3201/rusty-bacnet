@@ -221,8 +221,9 @@ fn a_setting_of_another_datatype_is_a_problem() {
     assert!(read.problems.is_empty() && read.relinquish_default.is_some());
 }
 
-/// A problem says what came back: its datatype and its text, device text
-/// cleaned as a name is; NULL as NULL. A character string in a character
+/// A problem says what came back: its datatype and its text, a string
+/// escaped as the formatter shows one and then cleaned as a name is; NULL
+/// as NULL. A character string in a character
 /// set this stack doesn't convert can't be decoded, which isn't a wrong
 /// datatype: the problem names the set.
 #[test]
@@ -236,7 +237,8 @@ fn a_problem_says_what_came_back() {
         (
             ObjectType::ANALOG_OUTPUT,
             row(P::RELINQUISH_DEFAULT, text("auto\u{7}")),
-            "not a Real (got a character string, \"auto \")",
+            // The string's control character by its code (#2993).
+            r#"not a Real (got a character string, "auto\u{7}")"#,
         ),
         (
             ObjectType::BINARY_OUTPUT,

@@ -5,6 +5,28 @@
 // change what Python callers write (#902).
 #![allow(clippy::too_many_arguments)]
 #![forbid(unsafe_code)]
+// Headroom under rustc's recursion limit (#2637). Proving that a Python
+// call's future is `Send` (or `Unpin`) walks every future it awaits, down
+// through bacnet-ops and bacnet-client to a link's send, and a change in
+// any crate below can make that walk deeper: the overflow (E0275) then
+// shows only in this crate's builds, and points at the call, not the
+// change. Debug builds (CI's clippy, tests and maturin build) take a lower
+// limit, so they fail while 8 of the default 128 is still left; release
+// builds, the wheels and the sdist keep the default.
+//
+// Need: 99 (98 fails), measured 2026-12-07 on macOS arm64 with rustc
+// 1.99.0 by `cargo clippy -p rusty-bacnet --all-targets`; Linux and
+// Windows not measured. The deepest walk is a `PointIterator` batch
+// (`high_level::walk`) down to a BACnet/SC direct dial. It was 118, a
+// Device call's station lookup, until `make` in `high_level::device`
+// put that lookup behind a trait object (#3026).
+//
+// When this fails, put a future in the chain behind `Pin<Box<dyn Future
+// + Send>>`, as that `make` does, rather than raise the number: the proof
+// starts again at the trait object. `Box::pin` alone keeps the future's
+// type and makes the walk longer, not shorter. To measure the need, lower
+// the number until the build fails.
+#![cfg_attr(debug_assertions, recursion_limit = "120")]
 
 use pyo3::prelude::*;
 
@@ -13,7 +35,6 @@ mod app_transport;
 mod bip_options;
 mod client;
 mod discovery;
-mod endpoint;
 mod errors;
 mod event_stream;
 mod export_223;
@@ -30,6 +51,7 @@ mod log_records;
 mod logging_bridge;
 mod mstp_py;
 mod mutation_policy;
+mod node;
 mod object_audit_policy;
 mod object_options;
 mod point_registration;
@@ -45,6 +67,7 @@ mod sc_identity;
 mod sc_inspection;
 mod sc_npdu;
 mod sc_peer;
+mod sc_port;
 mod sc_reconnect;
 mod server;
 mod tls;
@@ -80,6 +103,7 @@ fn rusty_bacnet(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Register client and server classes
     m.add_class::<client::BACnetClient>()?;
     m.add_class::<server::BACnetServer>()?;
+    m.add_class::<node::PyBACnetNode>()?;
     m.add_class::<hub::PyScHub>()?;
     m.add_class::<hub_bindings::PyScHubCertificateBinding>()?;
     m.add_class::<bip_options::PyForeignDevice>()?;
@@ -97,11 +121,11 @@ fn rusty_bacnet(m: &Bound<'_, PyModule>) -> PyResult<()> {
     export_223::register(m)?;
     high_level::register(m)?;
     sc_inspection::register(m)?;
-    endpoint::register(m)?;
     router::register(m)?;
     reinitialize::register(m)?;
     load_shedder::register(m)?;
     mutation_policy::register(m)?;
+    sc_port::register(m)?;
     m.add_function(wrap_pyfunction!(mstp_py::list_serial_ports, m)?)?;
     m.add_function(wrap_pyfunction!(log_records::decode_log_records, m)?)?;
 

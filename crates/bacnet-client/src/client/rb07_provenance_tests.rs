@@ -36,7 +36,7 @@ async fn verified_relayed_provenance() -> TransportProvenance {
         };
         let mut buf = BytesMut::new();
         encode_sc_message(&mut buf, &accept);
-        ws_hub.send(&buf).await.unwrap();
+        ws_hub.send(buf.freeze()).await.unwrap();
         ws_hub
     });
     let mut rx = transport.start().await.unwrap();
@@ -52,7 +52,7 @@ async fn verified_relayed_provenance() -> TransportProvenance {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &msg);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
     let received = timeout(Duration::from_secs(2), rx.recv())
         .await
         .expect("hub relay timed out")

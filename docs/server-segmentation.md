@@ -31,6 +31,36 @@ independent local progress timer. The dispatch loop wakes for the earliest
 live deadline even with no new input, and recomputes deadlines after refresh,
 completion and removal. Timer-wheel resolution can delay observing expiry.
 
+A link may hold one of the dispatch loop's own sends (a SegmentACK, an Abort,
+or the stored answer to a repeated LifeSafetyOperation) for longer than a
+transfer may stay silent, while it looks up an address or connects. Neither
+clock counts that against a requester that kept its time (#3277):
+
+- A segment that waited behind such a send counts as in time if its transfer
+  wasn't due when that turn of the loop began. The loop doesn't know when a
+  waiting segment came, so one that came too late, but during the hold, is taken
+  too. The transfer of another requester that falls due meanwhile ends later
+  than that by the hold plus the turns of the frames that waited; frames that
+  come later don't hold it back.
+- That gives way where the table is full. When one of the limits below would
+  refuse a segment, the transfers that are over by the time now and that the
+  segment needs gone end first, each with its `Abort` where it draws one. The
+  requester that sent the segment pays first: its own transfers end before
+  those of others, and of each the longest due first. A segment that waited for
+  one of those draws the invalid-state Abort, even if it came in time.
+- While the link holds a transfer's own SegmentACK, both of its clocks stand
+  still. A requester that only repeats itself keeps its transfer for the 16
+  seconds below plus those holds. Their sum has no limit of its own: a requester
+  that keeps drawing negative SegmentACKs, on a link that holds each of them,
+  keeps its place for as long as that goes on.
+- A segment zero under the invoke ID of the same requester's transfer that is
+  due opens a new one. The old one ends without an Abort, which the requester
+  would take for its new request. While the transfer is live, segment zero is a
+  repeat, and the saved segments stay. The exception is the full table above: if
+  the old transfer ends there for a segment ahead of the new segment zero, its
+  `Abort` goes out, and the requester hears it before the SegmentACK of the new
+  request.
+
 The existing local 16-second no-progress cap remains a resource policy. When
 it expires, the server removes the transfer and sends a server `Abort` with
 reason `OTHER` using the original next hop, routed destination and response
@@ -58,7 +88,11 @@ once. After that it acknowledges each full window, counted from its last
 acknowledgment, positive or negative (Clause 5.4.5.2), and the last segment.
 A requester that sends its whole first window without waiting still
 completes: the segments it sends again after segment zero's acknowledgment
-are duplicates and are discarded. While the whole request still executes, a
+are duplicates and are discarded. A segment that names another service than
+its transfer's first segment, whatever its sequence number, ends the transfer
+with an Abort (INVALID_APDU_IN_THIS_STATE): neither request is executed, and
+the next segment zero opens a fresh transfer (#3257). While the whole request
+still executes, a
 segment of it sent again by the same requester, in the same trust context
 and by a route of the same origin, is acknowledged again with the last
 sequence number and window instead (Clause 5.4.5.3, #2751). So does a
@@ -133,26 +167,29 @@ and then asked for again with a negative acknowledgment: about two segment
 timeouts for each request that spans more than one window.
 
 `DeviceIdentity` is shared by full servers and endpoints, with a 5000 ms
-segment timeout. `with_apdu_segment_timeout_ms(...)` changes both. An
-`EndpointSession` takes any of the four modes (#2617): its full server follows
+segment timeout. `with_apdu_segment_timeout_ms(...)` changes both. A
+`Node` takes any of the four modes (#2617): its full server follows
 the table above, and its client follows the same identity, accepting segmented
 answers only when the Device receives segments, sending segmented requests only
 when it transmits them, and taking the identity's Tseg as its segment timeout.
 A selected Device database must state the identity's mode. The client's APDU
-timeout and retries stay the session's. When the Device receives segments, the
-session's client also reassembles a segmented COV notification of either form
+timeout and retries stay the node's. When the Device receives segments, the
+node's client also reassembles a segmented COV notification of either form
 (#2646) with the full server's receiver, acknowledging as the full server
 does, all with the server bit set, and answers the whole notification as one
-that came in one APDU. A segmented ConfirmedEventNotification is the full
+that came in one APDU. While no client is attached, the full server
+reassembles it instead and answers it in the client's place, counting it once
+in `ServerSeatCounters::unclaimed_cov_notifications` (#3029). A segmented
+ConfirmedEventNotification is the full
 server's to reassemble and answer; once it is whole the server hands it to the
-session's client, which publishes it to `event_notifications()` once per
+node's client, which publishes it to `event_notifications()` once per
 transmission and answers nothing, as with one that came in one APDU (#2743).
 Such copies hold at most 4 MiB on the client's seat
 (`MAX_REASSEMBLED_COPY_OCTETS`): a copy's share comes back once the client's
 dispatch has decoded it and dropped its octets, and what the client publishes
 to its subscribers is decoded and holds none. A copy past the bound is dropped
 and counted with the client seat's drops, and the server's answer does not
-depend on it. A standalone client, or one on a session with no
+depend on it. A standalone client, or one on a node with no
 server role, reassembles every segmented confirmed request the same way,
 unless its `ClientConfig::segmentation` receives no segments: it executes a
 notification and rejects any other service as unrecognized, as it does an

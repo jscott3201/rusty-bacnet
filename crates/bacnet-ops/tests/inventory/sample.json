@@ -5,7 +5,7 @@
     "name": "AHU-1, \"East\"",
     "properties": {
       "object-name": {
-        "value": "\"AHU-1, \"East\"\"",
+        "value": "\"AHU-1, \\\"East\\\"\"",
         "decoded": "AHU-1, \"East\""
       },
       "vendor-name": {
@@ -399,7 +399,7 @@
       "max_present_value": null,
       "polarity": null,
       "present_value": {
-        "value": "\"=HYPERLINK(\"x\")\"",
+        "value": "\"=HYPERLINK(\\\"x\\\")\"",
         "decoded": "=HYPERLINK(\"x\")"
       },
       "command_priority": null,

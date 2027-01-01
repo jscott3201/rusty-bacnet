@@ -15,8 +15,9 @@ fn already_started() -> Error {
     Error::state(Lifecycle::AlreadyStarted, "NetworkLayer is already started")
 }
 
-// NetworkLayer has one unnamed transport; router MACs are scoped to the
-// ingress port's network number, never the routed NPDU SNET/SADR.
+// NetworkLayer has one unnamed transport, a router's application port apart;
+// router MACs are scoped to the ingress port's network number, never the
+// routed NPDU SNET/SADR.
 type AdmissionSource = (Option<u16>, MacAddr);
 
 fn apdu_source(apdu: &ReceivedApdu) -> AdmissionSource {
@@ -47,7 +48,8 @@ pub struct QueueAdmissionSnapshot {
     pub full_drops: u64,
     /// Arriving APDUs dropped by the tracked queue's quota of 16 per source:
     /// complete source MAC bytes for NetworkLayer, (ingress port network number,
-    /// source MAC bytes) for routers, never routed NPDU SNET/SADR. See the
+    /// source MAC bytes) for routers and for a NetworkLayer on a router's
+    /// application port, never routed NPDU SNET/SADR. See the
     /// [source-key definitions](crate::layer#source-keys-and-drop-precedence).
     /// Saturates at `u64::MAX`. Closed takes precedence; otherwise evaluated
     /// before global Full, even when the queue has room. Always zero for control
@@ -138,7 +140,8 @@ impl QueueAdmissionCounters {
 /// [`RouterOptions::track_admission`](crate::router::RouterOptions::track_admission) or
 /// [`RouterOptions::network_control_receiver_with_admission`](crate::router::RouterOptions::network_control_receiver_with_admission). The queue
 /// holds 256 items; tracked APDUs additionally have a quota of 16 queued items per
-/// source MAC (NetworkLayer) or (ingress port network number, source MAC) (router).
+/// source MAC (NetworkLayer) or (ingress port network number, source MAC) (router,
+/// or NetworkLayer on a router's application port).
 /// Controls have no per-source quota. **Closed > fairness > Full** determines
 /// drop attribution; an admission drop releases the arriving payload, metadata
 /// and reply sender without reply bytes or a wire rejection, never evicting an
@@ -535,7 +538,9 @@ impl<T: TransportPort + 'static> NetworkLayer<T> {
     /// Unlike the raw receiver, this tracks depth/high-water and drop totals via
     /// [`AdmissionReceiver::counters`] and caps each complete source MAC byte
     /// value at 16 queued, unconsumed APDUs in the 256-item queue. The single
-    /// transport uses no port key and ignores routed NPDU SNET/SADR for quotas.
+    /// transport uses no port key, a router's application port apart: there
+    /// each source MAC is counted per router port. Quotas ignore routed NPDU
+    /// SNET/SADR.
     /// Dequeuing releases one source slot even if the consumer retains the APDU.
     /// **Closed > fairness > Full** selects one drop reason, releasing the
     /// arriving payload, metadata and reply sender without sending reply bytes

@@ -11,6 +11,9 @@
 //! The hub's certificates are read after each connect under a timeout, and
 //! the read races the stop, so neither a busy connection lock nor the read
 //! holds up the end of a session. No lock is held across another await.
+//! With each poll go the hub connection records the link keeps for its
+//! Network Port (#2852), dated by a UTC clock the worker lends it: the link
+//! has no other wall clock in a client.
 
 use std::future::Future;
 use std::time::Duration;
@@ -26,7 +29,7 @@ use super::EventSink;
 use crate::sc_doctor::CertSummary;
 use crate::tui::app::sc::{Severity, describe};
 use crate::tui::message::WorkerEvent;
-use crate::tui::sc::{LinkEvent, LinkSnapshot, ScReport};
+use crate::tui::sc::{HubRecords, LinkEvent, LinkSnapshot, ScReport};
 
 /// What one read of the connected hub gives: its certificates and the
 /// report of the TLS session.
@@ -59,6 +62,19 @@ pub(crate) async fn run<T: TransportPort + 'static>(
             // snapshot, so nothing falls between.
             let events = early.unwrap_or_else(|| sc.connection_events());
             let status = || sc.connection_status().into();
+            let monitor = sc.link_monitor();
+            {
+                use bacnet_types::sc_port::ScPortStatus as _;
+                monitor.lend_clock(Box::new(utc_before));
+            }
+            let records = || {
+                use bacnet_transport::sc::ScActiveHub;
+                use bacnet_types::sc_port::ScPortStatus as _;
+                Some(HubRecords {
+                    primary: monitor.hub_connection(ScActiveHub::Primary),
+                    failover: monitor.hub_connection(ScActiveHub::Failover),
+                })
+            };
             let chain = || async {
                 // A timeout drops the lock wait with the future.
                 let info = tokio::time::timeout(CHAIN_WAIT, sc.hub_peer_info()).await;
@@ -68,11 +84,50 @@ pub(crate) async fn run<T: TransportPort + 'static>(
                     (chain, Some(Box::new(tls)))
                 })
             };
-            pump(events, status, chain, sink, stop).await;
+            pump(events, (status, records), chain, sink, stop).await;
         }
     }
     #[cfg(not(feature = "sc-tls"))]
     let _ = (client, sink, stop, early);
+}
+
+/// The UTC date and time `age` ago, as BACnet writes them: the clock the
+/// worker lends the link to date its records with.
+#[cfg(feature = "sc-tls")]
+fn utc_before(
+    age: Duration,
+) -> Option<(
+    bacnet_types::primitives::Date,
+    bacnet_types::primitives::Time,
+)> {
+    let now = time::OffsetDateTime::now_utc();
+    bacnet_date_time(now.checked_sub(time::Duration::try_from(age).ok()?)?)
+}
+
+/// `at` as a BACnet date and time; `None` before 1900 or after 2155, which
+/// BACnet's year can't hold.
+#[cfg(feature = "sc-tls")]
+fn bacnet_date_time(
+    at: time::OffsetDateTime,
+) -> Option<(
+    bacnet_types::primitives::Date,
+    bacnet_types::primitives::Time,
+)> {
+    use bacnet_types::primitives::{Date, Time};
+    let year = u8::try_from(at.year().checked_sub(1900)?).ok()?;
+    let date = Date {
+        year,
+        month: u8::from(at.month()),
+        day: at.day(),
+        day_of_week: at.weekday().number_from_monday(),
+    };
+    let time = Time {
+        hour: at.hour(),
+        minute: at.minute(),
+        second: at.second(),
+        hundredths: u8::try_from(at.millisecond() / 10).ok()?,
+    };
+    Some((date, time))
 }
 
 fn log(event: &LinkEvent) {
@@ -84,21 +139,25 @@ fn log(event: &LinkEvent) {
     }
 }
 
-/// The worker's loop over `events`, with `status` for snapshots and
-/// `chain` for the hub's certificates.
-pub(crate) async fn pump<S, C, F>(
+/// The worker's loop over `events`, with `status` for snapshots and the
+/// port's hub records, and `chain` for the hub's certificates.
+pub(crate) async fn pump<S, R, C, F>(
     mut events: broadcast::Receiver<ScEvent>,
-    status: S,
+    (status, records): (S, R),
     chain: C,
     sink: &EventSink,
     mut stop: mpsc::Receiver<()>,
 ) where
     S: Fn() -> LinkSnapshot,
+    R: Fn() -> Option<HubRecords>,
     C: Fn() -> F,
     F: Future<Output = Option<HubTls>>,
 {
     let snapshot = || {
         sink.offer(WorkerEvent::Sc(ScReport::Status(status())));
+        if let Some(records) = records() {
+            sink.offer(WorkerEvent::Sc(ScReport::Records(Box::new(records))));
+        }
     };
     // Read the chain, racing the stop: true when the session ended first.
     let certificates = async |stop: &mut mpsc::Receiver<()>| -> bool {
@@ -177,7 +236,7 @@ mod tests {
         let stalled = || std::future::pending::<Option<HubTls>>();
         tokio::time::timeout(
             Duration::from_secs(60),
-            pump(events, snapshot, stalled, &sink, stop),
+            pump(events, (snapshot, || None), stalled, &sink, stop),
         )
         .await
         .expect("the stop ends the worker");
@@ -193,7 +252,7 @@ mod tests {
         }
         let (sink, mut ui) = EventSink::channel(64);
         let (stop_tx, stop) = mpsc::channel(1);
-        let pumped = pump(events, snapshot, || async { None }, &sink, stop);
+        let pumped = pump(events, (snapshot, || None), || async { None }, &sink, stop);
         let reports = async {
             let mut seen = Vec::new();
             while seen.len() < 5 {
@@ -221,5 +280,75 @@ mod tests {
                 .load(std::sync::atomic::Ordering::Relaxed),
             3
         );
+    }
+
+    /// The port's records go with each status poll.
+    #[tokio::test(start_paused = true)]
+    async fn the_hub_records_go_with_each_poll() {
+        use bacnet_types::constructed::BACnetSCHubConnection;
+        let (_tx, events) = broadcast::channel(2);
+        let (sink, mut ui) = EventSink::channel(64);
+        let (stop_tx, stop) = mpsc::channel(1);
+        let records = || {
+            Some(HubRecords {
+                primary: BACnetSCHubConnection::NEVER,
+                failover: BACnetSCHubConnection::NEVER,
+            })
+        };
+        let pumped = pump(events, (snapshot, records), || async { None }, &sink, stop);
+        let reports = async {
+            let mut seen = Vec::new();
+            while seen.len() < 4 {
+                match ui.recv().await {
+                    Some(WorkerEvent::Sc(report)) => seen.push(report),
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
+            drop(stop_tx);
+            seen
+        };
+        let ((), seen) = tokio::join!(pumped, reports);
+        let both = Box::new(records().unwrap());
+        assert_eq!(
+            seen,
+            [
+                ScReport::Status(snapshot()),
+                ScReport::Records(both.clone()),
+                ScReport::Status(snapshot()),
+                ScReport::Records(both),
+            ]
+        );
+    }
+
+    /// The lent clock writes UTC as BACnet does: years from 1900, Monday
+    /// as day 1, hundredths; a time BACnet's year can't hold has no date.
+    #[cfg(feature = "sc-tls")]
+    #[test]
+    fn the_lent_clock_is_utc_as_bacnet_writes_it() {
+        use bacnet_types::primitives::{Date, Time};
+        // 2026-12-13 23:59:58.567 UTC, a Sunday.
+        let at =
+            time::OffsetDateTime::from_unix_timestamp_nanos(1_797_206_398_567_000_000).unwrap();
+        assert_eq!(
+            bacnet_date_time(at),
+            Some((
+                Date {
+                    year: 126,
+                    month: 12,
+                    day: 13,
+                    day_of_week: 7
+                },
+                Time {
+                    hour: 23,
+                    minute: 59,
+                    second: 58,
+                    hundredths: 56
+                }
+            ))
+        );
+        let early = time::OffsetDateTime::from_unix_timestamp(-2_208_988_801).unwrap();
+        assert_eq!(bacnet_date_time(early), None);
+        assert!(utc_before(Duration::ZERO).is_some());
+        assert_eq!(utc_before(Duration::from_secs(u64::MAX)), None);
     }
 }

@@ -4,6 +4,7 @@ use crate::server::test_transport::{
 };
 use bacnet_encoding::apdu::decode_apdu;
 use bacnet_encoding::npdu::decode_npdu;
+use bacnet_test_support::bounded_for;
 use bacnet_transport::port::TransportProvenance;
 use bytes::Bytes;
 use tokio::sync::{mpsc, watch};
@@ -144,10 +145,15 @@ fn spawn_segmented_complex_ack_with_options(
     )
 }
 
+/// How long [`wait_for_sent_len`] (and `request_window_interop`'s log wait)
+/// waits: well under the default segment timeout (5 s), and under the window
+/// and receive timers these tests leave at their defaults. Each of those sends a frame of its own (a
+/// retransmitted segment, an Abort) that would also make up the count, and
+/// a retransmission is the very frame an ignored SegmentAck test awaits.
+const BEFORE_A_SEGMENT_TIMER: Duration = Duration::from_secs(1);
+
 async fn wait_for_sent_len(sent: &SendLog, expected: usize) {
-    tokio::time::timeout(Duration::from_secs(1), sent.wait_for_len(expected))
-        .await
-        .expect("timed out waiting for segmented response frame");
+    bounded_for(BEFORE_A_SEGMENT_TIMER, sent.wait_for_len(expected)).await;
 }
 
 async fn send_segment_ack(
@@ -317,6 +323,7 @@ mod refusal_warnings;
 mod request_byte_budget;
 mod request_byte_budget_failures;
 mod request_during_answer;
+mod request_held_send;
 mod request_payload_detachment;
 mod request_peer_quota;
 mod request_progress;
@@ -324,6 +331,7 @@ mod request_progress_expiry;
 mod request_reassembly;
 mod request_receive_timeout;
 mod request_repeat_while_executing;
+mod request_service_change;
 mod request_window_interop;
 mod routing_overlap;
 

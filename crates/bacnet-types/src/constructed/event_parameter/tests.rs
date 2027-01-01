@@ -130,6 +130,93 @@ fn change_of_state_accepts_every_base_flat_property_state() {
     }
 }
 
+/// Every enumerated property state keeps the choice tag Clause 21 gives it
+/// and its value, and a tag with no choice is refused.
+#[test]
+fn every_enumerated_property_state_keeps_its_tag_and_value() {
+    use BACnetPropertyStates as S;
+    type Kind = fn(u32) -> BACnetPropertyStates;
+    let kinds: &[(u64, Kind)] = &[
+        (1, S::BinaryValue),
+        (2, S::EventType),
+        (3, S::Polarity),
+        (4, S::ProgramChange),
+        (5, S::ProgramState),
+        (6, S::ReasonForHalt),
+        (7, S::Reliability),
+        (8, S::State),
+        (9, S::SystemStatus),
+        (10, S::Units),
+        (11, S::UnsignedValue),
+        (12, S::LifeSafetyMode),
+        (13, S::LifeSafetyState),
+        (14, S::RestartReason),
+        (15, S::DoorAlarmState),
+        (16, S::Action),
+        (17, S::DoorSecuredStatus),
+        (18, S::DoorStatus),
+        (19, S::DoorValue),
+        (20, S::FileAccessMethod),
+        (21, S::LockStatus),
+        (22, S::LifeSafetyOperation),
+        (23, S::Maintenance),
+        (24, S::NodeType),
+        (25, S::NotifyType),
+        (27, S::ShedState),
+        (28, S::SilencedState),
+        (30, S::AccessEvent),
+        (31, S::ZoneOccupancyState),
+        (32, S::AccessCredentialDisableReason),
+        (33, S::AccessCredentialDisable),
+        (34, S::AuthenticationStatus),
+        (36, S::BackupState),
+        (37, S::WriteStatus),
+        (38, S::LightingInProgress),
+        (39, S::LightingOperation),
+        (40, S::LightingTransition),
+        (42, S::BinaryLightingValue),
+        (43, S::TimerState),
+        (44, S::TimerTransition),
+        (45, S::BacnetIpMode),
+        (46, S::NetworkPortCommand),
+        (47, S::NetworkType),
+        (48, S::NetworkNumberQuality),
+        (49, S::EscalatorOperationDirection),
+        (50, S::EscalatorFault),
+        (51, S::EscalatorMode),
+        (52, S::LiftCarDirection),
+        (53, S::LiftCarDoorCommand),
+        (54, S::LiftCarDriveStatus),
+        (55, S::LiftCarMode),
+        (56, S::LiftGroupMode),
+        (57, S::LiftFault),
+        (58, S::ProtocolLevel),
+        (59, S::AuditLevel),
+        (60, S::AuditOperation),
+    ];
+    for (tag, kind) in kinds {
+        for value in [0, 7, 0x0102_0304, u32::MAX] {
+            let state = kind(value);
+            let flat = property_state_pv(&state);
+            let PropertyValue::List(members) = &flat else {
+                panic!("{state:?}: {flat:?}");
+            };
+            assert_eq!(members[0], PropertyValue::Unsigned(*tag), "{state:?}");
+            assert_eq!(property_state_from_pv(&flat).unwrap(), state);
+        }
+    }
+    for reserved in [26, 29, 35, 61, 62, 255] {
+        let PropertyValue::List(mut members) = property_state_pv(&S::BinaryValue(7)) else {
+            unreachable!();
+        };
+        members[0] = PropertyValue::Unsigned(reserved);
+        assert!(
+            property_state_from_pv(&PropertyValue::List(members)).is_err(),
+            "{reserved}"
+        );
+    }
+}
+
 #[test]
 fn change_of_state_accepts_base_flat_integer_state() {
     let legacy = PropertyValue::List(vec![

@@ -16,7 +16,7 @@ pub enum NumberControl {
     /// A local query.
     WhatIs {
         /// Whether it came as a logical broadcast, which lets a node that
-        /// is not a router hold its answer ([`DelayedAnswer`]); one sent to
+        /// is not a router hold its answer (up to [`ANSWER_DELAY_MAX`]); one sent to
         /// the node alone is answered at once (Clause 6.4.19).
         broadcast: bool,
     },
@@ -203,6 +203,14 @@ impl LocalNetworkNumber {
         self.0.turned_away.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// How many controls a queue between the layer's control queue and the
+    /// Number owner has turned away, full ([`Self::turned_away`]): a part
+    /// of [`Self::losses`], which counts the layer's own queue too. A
+    /// node's counters show it (#2640).
+    pub fn turned_away_count(&self) -> u64 {
+        self.0.turned_away.load(Ordering::Relaxed)
+    }
+
     /// How many times the node kept its number against what it heard: a
     /// window of answers that named two numbers, or may have lost one, an
     /// agreed number the router check refused or the number held outranks,
@@ -262,9 +270,10 @@ impl Drop for Note<'_> {
 }
 
 mod answer;
+pub(crate) use answer::DelayedAnswer;
 #[cfg(any(test, feature = "test-support"))]
 pub use answer::queue_answer_waits;
-pub use answer::{ANSWER_DELAY_MAX, ANSWER_DELAY_MIN, DelayedAnswer};
+pub use answer::{ANSWER_DELAY_MAX, ANSWER_DELAY_MIN};
 
 mod rounds;
 use rounds::Question;

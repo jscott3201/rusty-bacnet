@@ -9,7 +9,7 @@
 //! nothing is in flight, and every deadline the tests meet is virtual.
 //!
 //! Each node gets a 6-byte B/IP MAC on 127.0.0.1, so the source Audit route
-//! bindings still name it by socket address, and a session reports it as its
+//! bindings still name it by socket address, and a node reports it as its
 //! B/IP address. A unicast reaches the node that owns the MAC. No test here
 //! broadcasts, so a broadcast panics rather than pass without its frame
 //! reaching anyone.
@@ -17,7 +17,7 @@
 //! `max_npdu` keeps its default, 1497 octets each way,
 //! which is what a running `BipTransport` reports.
 //!
-//! The crate's unit tests include this file once, as `session::bus_port`,
+//! The crate's unit tests include this file once, as `node::bus_port`,
 //! and integration tests include it by path, like `port_retry.rs`.
 use bacnet_transport::bvll::encode_bip_mac;
 use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};

@@ -21,8 +21,8 @@ PROMPTLY = 0.5
 
 class ServerCallsBesideAWriteTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.server = BACnetServer(503_811, interface="127.0.0.1", port=0,
-                                   broadcast_address="127.0.0.1")
+        self.server = BACnetServer.bip(503_811, interface="127.0.0.1", port=0,
+                                       broadcast_address="127.0.0.1")
         self.server.add_analog_input(1, "Alarms to Device 99")
         self.server.add_notification_class(0, "To Device 99")
         await self.server.start()

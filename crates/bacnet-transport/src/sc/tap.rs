@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use bacnet_types::data_link::DataLink;
 use bacnet_types::error::Error;
+use bytes::Bytes;
 
 use super::connector::WebSocketConnector;
 use super::{ScActiveHub, ScTransport, WebSocketPort};
@@ -51,14 +52,14 @@ impl<W: WebSocketPort> WebSocketPort for TappedSocket<W> {
     /// the reader report it, before this send returns, but not before the
     /// message itself is reported here, so a request is always ahead of its
     /// answer (#2519). A message whose send then fails has been reported.
-    async fn send(&self, data: &[u8]) -> Result<(), Error> {
-        self.record(TapDirection::Outbound, data);
+    async fn send(&self, data: Bytes) -> Result<(), Error> {
+        self.record(TapDirection::Outbound, &data);
         self.inner.send(data).await
     }
 
     /// Receive, reporting the message before handing it on. Reporting
     /// never waits, so this is as cancel safe as the wrapped receive.
-    async fn recv(&self) -> Result<Vec<u8>, Error> {
+    async fn recv(&self) -> Result<Bytes, Error> {
         let data = self.inner.recv().await?;
         self.record(TapDirection::Inbound, &data);
         Ok(data)

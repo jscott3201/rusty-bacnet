@@ -32,7 +32,7 @@ async fn direct_response_registered_transport_stop_abort_drop_seal_retained_list
                 .build_direct_encapsulated_npdu(NPDU, &[])
                 .unwrap(),
         );
-        peer.send(&bytes).await.unwrap();
+        peer.send(bytes.freeze()).await.unwrap();
         let ingress = tokio::time::timeout(Duration::from_secs(5), rx.recv())
             .await
             .unwrap()

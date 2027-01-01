@@ -17,13 +17,14 @@ use tokio::time::Instant;
 
 use super::STOP_SEND_BUDGET;
 use crate::port::TransportPort;
-use crate::sc::close_test_support::{Probe, Recorder, eventually, recorder};
+use crate::sc::close_test_support::{Probe, Recorder, recorder};
 use crate::sc::data_attribute_tests::hub_accept;
 use crate::sc::test_waits::until;
 use crate::sc::{
     CLOSE_GRACE, ScDisconnectCause, ScEvent, ScReconnectConfig, ScTransport, WebSocketPort,
 };
 use crate::sc_frame::{ScFunction, decode_sc_message};
+use bacnet_test_support::wait_until;
 use bacnet_types::error::Error;
 
 const NODE_VMAC: [u8; 6] = [0x01; 6];
@@ -208,7 +209,7 @@ async fn the_first_connect_and_a_primary_restore_close_the_sockets_they_give_up(
                 ScFunction::DisconnectRequest
             );
             // The failover hub never answers: the close follows the grace.
-            eventually("the failover socket's close", || {
+            wait_until("the failover socket's close", async || {
                 !failover_probe.closes().is_empty()
             })
             .await;
@@ -247,7 +248,7 @@ enum LinkEnd {
 /// peer's, no status when the peer stopped answering heartbeats.
 #[tokio::test(start_paused = true)]
 async fn an_outbound_direct_link_closes_by_how_it_ended() {
-    use crate::sc::direct_membership::{DirectMembership, DirectRole, disconnect_request};
+    use crate::sc::direct_membership::{Claim, DirectMembership, DirectRole, disconnect_request};
     use crate::sc::direct_pool::PooledDirect;
     use crate::sc::direct_socket::DirectSocket;
     for (end, expected) in [
@@ -258,7 +259,13 @@ async fn an_outbound_direct_link_closes_by_how_it_ended() {
         let (socket, probe) = recorder();
         let owner = Arc::new(DirectMembership::default());
         let member = owner
-            .reserve([2; 16], [2; 6], [1; 16], [1; 6], DirectRole::Outbound, 16)
+            .reserve(
+                Claim::unverified([2; 16], [2; 6]),
+                [1; 16],
+                [1; 6],
+                DirectRole::Outbound,
+                16,
+            )
             .unwrap()
             .commit();
         let permits = Arc::new(tokio::sync::Semaphore::new(1));
@@ -270,13 +277,14 @@ async fn an_outbound_direct_link_closes_by_how_it_ended() {
             None,
             (1476, 1476),
             (3_000, 6_000),
+            crate::sc::CLOSE_GRACE,
         );
         match end {
             LinkEnd::Retired => pooled.member.retire(),
             LinkEnd::Answered => {
                 let mut wire = bytes::BytesMut::new();
                 crate::sc_frame::encode_sc_message(&mut wire, &disconnect_request());
-                probe.hub.send(&wire).await.unwrap();
+                probe.hub.send(wire.freeze()).await.unwrap();
             }
             // The worker probes at 3 s and gives up at 6 s.
             LinkEnd::Unanswered => {}
@@ -331,7 +339,7 @@ async fn an_unanswered_failover_after_reconnect_exhaustion_is_closed() {
         .await
         .expect("no failover dial")
         .unwrap();
-    eventually("the failover socket's close", || {
+    wait_until("the failover socket's close", async || {
         !failover.closes().is_empty()
     })
     .await;
@@ -370,7 +378,7 @@ async fn an_unanswered_reconnect_dial_is_closed_without_a_status() {
         .await
         .expect("no redial")
         .unwrap();
-    eventually("the redial's close", || !redial.closes().is_empty()).await;
+    wait_until("the redial's close", async || !redial.closes().is_empty()).await;
     assert_eq!(redial.closes(), [None]);
     transport.stop().await.unwrap();
 }
@@ -399,7 +407,10 @@ async fn an_unanswered_restore_dial_is_closed_without_a_status() {
         .await
         .expect("no restore dial")
         .unwrap();
-    eventually("the restore dial's close", || !restore.closes().is_empty()).await;
+    wait_until("the restore dial's close", async || {
+        !restore.closes().is_empty()
+    })
+    .await;
     assert_eq!(restore.closes(), [None]);
     assert_eq!(failover_probe.closes(), []);
     transport.stop().await.unwrap();
@@ -421,7 +432,11 @@ async fn a_result_that_ends_the_hub_link_closes_by_what_it_was() {
         let mut transport = ScTransport::new(socket, NODE_VMAC).with_device_uuid([1; 16]);
         let mut events = transport.connection_events();
         started(&mut transport, &probe).await;
-        probe.hub.send(&wire).await.unwrap();
+        probe
+            .hub
+            .send(bytes::Bytes::copy_from_slice(&wire))
+            .await
+            .unwrap();
         loop {
             let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
                 .await
@@ -431,7 +446,7 @@ async fn a_result_that_ends_the_hub_link_closes_by_what_it_was() {
                 break;
             }
         }
-        eventually("the close", || !probe.closes().is_empty()).await;
+        wait_until("the close", async || !probe.closes().is_empty()).await;
         assert_eq!(probe.closes(), [expected], "{wire:02x?}");
         transport.stop().await.unwrap();
     }
@@ -457,7 +472,9 @@ async fn refuse_next_connect(hub: &crate::sc::LoopbackWebSocket) {
             .expect("no Connect-Request")
             .unwrap();
         if decode_sc_message(&data).unwrap().function == ScFunction::ConnectRequest {
-            hub.send(&duplicate_vmac_nak(&data)).await.unwrap();
+            hub.send(bytes::Bytes::copy_from_slice(&duplicate_vmac_nak(&data)))
+                .await
+                .unwrap();
             return;
         }
     }
@@ -512,7 +529,10 @@ async fn a_duplicate_vmac_nak_closes_the_socket_it_answers() {
             assert_eq!(probe.closes(), [None]);
             let first = dialled.recv().await.unwrap();
             refuse_next_connect(&first.hub).await;
-            eventually("the refused socket's close", || !first.closes().is_empty()).await;
+            wait_until("the refused socket's close", async || {
+                !first.closes().is_empty()
+            })
+            .await;
             assert_eq!(first.closes(), [Some(1000)]);
             let second = dialled.recv().await.unwrap();
             hub_accept(&second.hub, [0x10; 6]).await;

@@ -5,13 +5,15 @@
 //! `handle_segmented_complex_ack` runs two steps in turn: `admit_segment`
 //! admits the segment to its transaction, and `receive_admitted_segment`
 //! takes it into the transaction's reassembly session, acknowledges the
-//! window and completes the transaction on the final segment.
+//! first segment, the end of each window and the final segment, and completes
+//! the transaction on the final one.
 //!
 //! The log lines moved with the code, so their target is now
 //! `bacnet_client::client::segmented_receive`, not
 //! `bacnet_client::client::segmentation`: a log filter on the old target
 //! no longer matches them.
 
+use super::dispatch_context::ReplyLink;
 use super::segmentation_context::{InboundSegmentSource, ReassemblyAbortTarget};
 use super::*;
 use crate::tsm::{CompletionOutcome, SegmentedAckArrival};
@@ -43,7 +45,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     )]
     pub(super) fn handle_segmented_complex_ack<'a>(
         tsm: &'a Arc<SyncMutex<Tsm>>,
-        network: &'a Arc<NetworkLayer<T>>,
+        link: &'a ReplyLink<'a, T>,
         seg_state: &'a mut HashMap<SegKey, SegmentedReceiveState>,
         source: InboundSegmentSource<'a>,
         ack: bacnet_encoding::apdu::ComplexAck,
@@ -51,11 +53,11 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     ) -> impl Future<Output = ()> + Send + 'a {
         async move {
             let Some(admitted) =
-                Self::admit_segment(tsm, network, seg_state, &source, &ack, limits).await
+                Self::admit_segment(tsm, link, seg_state, &source, &ack, limits).await
             else {
                 return;
             };
-            Self::receive_admitted_segment(tsm, network, seg_state, source, ack, limits, admitted)
+            Self::receive_admitted_segment(tsm, link, seg_state, source, ack, limits, admitted)
                 .await;
         }
     }
@@ -66,7 +68,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// whatever the refusal sends.
     async fn admit_segment(
         tsm: &Arc<SyncMutex<Tsm>>,
-        network: &Arc<NetworkLayer<T>>,
+        link: &ReplyLink<'_, T>,
         seg_state: &mut HashMap<SegKey, SegmentedReceiveState>,
         source: &InboundSegmentSource<'_>,
         ack: &ComplexAck,
@@ -99,7 +101,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 );
                 Self::abort_reassembly(
                     tsm,
-                    network,
+                    link,
                     state.abort_target(&tsm_mac),
                     ack.invoke_id,
                     bacnet_types::enums::AbortReason::INVALID_APDU_IN_THIS_STATE,
@@ -145,7 +147,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 SegmentedResponseAdmission::InitialResponseAborted { wire_reason } => {
                     seg_state.remove(&key);
                     Self::send_client_abort(
-                        network,
+                        link,
                         source_mac,
                         source_network,
                         ack.invoke_id,
@@ -158,7 +160,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 SegmentedResponseAdmission::NoTransaction => {
                     seg_state.remove(&key);
                     Self::send_client_abort(
-                        network,
+                        link,
                         source_mac,
                         source_network,
                         ack.invoke_id,
@@ -198,7 +200,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             );
             Self::abort_reassembly(
                 tsm,
-                network,
+                link,
                 ReassemblyAbortTarget {
                     tsm_mac: &tsm_mac,
                     owner: &owner,
@@ -221,15 +223,16 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     }
 
     /// Take an admitted segment into its transaction's reassembly session,
-    /// opening the session on the first: store it, acknowledge the window,
-    /// and complete the transaction once the final segment is in.
+    /// opening the session on the first: store it, acknowledge the first, the
+    /// end of a window and the final one, and complete the transaction once
+    /// the final segment is in.
     ///
     /// Not an `async fn`, for the reason `handle_segmented_complex_ack`
     /// gives: the arguments are taken apart here and the block captures the
     /// parts once.
     fn receive_admitted_segment<'a>(
         tsm: &'a Arc<SyncMutex<Tsm>>,
-        network: &'a Arc<NetworkLayer<T>>,
+        link: &'a ReplyLink<'a, T>,
         seg_state: &'a mut HashMap<SegKey, SegmentedReceiveState>,
         source: InboundSegmentSource<'a>,
         ack: ComplexAck,
@@ -249,7 +252,6 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             seq,
         } = admitted;
         async move {
-            let proposed_ws = ack.proposed_window_size.unwrap_or(1);
             let state = seg_state
                 .entry(key.clone())
                 .or_insert_with(|| SegmentedReceiveState {
@@ -263,7 +265,10 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     last_sequence_number: 0,
                     duplicate_count: 0,
                     window_position: 0,
-                    actual_window_size: proposed_ws,
+                    // What the first segment proposes, within the range the
+                    // answer may state (Clause 5.4.4.3). It holds for the
+                    // whole transfer: a later segment's proposal isn't read.
+                    actual_window_size: ack.proposed_window_size.unwrap_or(1).clamp(1, 127),
                     accepted_segments: 0,
                 });
             // Compat-mode live read: the key already isolates contexts; the
@@ -278,7 +283,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             {
                 seg_state.remove(&key);
                 Self::send_client_abort(
-                    network,
+                    link,
                     source_mac,
                     source_network,
                     ack.invoke_id,
@@ -290,7 +295,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
 
             if seq != state.expected_next_seq {
                 Self::refuse_out_of_order_segment(
-                    network,
+                    link,
                     state,
                     seq,
                     &ack,
@@ -321,7 +326,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 seg_state.remove(&key);
                 Self::abort_reassembly(
                     tsm,
-                    network,
+                    link,
                     ReassemblyAbortTarget {
                         tsm_mac: &tsm_mac,
                         owner: &owner,
@@ -366,7 +371,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 Err(None) => {
                     seg_state.remove(&key);
                     Self::send_client_abort(
-                        network,
+                        link,
                         source_mac,
                         source_network,
                         ack.invoke_id,
@@ -386,7 +391,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     seg_state.remove(&key);
                     Self::abort_reassembly(
                         tsm,
-                        network,
+                        link,
                         ReassemblyAbortTarget {
                             tsm_mac: &tsm_mac,
                             owner: &owner,
@@ -405,8 +410,16 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             state.last_sequence_number = seq;
             state.window_position += 1;
 
-            // Per-window SegmentAck: only ack at window boundary or final segment (Clause 5.2.2)
-            let should_ack = !ack.more_follows || state.window_position >= state.actual_window_size;
+            // The first segment is acknowledged at once, whatever window it
+            // proposes: its server sent it alone and waits for the window
+            // (Clauses 5.4.4.2, 5.4.4.3 and 5.4.5.3, #3256). Then the last
+            // segment of each window and the final segment (Clause 5.4.4.4).
+            // A window is counted from the last positive acknowledgement. A
+            // gap doesn't start the count again as that clause has it, and
+            // `window_position` says why (#3257).
+            let should_ack = first_accepted_segment
+                || !ack.more_follows
+                || state.window_position >= state.actual_window_size;
 
             if should_ack {
                 state.window_position = 0;
@@ -424,8 +437,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     warn!(error = %e, "Failed to encode SegmentAck");
                     return;
                 }
-                if let Err(e) =
-                    Self::send_reply_apdu(network, &buf, source_mac, source_network).await
+                if let Err(e) = Self::send_reply_apdu(link, &buf, source_mac, source_network).await
                 {
                     warn!(error = %e, "Failed to send SegmentAck");
                 }
@@ -448,7 +460,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// A segment that is not the next in order: discard a duplicate within
     /// the window's allowance, or answer with a negative SegmentAck.
     async fn refuse_out_of_order_segment(
-        network: &Arc<NetworkLayer<T>>,
+        link: &ReplyLink<'_, T>,
         state: &mut SegmentedReceiveState,
         seq: u8,
         ack: &ComplexAck,
@@ -503,7 +515,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             warn!(error = %e, "Failed to encode negative SegmentAck");
             return;
         }
-        if let Err(e) = Self::send_reply_apdu(network, &buf, source_mac, source_network).await {
+        if let Err(e) = Self::send_reply_apdu(link, &buf, source_mac, source_network).await {
             warn!(error = %e, "Failed to send SegmentAck");
         }
     }
@@ -563,3 +575,11 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "segmented_receive_first_ack_tests.rs"]
+mod first_ack_tests;
+
+#[cfg(test)]
+#[path = "segmented_receive_handshake_tests.rs"]
+mod handshake_tests;

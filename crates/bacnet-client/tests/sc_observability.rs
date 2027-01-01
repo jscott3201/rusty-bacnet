@@ -95,7 +95,7 @@ async fn stopping_and_restarting_the_primary_hub_reads_as_ordered_events() {
     let primary_addr = primary.local_addr().unwrap();
     let mut failover = pki.hub(1, "127.0.0.1:0", FAILOVER_VMAC).await.unwrap();
 
-    let mut client = BACnetClient::sc_builder()
+    let client = BACnetClient::sc_builder()
         .hub_url(&url(&primary))
         .failover_hub_url(&url(&failover))
         .reconnect(ScReconnectConfig {
@@ -227,7 +227,7 @@ async fn an_unreachable_primary_builds_on_the_failover_hub_and_restores_later() 
         }
     });
     let mut failover = pki.hub(1, "127.0.0.1:0", FAILOVER_VMAC).await.unwrap();
-    let mut client = BACnetClient::sc_builder()
+    let client = BACnetClient::sc_builder()
         .hub_url(&format!("wss://localhost:{}", primary_addr.port()))
         .failover_hub_url(&url(&failover))
         .reconnect(ScReconnectConfig {
@@ -291,13 +291,17 @@ async fn a_stalled_primary_times_out_and_builds_on_the_failover_hub() {
     });
     let mut failover = pki.hub(1, "127.0.0.1:0", FAILOVER_VMAC).await.unwrap();
     let started = tokio::time::Instant::now();
-    let mut client = tokio::time::timeout(
+    let client = tokio::time::timeout(
         WAIT,
         BACnetClient::sc_builder()
             .hub_url(&format!("wss://localhost:{stalled_port}"))
             .failover_hub_url(&url(&failover))
             .reconnect(ScReconnectConfig::default())
-            .connect_timeout_ms(300)
+            // The same limit bounds the failover's real TLS handshake, which
+            // a loaded Windows runner once took over 300 ms to finish (dev run
+            // 49387014180). Two seconds leaves it room and still sits far
+            // below the stall the primary would otherwise hold forever.
+            .connect_timeout_ms(2_000)
             .tls_config(pki.node.clone())
             .vmac([0x02, 0, 0, 0, 0, 0x25])
             .device_uuid([0x25; 16])
@@ -306,7 +310,8 @@ async fn a_stalled_primary_times_out_and_builds_on_the_failover_hub() {
     .await
     .expect("build() must not hang on a stalled primary")
     .unwrap();
-    // Well under the OS connect timeout; the bound is the 300 ms limit plus load.
+    // The primary is given up on at the 2 s limit, not held open; the bound
+    // is that limit, one failover handshake, and load.
     assert!(started.elapsed() < Duration::from_secs(20));
     assert_eq!(
         client.transport().connection_status().active_hub,
@@ -323,7 +328,7 @@ async fn a_stalled_primary_times_out_and_builds_on_the_failover_hub() {
 async fn build_with_events_sees_the_first_connect() {
     let pki = Pki::new();
     let mut primary = pki.hub(0, "127.0.0.1:0", PRIMARY_VMAC).await.unwrap();
-    let (mut client, mut events) = BACnetClient::sc_builder()
+    let (client, mut events) = BACnetClient::sc_builder()
         .hub_url(&url(&primary))
         .tls_config(pki.node.clone())
         .vmac([0x02, 0, 0, 0, 0, 0x25])
@@ -353,7 +358,7 @@ async fn build_any_with_events_sees_the_first_connect() {
     use bacnet_transport::any::AnyTransport;
     let pki = Pki::new();
     let mut primary = pki.hub(0, "127.0.0.1:0", PRIMARY_VMAC).await.unwrap();
-    let (mut client, mut events) = BACnetClient::sc_builder()
+    let (client, mut events) = BACnetClient::sc_builder()
         .hub_url(&url(&primary))
         .tls_config(pki.node.clone())
         .vmac([0x02, 0, 0, 0, 0, 0x26])

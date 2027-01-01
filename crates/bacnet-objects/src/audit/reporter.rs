@@ -1,3 +1,4 @@
+use crate::host::AuditReporterState;
 use crate::property_metadata::{is_array_property, is_writable_property};
 use bacnet_types::bitstring::{AuditOperationFlags, BACnetPriorityFilter};
 use bacnet_types::constructed::BACnetObjectSelector as Selector;
@@ -35,14 +36,9 @@ fn audit_reporter_configuration_hook_is_opt_in_and_atomic() {
 
     let mut object: Box<dyn BACnetObject> = Box::new(AuditReporterObject::new(1, "AR").unwrap());
     let reporter = object.audit_reporter().unwrap();
-    assert!(
-        reporter
-            .configuration_internal()
-            .monitored_objects
-            .is_none()
-    );
+    assert!(reporter.configuration().monitored_objects.is_none());
     assert_eq!(
-        reporter.configuration_internal().audit_priority_filter,
+        reporter.configuration().audit_priority_filter,
         BACnetPriorityFilter::all()
     );
     let target = ObjectIdentifier::new(ObjectType::ANALOG_VALUE, 1).unwrap();
@@ -94,22 +90,13 @@ fn audit_reporter_configuration_hook_is_opt_in_and_atomic() {
         assert_eq!(object.read_property(property, None).unwrap(), expected);
     }
     let reporter = object.audit_reporter().unwrap();
-    assert_eq!(
-        reporter.configuration_internal().auditable_operations,
-        operations
-    );
-    assert!(reporter.confirmed_internal());
-    assert_eq!(
-        reporter.configuration_internal().monitored_objects,
-        Some(selectors)
-    );
-    assert_eq!(
-        reporter.configuration_internal().audit_priority_filter,
-        priorities
-    );
-    assert!(reporter.monitors_object_internal(target));
-    assert!(reporter.reports_write_internal(PropertyIdentifier::PRESENT_VALUE, Some(8)));
-    assert!(!reporter.reports_write_internal(PropertyIdentifier::PRESENT_VALUE, Some(16)));
+    assert_eq!(reporter.configuration().auditable_operations, operations);
+    assert!(reporter.confirmed());
+    assert_eq!(reporter.configuration().monitored_objects, Some(selectors));
+    assert_eq!(reporter.configuration().audit_priority_filter, priorities);
+    assert!(reporter.monitors_object(target));
+    assert!(reporter.reports_write(PropertyIdentifier::PRESENT_VALUE, Some(8)));
+    assert!(!reporter.reports_write(PropertyIdentifier::PRESENT_VALUE, Some(16)));
     object
         .audit_reporter_mut()
         .expect("an Audit Reporter")
@@ -123,25 +110,12 @@ fn audit_reporter_configuration_hook_is_opt_in_and_atomic() {
         )
         .unwrap();
     let reporter = object.audit_reporter().unwrap();
+    assert_eq!(reporter.configuration().audit_level, AuditLevel::NONE);
+    assert!(reporter.configuration().auditable_operations.is_empty());
+    assert!(!reporter.confirmed());
+    assert!(reporter.configuration().monitored_objects.is_none());
     assert_eq!(
-        reporter.configuration_internal().audit_level,
-        AuditLevel::NONE
-    );
-    assert!(
-        reporter
-            .configuration_internal()
-            .auditable_operations
-            .is_empty()
-    );
-    assert!(!reporter.confirmed_internal());
-    assert!(
-        reporter
-            .configuration_internal()
-            .monitored_objects
-            .is_none()
-    );
-    assert_eq!(
-        reporter.configuration_internal().audit_priority_filter,
+        reporter.configuration().audit_priority_filter,
         BACnetPriorityFilter::all()
     );
 }
@@ -149,7 +123,7 @@ fn audit_reporter_configuration_hook_is_opt_in_and_atomic() {
 #[test]
 fn audit_reporter_auditing_failure_filter_invalidates_pending_epoch() {
     let mut reporter = AuditReporterObject::new(1, "AR").unwrap();
-    let status = reporter.status_internal();
+    let status = reporter.status();
     let mut flags = AuditOperationFlags::empty();
     flags.insert(AuditOperation::AUDITING_FAILURE);
     reporter.set_auditable_operations(flags).unwrap();
@@ -255,9 +229,9 @@ fn audit_reporter_monitored_objects_local_configuration_and_removal_are_truthful
                     && row.presence_condition.is_none()
             )
     );
-    assert!(reporter.monitors_object_internal(selected));
-    assert!(!reporter.monitors_object_internal(other));
-    assert!(reporter.monitors_object_internal(input));
+    assert!(reporter.monitors_object(selected));
+    assert!(!reporter.monitors_object(other));
+    assert!(reporter.monitors_object(input));
     // Independent Clause 21 application-tag vector. The existing primitive
     // codec owns wire framing, including the concatenated BACnetARRAY.
     let vector = [0x00, 0xc4, 0x01, 0x40, 0x00, 0x2a, 0x91, 0x00];
@@ -279,19 +253,19 @@ fn audit_reporter_monitored_objects_local_configuration_and_removal_are_truthful
     assert_eq!(offset, vector.len());
     for selection in [vec![], vec![Selector::None, Selector::None]] {
         reporter.set_monitored_objects(Some(selection)).unwrap();
-        assert!(!reporter.monitors_object_internal(selected));
-        assert!(!reporter.monitors_object_internal(input));
+        assert!(!reporter.monitors_object(selected));
+        assert!(!reporter.monitors_object(input));
         assert!(crate::property_metadata::has_property(
             &reporter.property_metadata(),
             PropertyIdentifier::MONITORED_OBJECTS
         ));
-        assert!(!reporter.monitors_object_internal(reporter.object_identifier()));
+        assert!(!reporter.monitors_object(reporter.object_identifier()));
     }
     reporter.set_monitored_objects(None).unwrap();
     assert_eq!(reporter.property_metadata().as_ref(), original);
-    assert!(reporter.monitors_object_internal(selected));
-    assert!(reporter.monitors_object_internal(other));
-    assert!(reporter.monitors_object_internal(input));
+    assert!(reporter.monitors_object(selected));
+    assert!(reporter.monitors_object(other));
+    assert!(reporter.monitors_object(input));
     assert!(
         matches!(reporter.read_property(PropertyIdentifier::MONITORED_OBJECTS, None),
         Err(Error::Remote(RemoteError::Error { code, .. })) if code == ErrorCode::UNKNOWN_PROPERTY)

@@ -15,7 +15,7 @@ use bacnet_types::primitives::{Date, Time};
 use core::time::Duration;
 
 use super::TimerObject;
-use crate::clock::{UNSPECIFIED_DATETIME, current_datetime, stamp_datetime};
+use crate::clock::{UNSPECIFIED_DATE_TIME, current_datetime, stamp_datetime};
 use crate::common;
 
 const MILLIS_PER_DAY: u64 = 86_400_000;
@@ -75,7 +75,7 @@ impl TimerObject {
     /// without a Device clock, as every stamp is.
     fn deadline_datetime(&self, deadline: Duration) -> (Date, Time) {
         let Some(now) = current_datetime(self.clock.as_deref()) else {
-            return UNSPECIFIED_DATETIME;
+            return UNSPECIFIED_DATE_TIME;
         };
         let since = self.monotonic_now().saturating_sub(deadline);
         let since = u64::try_from(since.as_millis()).unwrap_or(u64::MAX);
@@ -127,7 +127,7 @@ impl TimerObject {
         }
         current_datetime(self.clock.as_deref())
             .and_then(|now| add_millis(now, self.remaining()))
-            .unwrap_or(UNSPECIFIED_DATETIME)
+            .unwrap_or(UNSPECIFIED_DATE_TIME)
     }
 
     /// Apply an expiry whose deadline has passed before the task's pass
@@ -211,7 +211,7 @@ impl TimerObject {
     fn clear(&mut self, transition: TimerTransition) {
         self.countdown = Countdown::Stopped;
         self.timer_state = TimerState::IDLE;
-        self.expiration_time = UNSPECIFIED_DATETIME;
+        self.expiration_time = UNSPECIFIED_DATE_TIME;
         self.transition(transition);
     }
 
@@ -388,7 +388,7 @@ mod tests {
         assert_eq!((time.second, time.hundredths), (1, 23));
         assert_eq!(add_millis(at(2154, 12, 31, 23, 0), 3_600_000), None);
         assert_eq!(add_millis(at(2026, 1, 1, 0, 0), u64::MAX), None);
-        assert_eq!(add_millis(UNSPECIFIED_DATETIME, 1), None);
+        assert_eq!(add_millis(UNSPECIFIED_DATE_TIME, 1), None);
     }
 
     #[test]
@@ -437,6 +437,6 @@ mod tests {
         }
         assert_eq!(sub_millis(at(1900, 1, 1, 0, 0), 1), None);
         assert_eq!(sub_millis(at(2026, 1, 1, 0, 0), u64::MAX), None);
-        assert_eq!(sub_millis(UNSPECIFIED_DATETIME, 1), None);
+        assert_eq!(sub_millis(UNSPECIFIED_DATE_TIME, 1), None);
     }
 }

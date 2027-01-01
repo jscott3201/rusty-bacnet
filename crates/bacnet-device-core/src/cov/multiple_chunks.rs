@@ -61,11 +61,10 @@ fn datetime(
     (frame.local_date, frame.local_time)
 }
 
-/// The timestamp a notification named after `frame` carries. A hook for a
-/// host's tests of what its clock projects, behind the `test-support`
-/// feature.
+/// The timestamp a notification named after `frame` carries. A test hook,
+/// behind the `test-support` feature: a host's tests check what its clock
+/// projects with it.
 #[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
 pub fn cov_multiple_datetime(
     frame: bacnet_objects::clock::ClockFrame,
 ) -> (

@@ -1,5 +1,6 @@
 use super::*;
 use bacnet_objects::creation::CreationOnly;
+use bacnet_objects::host::InitialValues;
 use bacnet_types::error::RemoteError;
 
 /// Handle a CreateObject request.
@@ -20,8 +21,16 @@ pub(crate) fn handle_create_object(
     buf: &mut BytesMut,
 ) -> Result<(), Error> {
     let constructors = crate::server::ObjectTypeRegistry::default();
-    handle_create_object_observed(db, &constructors, service_data, buf, &mut None, None)
-        .map_err(CreateObjectRefusal::into_error)
+    handle_create_object_observed(
+        db,
+        &constructors,
+        service_data,
+        buf,
+        &mut None,
+        None,
+        &|_, _, _, _| Ok(()),
+    )
+    .map_err(CreateObjectRefusal::into_error)
 }
 
 /// Why the CreateObject handler refused a request.
@@ -61,6 +70,17 @@ impl CreateObjectRefusal {
     }
 }
 
+/// The server's own check of a decoded initial value, for the object being
+/// created: what it refuses never reaches the object, and is answered as the
+/// object's refusal is, with the value's position (#3291). A WriteProperty
+/// has it from its observer.
+pub(crate) type InitialValueCheck<'a> = &'a dyn Fn(
+    ObjectIdentifier,
+    PropertyIdentifier,
+    Option<u32>,
+    &PropertyValue,
+) -> Result<(), Error>;
+
 /// Handle a CreateObject request with the server's registry, exposing only the
 /// actual requested, allocated candidate, or final identity. Before by-type
 /// allocation it is absent.
@@ -71,6 +91,7 @@ pub(crate) fn handle_create_object_observed(
     buf: &mut BytesMut,
     target: &mut Option<ObjectIdentifier>,
     command_origin: Option<&bacnet_objects::command_source::CommandOrigin>,
+    check: InitialValueCheck<'_>,
 ) -> Result<(), CreateObjectRefusal> {
     *target = None;
     let request = CreateObjectRequest::decode(service_data)
@@ -90,6 +111,7 @@ pub(crate) fn handle_create_object_observed(
         creation_only,
         counts,
         command_origin,
+        check,
     };
 
     // Apply initial values; on failure, remove the created object. Nothing
@@ -124,6 +146,7 @@ struct Creating<'a> {
     creation_only: CreationOnly,
     counts: StateCounts,
     command_origin: Option<&'a bacnet_objects::command_source::CommandOrigin>,
+    check: InitialValueCheck<'a>,
 }
 
 /// Which initial values give a multi-state object its state count.
@@ -412,7 +435,7 @@ fn default_name(db: &ObjectDatabase, object_type: ObjectType, instance: u32) -> 
 /// unique, and a NULL the property leaves as it is taken as applied
 /// ([`relinquish`](bacnet_device_core::write::relinquish)). A whole value for one of the type's
 /// creation-only properties goes to its initializer
-/// ([`CreationOnly::initialize`]) instead of the write route, which keeps
+/// ([`InitialValues::initialize`]) instead of the write route, which keeps
 /// refusing it (#1429). A State_Text written whole goes the write route, which sets
 /// the state count from it (#1443); when the request gives the count
 /// itself ([`StateCounts::Given`]), one that would change it is
@@ -441,6 +464,8 @@ fn initialize(
     )
     .map_err(CreateObjectRefusal::Malformed)?;
     let value = bacnet_device_core::write::localize(db, created_oid, property, value);
+    (creating.check)(created_oid, property, array_index, &value)
+        .map_err(CreateObjectRefusal::Failed)?;
     // The object was added under its default name; a new one has to be free,
     // and the database's name index moves along with it, whichever route
     // sets it.

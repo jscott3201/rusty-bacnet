@@ -14,7 +14,7 @@ use bacnet_types::enums::{
 
 #[test]
 fn property_metadata_elevator_group_writes_store_verbatim() {
-    let mut object = ElevatorGroupObject::new(1, "EG-1").unwrap();
+    let mut object = super::lift_group();
     // Routed arms store verbatim.
     for (p, value, expected) in [
         (

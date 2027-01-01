@@ -119,11 +119,29 @@ pub enum ConstructedElement {
     /// Network Port's FD_BBMD_Address and BACnet_IP_Global_Address, the
     /// structure a BDT entry names its BBMD with.
     HostNPort,
+    /// A BACnet/SC Network Port's record of its connection to one hub, a
+    /// `BACnetSCHubConnection` (`decode_sc_hub_connection`): its
+    /// SC_Primary_Hub_Connection_Status and SC_Failover_Hub_Connection_Status.
+    ScHubConnection,
+    /// An SC_Hub_Function_Connection_Status element, a
+    /// `BACnetSCHubFunctionConnection`
+    /// (`decode_sc_hub_function_connection`).
+    ScHubFunctionConnection,
+    /// An SC_Direct_Connect_Connection_Status element, a
+    /// `BACnetSCDirectConnection` (`decode_sc_direct_connection`).
+    ScDirectConnection,
+    /// An SC_Failed_Connection_Requests element, a
+    /// `BACnetSCFailedConnectionRequest`
+    /// (`decode_sc_failed_connection_request`).
+    ScFailedConnectionRequest,
+    /// A Network Port's Current_Health or Command_Validation_Result, a
+    /// `BACnetHealth` (`decode_health`).
+    Health,
 }
 
 impl ConstructedElement {
     /// Every element, each once.
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 36] = [
         Self::NameValue,
         Self::Destination,
         Self::PortPermission,
@@ -155,6 +173,11 @@ impl ConstructedElement {
         Self::BdtEntry,
         Self::FdtEntry,
         Self::HostNPort,
+        Self::ScHubConnection,
+        Self::ScHubFunctionConnection,
+        Self::ScDirectConnection,
+        Self::ScFailedConnectionRequest,
+        Self::Health,
     ];
 }
 
@@ -238,6 +261,20 @@ pub fn property_element(
         (O::NETWORK_PORT, P::FD_BBMD_ADDRESS | P::BACNET_IP_GLOBAL_ADDRESS) => {
             (E::HostNPort, Single)
         }
+        (
+            O::NETWORK_PORT,
+            P::SC_PRIMARY_HUB_CONNECTION_STATUS | P::SC_FAILOVER_HUB_CONNECTION_STATUS,
+        ) => (E::ScHubConnection, Single),
+        (O::NETWORK_PORT, P::SC_HUB_FUNCTION_CONNECTION_STATUS) => {
+            (E::ScHubFunctionConnection, Collection)
+        }
+        (O::NETWORK_PORT, P::SC_DIRECT_CONNECT_CONNECTION_STATUS) => {
+            (E::ScDirectConnection, Collection)
+        }
+        (O::NETWORK_PORT, P::SC_FAILED_CONNECTION_REQUESTS) => {
+            (E::ScFailedConnectionRequest, Collection)
+        }
+        (O::NETWORK_PORT, P::CURRENT_HEALTH | P::COMMAND_VALIDATION_RESULT) => (E::Health, Single),
         // Every object type that has these properties gives them one datatype.
         (_, P::TAGS) => (E::NameValue, Collection),
         (_, P::EVENT_TIME_STAMPS | P::COMMAND_TIME_ARRAY) => (E::TimeStamp, Collection),
@@ -331,6 +368,42 @@ mod tests {
                 P::BACNET_IP_GLOBAL_ADDRESS,
                 Some((E::HostNPort, ElementShape::Single)),
             ),
+            (
+                O::NETWORK_PORT,
+                P::SC_PRIMARY_HUB_CONNECTION_STATUS,
+                Some((E::ScHubConnection, ElementShape::Single)),
+            ),
+            (
+                O::NETWORK_PORT,
+                P::SC_FAILOVER_HUB_CONNECTION_STATUS,
+                Some((E::ScHubConnection, ElementShape::Single)),
+            ),
+            (
+                O::NETWORK_PORT,
+                P::SC_HUB_FUNCTION_CONNECTION_STATUS,
+                Some((E::ScHubFunctionConnection, ElementShape::Collection)),
+            ),
+            (
+                O::NETWORK_PORT,
+                P::SC_DIRECT_CONNECT_CONNECTION_STATUS,
+                Some((E::ScDirectConnection, ElementShape::Collection)),
+            ),
+            (
+                O::NETWORK_PORT,
+                P::SC_FAILED_CONNECTION_REQUESTS,
+                Some((E::ScFailedConnectionRequest, ElementShape::Collection)),
+            ),
+            (
+                O::NETWORK_PORT,
+                P::CURRENT_HEALTH,
+                Some((E::Health, ElementShape::Single)),
+            ),
+            (
+                O::NETWORK_PORT,
+                P::COMMAND_VALIDATION_RESULT,
+                Some((E::Health, ElementShape::Single)),
+            ),
+            (O::DEVICE, P::SC_PRIMARY_HUB_CONNECTION_STATUS, None),
             (O::ANALOG_INPUT, P::FD_BBMD_ADDRESS, None),
             (O::ANALOG_INPUT, P::BBMD_FOREIGN_DEVICE_TABLE, None),
             (O::ANALOG_INPUT, P::PRESENT_VALUE, None),

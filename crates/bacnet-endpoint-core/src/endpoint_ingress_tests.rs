@@ -13,6 +13,7 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::{Duration, timeout};
 
 use super::*;
+use crate::host::{NodeIngress as _, SeatParts as _};
 
 const WAIT: Duration = Duration::from_secs(1);
 
@@ -185,7 +186,7 @@ async fn direct_egress_preserves_npdu_flags_priority_and_destination() {
     let (transport, mut handle) = test_transport();
     let mut endpoint = EndpointIngress::new(transport, 2);
     let ingress = endpoint.start().await.unwrap();
-    let egress = ingress.egress.clone();
+    let egress = ingress.link.egress.clone();
 
     egress
         .send_apdu(
@@ -230,7 +231,7 @@ async fn saturated_egress_is_bounded_and_stop_cancels_accepted_commands() {
     let (transport, handle) = blocking_transport();
     let mut endpoint = EndpointIngress::new(transport, 1);
     let mut ingress = endpoint.start().await.unwrap();
-    let egress = ingress.egress.clone();
+    let egress = ingress.link.egress.clone();
 
     let first_egress = egress.clone();
     let first = tokio::spawn(async move {
@@ -502,6 +503,10 @@ mod seat;
 #[path = "endpoint_server_seat_tests.rs"]
 mod server_seat;
 
+/// Both seats on a router's application port (#3191).
+#[path = "endpoint_router_port_tests.rs"]
+mod router_port;
+
 /// The server hands the client seat a request it reassembled (#2743).
 #[path = "endpoint_client_copies_tests.rs"]
 mod client_copies;
@@ -512,6 +517,6 @@ mod client_copies;
 mod node;
 
 /// What a full queue does: dropped and counted by class, never the end of
-/// the session (#2635).
+/// the node (#2635).
 #[path = "endpoint_full_queue_tests.rs"]
 mod full_queue;

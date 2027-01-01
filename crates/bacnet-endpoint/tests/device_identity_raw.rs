@@ -3,8 +3,11 @@ use bacnet_encoding::{
     apdu::{Apdu, ComplexAck, decode_apdu, encode_apdu},
     npdu::{Npdu, decode_npdu, encode_npdu},
 };
-use bacnet_endpoint::{DeviceIdentity, EndpointSession, SessionConfig, SessionRole};
+use bacnet_endpoint::DeviceIdentity;
+use bacnet_endpoint::{Node, read_only_server};
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
+use bacnet_test_support::bounded_for;
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::{loopback::LoopbackTransport, port::TransportPort};
 use bacnet_types::{
     enums::{ConfirmedServiceChoice, ObjectType, PropertyIdentifier as P},
@@ -12,6 +15,11 @@ use bacnet_types::{
 };
 use bytes::BytesMut;
 use std::time::Duration;
+
+/// How long the read may take (#2917): under the client's 6 s APDU
+/// timeout, since the peer answers whichever request frame comes first and
+/// would answer a resend too.
+const UNDER_THE_APDU_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[tokio::test]
 async fn raw_identity_1474_floors_only_the_endpoint_request_header() {
@@ -25,12 +33,15 @@ async fn raw_identity_1474_floors_only_the_endpoint_request_header() {
     );
     let (transport, mut peer) = LoopbackTransport::pair(vec![1], vec![2]);
     let mut incoming = peer.start().await.unwrap();
-    let mut session = EndpointSession::new(transport, SessionRole::Both, SessionConfig::default())
-        .unwrap()
-        .device(identity);
-    session.start().await.unwrap();
-    assert_eq!(session.identity().unwrap().max_apdu_length(), 1474);
-    session.broadcast_i_am().await.unwrap();
+    let mut node = Node::builder(Prebuilt::new(transport))
+        .device(identity)
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
+    node.start().await.unwrap();
+    assert_eq!(node.identity().unwrap().max_apdu_length(), 1474);
+    node.broadcast_i_am().await.unwrap();
     let iam = incoming.recv().await.unwrap();
     let Apdu::UnconfirmedRequest(iam) =
         decode_apdu(decode_npdu(iam.npdu).unwrap().payload).unwrap()
@@ -44,7 +55,7 @@ async fn raw_identity_1474_floors_only_the_endpoint_request_header() {
         1474
     );
     let oid = ObjectIdentifier::new(ObjectType::DEVICE, 22).unwrap();
-    let client = session.client().unwrap();
+    let client = node.client().unwrap();
     let response = async {
         let incoming = incoming.recv().await.unwrap();
         let Apdu::ConfirmedRequest(request) =
@@ -95,15 +106,14 @@ async fn raw_identity_1474_floors_only_the_endpoint_request_header() {
         .unwrap();
         peer.send_unicast(&npdu, &[1]).await.unwrap();
     };
-    let (read, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+    let (read, ()) = bounded_for(UNDER_THE_APDU_TIMEOUT, async {
         tokio::join!(
             client.read_property(&[2], oid, P::VENDOR_IDENTIFIER, None),
             response
         )
     })
-    .await
-    .unwrap();
+    .await;
     assert_eq!(read.unwrap().property_value, [0x21, 17]);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
 }

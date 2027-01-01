@@ -22,7 +22,10 @@ import asyncio
 import copy
 import gc
 import inspect
+from pathlib import Path
 import pickle
+import re
+import textwrap
 import time
 import unittest
 
@@ -33,6 +36,7 @@ from rusty_bacnet import (
     BacnetStateError,
     BACnetClient,
     BACnetServer,
+    BACnetTimeStamp,
     Device,
     EngineeringUnits,
     ObjectIdentifier,
@@ -43,6 +47,7 @@ from rusty_bacnet import (
     Watch,
     WatchMove,
     WatchReason,
+    WatchRestart,
     WatchUpdate,
 )
 
@@ -56,19 +61,24 @@ AI = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
 AI2 = ObjectIdentifier(ObjectType.ANALOG_INPUT, 2)
 
 READ_PROPERTY = 12
+READ_PROPERTY_MULTIPLE = 14
 SUBSCRIBE_COV = 5
+
+TIME_OF_DEVICE_RESTART = 203
+
+GUIDE = Path(__file__).resolve().parents[3] / "website/src/content/docs/guides/observe-changes.md"
 
 
 def client(**keywords) -> BACnetClient:
     defaults = {"interface": "127.0.0.1", "port": 0, "broadcast_address": "127.0.0.1",
                 "apdu_timeout_ms": 1000}
-    return BACnetClient(**{**defaults, **keywords})
+    return BACnetClient.bip(**{**defaults, **keywords})
 
 
 async def plant(instance: int = DEVICE, value: float = 20.0) -> BACnetServer:
     """A device with two analog inputs, AI 1 reading ``value``."""
-    server = BACnetServer(instance, f"Watched {instance}", interface="127.0.0.1", port=0,
-                          broadcast_address="127.0.0.1")
+    server = BACnetServer.bip(instance, device_name=f"Watched {instance}", interface="127.0.0.1", port=0,
+                              broadcast_address="127.0.0.1")
     server.add_analog_input(1, "Zone Temp", EngineeringUnits.DEGREES_CELSIUS, value)
     server.add_analog_input(2, "Supply Temp", EngineeringUnits.DEGREES_CELSIUS, 12.0)
     await server.start()
@@ -77,23 +87,48 @@ async def plant(instance: int = DEVICE, value: float = 20.0) -> BACnetServer:
 
 class CovRelay(Relay):
     """The inventory tests' relay, which can also refuse SubscribeCOV with
-    a Reject for an unrecognized service, and be pointed at another
-    server (``server``)."""
+    a Reject for an unrecognized service, be pointed at another server
+    (``server``), and give the Time_Of_Device_Restart, which the server
+    doesn't have, as the sequence number ``restarts``: to a ReadProperty, and
+    in the answer to a ReadPropertyMultiple."""
 
     def __init__(self, server: tuple[str, int]) -> None:
         super().__init__(server)
         self.refuse_cov = False
+        self.restarts: int | None = None
+        self.restarts_read = 0
 
     def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
         confirmed = len(data) > 9 and data[5] & 0x28 == 0 and data[6] >> 4 == 0
-        if self.refuse_cov and confirmed and data[9] == SUBSCRIBE_COV:
-            self.client = addr
-            self.services.append(SUBSCRIBE_COV)
-            reject = bytes([0x01, 0x00, 0x60, data[8], 9])
-            assert self.front is not None
-            self.front.sendto(b"\x81\x0a" + (len(reject) + 4).to_bytes(2, "big") + reject, addr)
-            return
-        super().datagram_received(data, addr)
+        service = data[9] if confirmed else None
+        if self.refuse_cov and service == SUBSCRIBE_COV:
+            self.reply(addr, service, bytes([0x60, data[8], 9]))
+        elif (self.restarts is not None and service == READ_PROPERTY
+                and data[15:] == bytes([0x19, TIME_OF_DEVICE_RESTART])):
+            self.restarts_read += 1
+            stamp = bytes([0x3E, 0x19, self.restarts, 0x3F])
+            self.reply(addr, service, bytes([0x30, data[8], service]) + data[10:] + stamp)
+        else:
+            super().datagram_received(data, addr)
+
+    def answer(self, data: bytes) -> None:
+        if self.restarts is not None:
+            # The property (context 2), then the server's error (context 5) in
+            # place of a value (context 4).
+            asked = bytes([0x29, TIME_OF_DEVICE_RESTART])
+            error = re.compile(re.escape(asked) + rb"\x5e\x91.\x91.\x5f", re.DOTALL)
+            stamp = asked + bytes([0x4E, 0x19, self.restarts, 0x4F])
+            data = error.sub(lambda _: stamp, data)
+            data = data[:2] + len(data).to_bytes(2, "big") + data[4:]
+        super().answer(data)
+
+    def reply(self, addr: tuple[str, int], service: int, apdu: bytes) -> None:
+        """Answer a request for ``service`` with ``apdu`` in the server's place."""
+        self.client = addr
+        self.services.append(service)
+        assert self.front is not None
+        length = (len(apdu) + 6).to_bytes(2, "big")
+        self.front.sendto(b"\x81\x0a" + length + b"\x01\x00" + apdu, addr)
 
     def point_at(self, address: str) -> None:
         host, port = address.rsplit(":", 1)
@@ -249,7 +284,7 @@ class UpdateTests(Lab):
         async with client() as c:
             dev = await c.device(self.address)
             watch = await dev.watch([("ai:2", "status-flags"), AI, "ai:1 pv"],
-                                    lifetime=60, poll_interval=2)
+                                    lifetime_ms=60_000, poll_interval_ms=2_000)
             self.assertEqual(watch.address, self.address)
             # Each point once, in the order named.
             self.assertEqual(watch.points, (
@@ -257,7 +292,9 @@ class UpdateTests(Lab):
                 (AI, PropertyIdentifier.PRESENT_VALUE, None),
             ))
             self.assertEqual(len(watch), 2)
-            self.assertEqual((watch.lifetime, watch.poll_interval), (60, 2.0))
+            self.assertEqual((watch.lifetime_ms, watch.poll_interval_ms), (60_000, 2_000))
+            for gone in ("lifetime", "poll_interval"):
+                self.assertFalse(hasattr(watch, gone), gone)
             self.assertFalse(watch.closed)
             self.assertEqual(repr(watch), f"Watch({self.address}, points=2, open)")
             flags = await next_where(
@@ -271,7 +308,7 @@ class UpdateTests(Lab):
         self.relay.refuse_cov = True
         async with client() as c:
             dev = await c.device(self.address)
-            watch = await dev.watch(["ai:1"], poll_interval=1)
+            watch = await dev.watch(["ai:1"], poll_interval_ms=1_000)
             polled = await next_where(watch, lambda u: u.state == "polled")
             self.assertIsInstance(polled.why, WatchReason)
             self.assertEqual(polled.why.kind, "refused")
@@ -292,7 +329,7 @@ class LifetimeTests(Lab):
     async def test_subscriptions_are_renewed_before_they_lapse(self) -> None:
         async with client() as c:
             dev = await c.device(self.address)
-            watch = await dev.watch(["ai:1"], lifetime=6)
+            watch = await dev.watch(["ai:1"], lifetime_ms=6_000)
             await next_where(watch, subscribed)
             # Renewed halfway through each lifetime: three requests in all
             # well within the bound, and the device never let the
@@ -308,7 +345,7 @@ class LifetimeTests(Lab):
     async def test_updates_resume_after_the_device_restarts(self) -> None:
         async with client() as c:
             dev = await c.device(self.address)
-            watch = await dev.watch(["ai:1"], lifetime=4, poll_interval=1)
+            watch = await dev.watch(["ai:1"], lifetime_ms=4_000, poll_interval_ms=1_000)
             await next_where(watch, subscribed)
             await self.restart_as(DEVICE, 44.0)
             update = await next_where(watch, valued(44.0), 20)
@@ -316,10 +353,131 @@ class LifetimeTests(Lab):
             self.assertNotEqual(update.state, "gone")
             await watch.close()
 
+    async def device_restarts(self) -> None:
+        """The device restarts, once the watch knows the time of its last one:
+        it reads that by itself after the points' subscriptions, or the first
+        poll."""
+        await until(lambda: self.relay.restarts_read > 0, what="the first restart time")
+        self.relay.restarts += 1
+
+    async def test_a_restart_that_a_call_finds_is_told_to_each_point(self) -> None:
+        # The device takes no ReadPropertyMultiple, so its restart time is
+        # read by itself: at the first subscription, and after a call.
+        self.relay.refuse_rpm = True
+        self.relay.restarts = 7
+        async with client() as c:
+            dev = await c.device(self.address)
+            watch = await dev.watch(["ai:1", "ai:2"])
+            live = set()
+            while len(live) < 2:
+                update = await next_where(watch, subscribed)
+                self.assertIsNone(update.restarted, "the first time only teaches it")
+                live.add(update.object_id.instance)
+            await self.device_restarts()
+            await watch.read_again()
+            told = {}
+            while len(told) < 2:
+                update = await next_where(watch, lambda u: u.restarted is not None)
+                told[update.object_id.instance] = update.restarted
+            for restarted in told.values():
+                self.assertIsInstance(restarted, WatchRestart)
+                self.assertEqual((restarted.count, restarted.told_by), (1, "poll"))
+                self.assertEqual(restarted.at, BACnetTimeStamp.sequence_number(8))
+                self.assertLess(abs(restarted.timestamp - time.time()), 60)
+                self.assertEqual(repr(restarted), 'WatchRestart(seq 8, told_by="poll")')
+                with self.assertRaises(TypeError):
+                    pickle.dumps(restarted)
+
+    async def test_the_guides_loop_tells_a_restart_once_for_each_point(self) -> None:
+        block = re.search(r"^```python\n(seen = \{\}\n.*?)^```$", GUIDE.read_text("utf-8"), re.M | re.S)
+        self.assertIsNotNone(block)
+        updates, lines = [], []
+
+        def point(update: WatchUpdate) -> tuple:
+            return update.object_id, update.property_id, update.array_index
+
+        async def recorded(watch: Watch):
+            async for update in watch:
+                updates.append(update)
+                yield update
+
+        async def brought(points: list, test) -> None:
+            """Each of the ``points`` has had an update that ``test`` accepts."""
+            await until(lambda: {point(u) for u in updates if test(u)} >= set(points), 15)
+
+        scope = {"print": lambda *words: lines.append(words)}
+        exec("async def loop(watch):\n" + textwrap.indent(block[1], "    "), scope)
+        self.relay.restarts = 7
+        first = [(AI, PropertyIdentifier.PRESENT_VALUE, None), (AI2, PropertyIdentifier.PRESENT_VALUE, None)]
+        # Two elements of one property, and another property of the same object.
+        elements = [(AI, PropertyIdentifier.PROPERTY_LIST, index) for index in (1, 2)]
+        later = [*elements, (AI, PropertyIdentifier.OBJECT_NAME, None)]
+        said = "restarted: check what you commanded there"
+        async with client() as c:
+            dev = await c.device(self.address)
+            watch = await dev.watch(["ai:1", "ai:2"])
+            loop = asyncio.create_task(scope["loop"](recorded(watch)))
+            await brought(first, subscribed)
+            await self.device_restarts()
+            await watch.read_again()
+            await brought(first, lambda update: update.restarted is not None)
+            self.assertCountEqual(lines, [(point[0], repr(point[1]), said) for point in first])
+            # Points of an object there, added since, have counts of their own.
+            await watch.add([*elements, later[2][:2]])
+            await brought(later, lambda u: u.value is not None and u.restarted is None)
+            self.relay.restarts += 1
+            await watch.read_again()
+            told = [*first, *later]
+            await until(lambda: len(lines) == 7, 15)
+            self.assertCountEqual(lines[2:], [(point[0], repr(point[1]), said) for point in told])
+            for _ in range(3):
+                updates.clear()
+                await watch.read_again()
+                await brought(told, lambda update: update.via != "cov")
+                # Each later update has the restart too, and tells of no new one.
+                counts = {point(update): update.restarted.count for update in updates}
+                self.assertEqual(counts, {**dict.fromkeys(first, 2), **dict.fromkeys(later, 1)})
+            self.assertEqual(len(lines), 7)
+            loop.cancel()
+
+    async def polls(self, service: int, times: int = 3) -> None:
+        """So many polls by ``service`` go by."""
+        before = self.relay.count(service)
+        await until(lambda: self.relay.count(service) >= before + times, what="polls")
+
+    async def test_polls_find_a_restart_that_nothing_announced(self) -> None:
+        # Each poll by ReadPropertyMultiple asks for the restart time too.
+        self.relay.restarts = 7
+        async with client() as c:
+            dev = await c.device(self.address)
+            watch = await dev.watch(["ai:1"], subscribe=False, poll_interval_ms=1_000)
+            await self.polls(READ_PROPERTY_MULTIPLE)
+            self.relay.restarts += 1
+            update = await next_where(watch, lambda update: update.restarted is not None)
+            self.assertEqual((update.restarted.count, update.restarted.told_by), (1, "poll"))
+            self.assertEqual(self.relay.restarts_read, 0)
+
+    async def test_polls_by_read_property_find_no_restart(self) -> None:
+        # The restart time is read by itself once, after the first poll. So the
+        # first call finds a restart that no poll did.
+        self.relay.refuse_rpm = True
+        self.relay.restarts = 7
+        async with client() as c:
+            dev = await c.device(self.address)
+            watch = await dev.watch(["ai:1"], subscribe=False, poll_interval_ms=1_000)
+            await self.device_restarts()
+            await self.polls(READ_PROPERTY)
+            self.assertEqual(self.relay.restarts_read, 1)
+            called = time.time()
+            await watch.read_again()
+            update = await next_where(watch, lambda update: update.restarted is not None)
+            self.assertEqual((update.restarted.count, update.restarted.told_by), (1, "poll"))
+            self.assertGreaterEqual(update.restarted.timestamp, called)
+
     async def test_another_device_at_the_address_is_reported_not_taken(self) -> None:
         async with client() as c:
             dev = await c.device(self.address)
-            watch = await dev.watch(["ai:1"], lifetime=4, poll_interval=1)
+            watch = await dev.watch(["ai:1"], lifetime_ms=4_000, poll_interval_ms=1_000)
             await next_where(watch, subscribed)
             # Once subscribed, the hub asks the device which it is: an answer
             # naming it confirms the point's device.
@@ -348,6 +506,94 @@ class LifetimeTests(Lab):
         self.assertNotIn(999.0, values)
 
 
+class InstanceTests(Lab):
+    """A watch of an address that names the instance too (#3234)."""
+
+    async def test_a_watch_with_an_instance_takes_only_that_device(self) -> None:
+        for subscribe in (True, False):
+            with self.subTest(subscribe=subscribe):
+                await self.watch_an_exchange(subscribe)
+
+    async def watch_an_exchange(self, subscribe: bool) -> None:
+        async with client() as c:
+            dev = await c.device(self.address)
+            watch = await dev.watch(["ai:1"], instance=DEVICE, lifetime_ms=4_000,
+                                    poll_interval_ms=1_000, subscribe=subscribe)
+            self.assertEqual((watch.instance, watch.follows), (DEVICE, False))
+            first = await next_where(watch, lambda u: u.value is not None)
+            self.assertEqual((first.instance, first.value.value.value), (DEVICE, 20.0))
+            await self.restart_as(OTHER, 999.0)
+            seen = []
+
+            def told(update: WatchUpdate) -> bool:
+                seen.append(update)
+                return update.why is not None and update.why.found == OTHER
+
+            replaced = await next_where(watch, told, 30)
+            self.assertEqual((replaced.state, replaced.why.kind, replaced.why.watched),
+                             ("unreachable", "replaced", DEVICE))
+            self.assertIsNone(replaced.value)
+            # A point added meanwhile waits with the others.
+            self.assertEqual(await watch.add(["ai:2"]), 1)
+            added = await next_where(
+                watch, lambda u: u.object_id == AI2 and u.why is not None)
+            self.assertEqual((added.state, added.why.kind), ("unreachable", "replaced"))
+            # The device back, both go on by themselves: the proof goes alone
+            # a poll interval after the exchange was seen, then after 2 s, 4 s
+            # and so on.
+            await self.restart_as(DEVICE, 21.0)
+            back = await next_where(
+                watch, lambda u: u.object_id == AI and u.value is not None, 45)
+            self.assertEqual(back.value.value.value, 21.0)
+            await watch.close()
+        values = [u.value.value.value for u in seen if u.value is not None]
+        self.assertNotIn(999.0, values)
+        # The device for the next one.
+        await self.restart_as(DEVICE, 20.0)
+
+    async def test_another_device_there_at_the_start_gives_no_value(self) -> None:
+        async with client() as c:
+            dev = await c.device(self.address)
+            # One of the address alone takes it.
+            alone = await dev.watch(["ai:1"], subscribe=False)
+            self.assertIsNone(alone.instance)
+            await next_where(alone, valued(20.0))
+            async with await dev.watch(["ai:1"], instance=OTHER) as watch:
+                update = await next_where(
+                    watch, lambda u: u.why is not None and u.why.found is not None)
+                self.assertEqual((update.why.watched, update.why.found), (OTHER, DEVICE))
+                self.assertIsNone(update.value)
+                self.assertEqual(str(update.why),
+                                 f"device {DEVICE} answers at {self.address} now, "
+                                 f"not device {OTHER}")
+            await alone.close()
+
+    async def test_an_instance_no_device_can_prove_is_refused(self) -> None:
+        async with client() as c:
+            dev = await c.device(self.address)
+            for instance, error, text in (
+                (4_194_303, ValueError, "0 to 4194302, not 4194303: every device answers"),
+                (4_194_304, ValueError, "0 to 4194302"),
+                (-1, ValueError, "0 to 4194302, not -1"),
+                (2**70, ValueError, "0 to 4194302"),
+                (True, TypeError, "instance is an int, not bool"),
+                ("1234", TypeError, "instance is an int, not str"),
+                (1234.0, TypeError, "instance is an int, not float"),
+            ):
+                with self.subTest(instance=instance):
+                    with self.assertRaisesRegex(error, text):
+                        dev.watch(["ai:1"], instance=instance)
+            self.assertEqual(self.relay.services, [])
+            # A handle that follows an instance has that one already.
+            await c.add_device(DEVICE, self.address)
+            follows = await c.device(DEVICE)
+            self.assertTrue(follows.follows)
+            with self.assertRaisesRegex(ValueError, "made from an address"):
+                follows.watch(["ai:1"], instance=DEVICE)
+            async with await follows.watch(["ai:1"]) as watch:
+                self.assertEqual(watch.instance, DEVICE)
+
+
 class FollowTests(Lab):
     async def test_a_watch_of_an_instance_follows_its_device(self) -> None:
         # The same device answering at its own address too: where it goes
@@ -359,7 +605,7 @@ class FollowTests(Lab):
             await c.discover(scope=self.address, wait=0.3)
             dev = await c.device(DEVICE)
             self.assertTrue(dev.follows)
-            watch = await dev.watch(["ai:1"], lifetime=4, poll_interval=1)
+            watch = await dev.watch(["ai:1"], lifetime_ms=4_000, poll_interval_ms=1_000)
             self.assertTrue(watch.follows)
             first = await next_where(watch, subscribed)
             self.assertEqual((first.address, first.instance, first.moved),
@@ -463,7 +709,7 @@ class EndTests(Lab):
     async def test_a_dropped_watch_cancels_and_renews_no_more(self) -> None:
         async with client() as c:
             dev = await c.device(self.address)
-            watch = await dev.watch(["ai:1"], lifetime=2)
+            watch = await dev.watch(["ai:1"], lifetime_ms=2_000)
             await next_where(watch, subscribed)
             self.assertEqual(await active(self.server), 1)
             del watch
@@ -511,7 +757,7 @@ class EndTests(Lab):
     async def test_stop_returns_with_a_watch_of_a_silent_device(self) -> None:
         async with client() as c:
             dev = await c.device(self.address)
-            watch = await dev.watch(["ai:1"], lifetime=60)
+            watch = await dev.watch(["ai:1"], lifetime_ms=60_000)
             await next_where(watch, subscribed)
             self.relay.passing = 0
             started = time.monotonic()
@@ -531,12 +777,12 @@ class LimitTests(unittest.IsolatedAsyncioTestCase):
             same = [await dev.watch(["ai:1"], subscribe=False) for _ in range(300)]
             # Each other set of settings takes a hub of its own: 255 more
             # fill the client's 256 ranges of subscriber process identifiers.
-            others = [await dev.watch(["ai:1"], subscribe=False, poll_interval=3000 + n)
+            others = [await dev.watch(["ai:1"], subscribe=False, poll_interval_ms=(3000 + n) * 1000)
                       for n in range(255)]
             with self.assertRaisesRegex(RuntimeError, "256 watches with different settings"):
-                await dev.watch(["ai:1"], subscribe=False, poll_interval=2000)
+                await dev.watch(["ai:1"], subscribe=False, poll_interval_ms=2_000_000)
             # Equal settings still join a hub that runs.
-            joined = await dev.watch(["ai:1"], subscribe=False, poll_interval=3000)
+            joined = await dev.watch(["ai:1"], subscribe=False, poll_interval_ms=3_000_000)
             await joined.close()
             # A closed watch frees its hub once it was the hub's last, its
             # scheduler's task ended a moment after the close.
@@ -544,7 +790,7 @@ class LimitTests(unittest.IsolatedAsyncioTestCase):
             deadline = time.monotonic() + 5
             while True:
                 try:
-                    fresh = await dev.watch(["ai:1"], subscribe=False, poll_interval=2000)
+                    fresh = await dev.watch(["ai:1"], subscribe=False, poll_interval_ms=2_000_000)
                     break
                 except RuntimeError:
                     if time.monotonic() > deadline:
@@ -604,17 +850,23 @@ class ArgumentTests(Lab):
                     with self.assertRaisesRegex(error, text):
                         dev.watch(points)
             for keywords, error, text in (
-                ({"lifetime": 0}, ValueError, "lifetime is 1 to"),
-                ({"lifetime": -5}, ValueError, "lifetime is 1 to"),
-                ({"lifetime": True}, TypeError, "int of seconds"),
-                ({"lifetime": 1.5}, TypeError, "int of seconds"),
-                ({"poll_interval": 0.5}, ValueError, "poll_interval is 1"),
-                ({"poll_interval": 3601}, ValueError, "poll_interval is 1"),
-                ({"poll_interval": "1"}, TypeError, "number of seconds"),
-                ({"poll_interval": False}, TypeError, "number of seconds"),
+                ({"lifetime_ms": 0}, ValueError, "lifetime_ms is 1000 to"),
+                ({"lifetime_ms": -5000}, ValueError, "lifetime_ms is 1000 to"),
+                ({"lifetime_ms": 1500}, ValueError, "in whole seconds, not 1500"),
+                ({"lifetime_ms": True}, TypeError, "int of milliseconds"),
+                ({"lifetime_ms": 1000.0}, TypeError, "int of milliseconds"),
+                ({"poll_interval_ms": 999}, ValueError, "poll_interval_ms is 1000"),
+                ({"poll_interval_ms": 0}, ValueError, "poll_interval_ms is 1000"),
+                ({"poll_interval_ms": 3_600_001}, ValueError, "poll_interval_ms is 1000"),
+                ({"poll_interval_ms": 1.5}, TypeError, "int of milliseconds"),
+                ({"poll_interval_ms": "1"}, TypeError, "int of milliseconds"),
+                ({"poll_interval_ms": False}, TypeError, "int of milliseconds"),
                 # Eight hours at most: the longest every device must take.
-                ({"lifetime": 28801}, ValueError, "lifetime is 1 to 28800 seconds"),
-                ({"lifetime": 2**32}, ValueError, "lifetime is 1 to 28800 seconds"),
+                ({"lifetime_ms": 28_801_000}, ValueError, "lifetime_ms is 1000 to 28800000 ms"),
+                ({"lifetime_ms": 2**64}, ValueError, "lifetime_ms is 1000 to 28800000 ms"),
+                # The old names are gone, not aliases (#2930).
+                ({"lifetime": 60}, TypeError, "lifetime"),
+                ({"poll_interval": 2}, TypeError, "poll_interval"),
                 ({"subscribe": 1}, TypeError, "subscribe is a bool"),
                 ({"subscribe": "no"}, TypeError, "subscribe is a bool"),
             ):
@@ -627,33 +879,51 @@ class ArgumentTests(Lab):
             self.assertEqual(self.relay.count(SUBSCRIBE_COV), 0)
 
     def test_the_client_refuses_watch_settings_when_made(self) -> None:
+        # Both timers are ints of milliseconds (#2930); neither takes 0, and
+        # a lifetime is whole seconds, since a part second would be dropped.
         for keywords, error, text in (
-            ({"watch_lifetime": 0}, ValueError, "watch_lifetime is 1 to 28800"),
-            ({"watch_lifetime": 28801}, ValueError, "watch_lifetime is 1 to 28800"),
-            ({"watch_lifetime": 1.5}, TypeError, "watch_lifetime is an int"),
-            ({"watch_poll_interval": 0.5}, ValueError, "watch_poll_interval is 1"),
-            ({"watch_poll_interval": True}, TypeError, "watch_poll_interval is a number"),
+            ({"watch_lifetime_ms": 0}, ValueError, "watch_lifetime_ms is 1000 to 28800000 ms"),
+            ({"watch_lifetime_ms": 999}, ValueError, "watch_lifetime_ms is 1000 to"),
+            ({"watch_lifetime_ms": 1500}, ValueError, "in whole seconds, not 1500"),
+            ({"watch_lifetime_ms": 28_801_000}, ValueError, "watch_lifetime_ms is 1000 to"),
+            ({"watch_lifetime_ms": -1000}, ValueError, "not -1000"),
+            ({"watch_lifetime_ms": 2**64}, ValueError, "watch_lifetime_ms is 1000 to"),
+            ({"watch_lifetime_ms": 1000.0}, TypeError, "watch_lifetime_ms is an int of milliseconds"),
+            ({"watch_lifetime_ms": True}, TypeError, "watch_lifetime_ms is an int"),
+            ({"watch_poll_interval_ms": 0}, ValueError, "watch_poll_interval_ms is 1000 to 3600000 ms"),
+            ({"watch_poll_interval_ms": 999}, ValueError, "not 999"),
+            ({"watch_poll_interval_ms": 3_600_001}, ValueError, "watch_poll_interval_ms is 1000"),
+            ({"watch_poll_interval_ms": 2.5}, TypeError, "watch_poll_interval_ms is an int"),
+            ({"watch_poll_interval_ms": True}, TypeError, "watch_poll_interval_ms is an int"),
             ({"watch_subscribe": 0}, TypeError, "watch_subscribe is a bool"),
         ):
             with self.subTest(keywords=keywords):
                 with self.assertRaisesRegex(error, text):
                     client(**keywords)
+        # The old names are gone, not aliases.
+        for gone in ("watch_lifetime", "watch_poll_interval"):
+            with self.subTest(gone=gone), self.assertRaises(TypeError):
+                client(**{gone: 300})
+            self.assertFalse(hasattr(BACnetClient, gone))
         c = client()
-        self.assertEqual((c.watch_lifetime, c.watch_poll_interval, c.watch_subscribe),
-                         (300, 10.0, True))
-        parameters = inspect.signature(BACnetClient).parameters
+        self.assertEqual((c.watch_lifetime_ms, c.watch_poll_interval_ms, c.watch_subscribe),
+                         (300_000, 10_000, True))
+        parameters = inspect.signature(BACnetClient.bip).parameters
         self.assertEqual([parameters[name].default for name in
-                          ("watch_lifetime", "watch_poll_interval", "watch_subscribe")],
-                         [300, 10.0, True])
-        c = client(watch_lifetime=28800, watch_poll_interval=2.5, watch_subscribe=False)
-        self.assertEqual((c.watch_lifetime, c.watch_poll_interval, c.watch_subscribe),
-                         (28800, 2.5, False))
+                          ("watch_lifetime_ms", "watch_poll_interval_ms", "watch_subscribe")],
+                         [300_000, 10_000, True])
+        c = client(watch_lifetime_ms=28_800_000, watch_poll_interval_ms=2_500,
+                   watch_subscribe=False)
+        self.assertEqual((c.watch_lifetime_ms, c.watch_poll_interval_ms, c.watch_subscribe),
+                         (28_800_000, 2_500, False))
+        c = client(watch_lifetime_ms=1_000, watch_poll_interval_ms=3_600_000)
+        self.assertEqual((c.watch_lifetime_ms, c.watch_poll_interval_ms), (1_000, 3_600_000))
 
     async def test_a_watch_and_its_updates_refuse_copy_and_pickle(self) -> None:
         self.relay.refuse_cov = True
         async with client() as c:
             dev = await c.device(self.address)
-            watch = await dev.watch(["ai:1"], poll_interval=1)
+            watch = await dev.watch(["ai:1"], poll_interval_ms=1_000)
             polled = await next_where(watch, lambda u: u.why is not None)
             for item in (watch, polled, polled.why):
                 with self.subTest(item=type(item).__name__):
@@ -799,14 +1069,51 @@ class ChangeTests(Lab):
             self.assertEqual(await active(self.server), 1)
             await watch.close()
 
+    async def test_read_again_updates_every_point_or_those_named(self) -> None:
+        async with client() as c:
+            dev = await c.device(self.address)
+            watch = await dev.watch(["ai:1", "ai:2"])
+            await until(self._both_active, 10, "both subscribed")
+            await drain(watch)
+            # Asked for when called, awaited or not.
+            asked = watch.read_again()
+            both = [await asyncio.wait_for(anext(watch), 10) for _ in range(2)]
+            self.assertEqual(await asked, 2)
+            self.assertEqual({update.object_id for update in both}, {AI, AI2})
+            for update in both:
+                self.assertEqual((update.state, update.via), ("subscribed", "check"))
+                self.assertEqual(update.check_failures, 0)
+            # One named twice counts once, one the watch doesn't hold not at all.
+            self.assertEqual(await watch.read_again(["ai:2", AI2, "ai:3"]), 1)
+            again = await asyncio.wait_for(anext(watch), 10)
+            self.assertEqual((again.object_id, again.via), (AI2, "check"))
+            self.assertGreater(again.timestamp, max(update.timestamp for update in both))
+            self.assertEqual(self.relay.count(SUBSCRIBE_COV), 2, "no new subscription")
+            # The object gone, the device there: counted, the point as it was.
+            await c.delete_object(self.address, AI)
+            await watch.read_again(points=["ai:1"])
+            failed = await next_where(watch, lambda update: update.check_failures == 1)
+            self.assertEqual((failed.object_id, failed.state), (AI, "subscribed"))
+            for points, error in (("ai:1", TypeError), ([], ValueError)):
+                with self.subTest(points=points), self.assertRaises(error):
+                    watch.read_again(points)
+            await watch.close()
+            for points in (None, ["ai:2"]):
+                with self.subTest(points=points):
+                    with self.assertRaisesRegex(BacnetStateError, "it was closed"):
+                        watch.read_again(points)
+
+    async def _both_active(self) -> bool:
+        return await active(self.server) == 2
+
     async def _none_active(self) -> bool:
         return await active(self.server) == 0
 
     async def test_polling_only_sends_no_subscription(self) -> None:
-        async with client(watch_subscribe=False, watch_poll_interval=1) as c:
+        async with client(watch_subscribe=False, watch_poll_interval_ms=1000) as c:
             dev = await c.device(self.address)
             watch = await dev.watch(["ai:1"])
-            self.assertEqual((watch.subscribe, watch.poll_interval), (False, 1.0))
+            self.assertEqual((watch.subscribe, watch.poll_interval_ms), (False, 1_000))
             polled = await next_where(watch, lambda u: u.state == "polled")
             self.assertEqual(polled.why.kind, "poll-only")
             self.assertIsNone(polled.why.error)
@@ -822,11 +1129,11 @@ class ChangeTests(Lab):
         self.assertEqual(self.relay.count(SUBSCRIBE_COV), 2, "ai:2's and its cancel")
 
     async def test_watches_of_equal_settings_share_a_subscription(self) -> None:
-        async with client(watch_lifetime=120) as c:
+        async with client(watch_lifetime_ms=120_000) as c:
             dev = await c.device(self.address)
             first = await dev.watch(["ai:1"])
-            second = await dev.watch(["ai:1"], lifetime=120)
-            self.assertEqual((first.lifetime, second.lifetime), (120, 120))
+            second = await dev.watch(["ai:1"], lifetime_ms=120_000)
+            self.assertEqual((first.lifetime_ms, second.lifetime_ms), (120_000, 120_000))
             await next_where(first, subscribed)
             await next_where(second, subscribed)
             self.assertEqual(self.relay.count(SUBSCRIBE_COV), 1, "one subscription")
@@ -841,7 +1148,7 @@ class ChangeTests(Lab):
 
 
 class StubParityTests(unittest.TestCase):
-    CLASSES = ("Watch", "WatchUpdate", "WatchReason", "WatchMove")
+    CLASSES = ("Watch", "WatchUpdate", "WatchReason", "WatchMove", "WatchRestart")
 
     def test_every_public_member_matches_the_stub(self) -> None:
         for name in self.CLASSES:
@@ -862,13 +1169,15 @@ class StubParityTests(unittest.TestCase):
     def test_the_device_call_matches_the_stub(self) -> None:
         runtime = runtime_parameters(Device.watch)
         self.assertEqual([n for n, _ in runtime],
-                         ["points", "lifetime", "poll_interval", "subscribe"])
+                         ["points", "instance", "lifetime_ms", "poll_interval_ms",
+                          "subscribe"])
         self.assertEqual(runtime, stub_parameters(stub_method("Device", "watch")))
         defaults = {n: p.default for n, p in inspect.signature(Device.watch).parameters.items()}
         # None: the client's watch_* settings.
         self.assertEqual(
-            (defaults["lifetime"], defaults["poll_interval"], defaults["subscribe"]),
+            (defaults["lifetime_ms"], defaults["poll_interval_ms"], defaults["subscribe"]),
             (None, None, None))
+        self.assertIsNone(defaults["instance"])
         # On the handle only: the client has no second spelling.
         self.assertFalse(hasattr(BACnetClient, "watch"))
 

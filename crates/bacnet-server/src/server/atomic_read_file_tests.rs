@@ -119,7 +119,7 @@ async fn atomic_read_file_within_budget_segmented_complete_ack() {
                 .build()
                 .await
                 .unwrap();
-            let mut client = BACnetClient::bip_builder()
+            let client = BACnetClient::bip_builder()
                 .interface(Ipv4Addr::LOCALHOST)
                 .port(0)
                 .max_apdu_length(50)
@@ -207,7 +207,7 @@ async fn default_count_wire(record: bool) {
         .build()
         .await
         .unwrap();
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .build()

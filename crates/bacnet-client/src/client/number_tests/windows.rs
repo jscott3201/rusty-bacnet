@@ -35,10 +35,11 @@ fn questions(sent: &SendLog) -> usize {
 async fn a_late_answer_from_a_node_that_is_not_a_router_counts() {
     for apdu_timeout_ms in [500, 6_000] {
         let config = ClientConfig {
-            apdu_timeout_ms,
+            requests: crate::client::RequestSettings::new()
+                .with_apdu_timeout(Duration::from_millis(apdu_timeout_ms)),
             ..ClientConfig::default()
         };
-        let mut site = open_site_with(true, config).await;
+        let site = open_site_with(true, config).await;
         site.client.what_is_network_number(None).await.unwrap();
         tokio::time::sleep(ANSWER_DELAY_MAX - Duration::from_millis(100)).await;
         broadcast_from(&site.inbound, &number(THIS_NETWORK, 0), &NODE).await;
@@ -68,7 +69,7 @@ async fn owner_held(site: &Gated) {
 /// decides.
 #[tokio::test(start_paused = true)]
 async fn a_window_that_may_have_lost_an_answer_decides_nothing() {
-    let mut site = gated().await;
+    let site = gated().await;
     owner_held(&site).await;
     for _ in 0..300 {
         broadcast_from(&site.inbound, &number(THIS_NETWORK, 1), &ROUTER).await;
@@ -89,7 +90,7 @@ async fn a_window_that_may_have_lost_an_answer_decides_nothing() {
 /// sends nothing more; the stop doesn't wait for the window.
 #[tokio::test(start_paused = true)]
 async fn a_stop_mid_window_takes_nothing() {
-    let mut site = open_site(true).await;
+    let site = open_site(true).await;
     site.client.what_is_network_number(None).await.unwrap();
     broadcast_from(&site.inbound, &number(THIS_NETWORK, 1), &ROUTER).await;
     tokio::time::sleep(Duration::from_millis(10)).await;
@@ -106,7 +107,7 @@ async fn a_stop_mid_window_takes_nothing() {
 /// at once.
 #[tokio::test(start_paused = true)]
 async fn a_cue_whose_question_fails_keeps_the_hold() {
-    let mut site = open_site(true).await;
+    let site = open_site(true).await;
     site.handle.fail_next_send();
     broadcast_from(&site.inbound, &number(REMOTE_NETWORK, 1), &ROUTER).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -123,7 +124,7 @@ async fn a_cue_whose_question_fails_keeps_the_hold() {
 /// answer.
 #[tokio::test(start_paused = true)]
 async fn a_question_cut_off_mid_send_opens_no_window() {
-    let mut site = gated().await;
+    let site = gated().await;
     let given_up = tokio::time::timeout(
         Duration::from_millis(100),
         site.client.what_is_network_number(None),
@@ -146,7 +147,7 @@ async fn a_question_cut_off_mid_send_opens_no_window() {
 /// announcement nobody asked for.
 #[tokio::test(start_paused = true)]
 async fn a_window_whose_question_was_cut_off_decides_nothing() {
-    let mut site = gated().await;
+    let site = gated().await;
     {
         let asking = site.client.what_is_network_number(None);
         let held = tokio::time::timeout(Duration::from_millis(100), asking);
@@ -170,7 +171,7 @@ async fn a_window_whose_question_was_cut_off_decides_nothing() {
 /// the router's answer waits in its queue past the close.
 #[tokio::test(start_paused = true)]
 async fn an_answer_queued_before_the_close_counts() {
-    let mut site = gated().await;
+    let site = gated().await;
     owner_held(&site).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     broadcast_from(&site.inbound, &number(THIS_NETWORK, 1), &ROUTER).await;
@@ -183,19 +184,27 @@ async fn an_answer_queued_before_the_close_counts() {
     site.client.stop().await.unwrap();
 }
 
-/// The longest APDU timeout a configuration can hold opens a window that
+/// The longest APDU timeout a configuration can hold (`u32::MAX` ms; a
+/// longer one is refused at build) opens a window that
 /// does not overflow the clock: the Number owner keeps running (#2826).
 #[tokio::test(start_paused = true)]
 async fn the_longest_apdu_timeout_does_not_stop_the_owner() {
     let config = ClientConfig {
-        apdu_timeout_ms: u64::MAX,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(u64::from(u32::MAX))),
         ..ClientConfig::default()
     };
-    let mut site = open_site_with(true, config).await;
+    let site = open_site_with(true, config).await;
     site.client.what_is_network_number(None).await.unwrap();
     broadcast_from(&site.inbound, &number(THIS_NETWORK, 1), &ROUTER).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
-    let owner = site.client.network_number_task.as_ref().expect("an owner");
+    let owner = &site
+        .client
+        .owned_tasks()
+        .number
+        .as_ref()
+        .expect("an owner")
+        .abort;
     assert!(!owner.is_finished(), "the owner is still running");
     site.client.stop().await.unwrap();
 }
@@ -213,7 +222,7 @@ async fn the_longest_apdu_timeout_does_not_stop_the_owner() {
 async fn an_answer_waiting_in_the_queue_keeps_its_window_open() {
     const STRANGER: [u8; 1] = [66];
     for run in 0..8 {
-        let mut site = gated().await;
+        let site = gated().await;
         site.gate.add_permits(1);
         site.client.what_is_network_number(None).await.unwrap();
         bounded(site.entered.acquire()).await.unwrap().forget();

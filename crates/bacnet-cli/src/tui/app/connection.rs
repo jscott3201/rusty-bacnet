@@ -28,6 +28,9 @@ pub(crate) enum Key {
     Attest,
     /// Accept the preview's check warnings for the next connection.
     Confirm,
+    /// On the SC editor's pins field: ask for a hub certificate file and
+    /// add the pin of its key (#2903).
+    PinFile,
 }
 
 /// One of the connection dialog's three screens.
@@ -56,9 +59,11 @@ pub(crate) const BIP_LABELS: [&str; 13] = [
 ];
 
 /// BACnet/SC editor fields. Files are paths; their contents are never read here.
-/// The three TLS settings after `Reconnect` (#2903, #2872) take the values
-/// the profile file and the flags do, by the same parsers.
-pub(crate) const SC_LABELS: [&str; 17] = [
+/// The five TLS settings after `Reconnect` (#2903, #2872, #2855) take the
+/// values the profile file and the flags do, by the same parsers. Nineteen
+/// fields don't fit 80x24 with the keys and the error, so the editor
+/// scrolls them.
+pub(crate) const SC_LABELS: [&str; 19] = [
     "Name",
     "Hub URL",
     "Failover URL",
@@ -74,6 +79,8 @@ pub(crate) const SC_LABELS: [&str; 17] = [
     "Key exchange",
     "Chain limit",
     "Auth policy",
+    "Name check",
+    "Hub key pins",
     "Writes",
     "Dangerous",
 ];
@@ -103,6 +110,17 @@ pub(crate) const KEY_EXCHANGE_FIELD: usize = 12;
 pub(crate) const CHAIN_LIMIT_FIELD: usize = 13;
 /// See [`KEY_EXCHANGE_FIELD`].
 pub(crate) const AUTHENTICATION_FIELD: usize = 14;
+/// Positions of the hub name check and the hub key pins in [`SC_LABELS`]
+/// (#2903, from #2855).
+pub(crate) const NAME_CHECK_FIELD: usize = 15;
+/// See [`NAME_CHECK_FIELD`].
+pub(crate) const KEY_PINS_FIELD: usize = 16;
+
+/// The longest text a field takes. The pins field holds up to eight pins
+/// of 76 characters with their separators, and a ninth to be refused.
+const FIELD_CHARS: usize = 256;
+/// See [`FIELD_CHARS`].
+const KEY_PINS_CHARS: usize = 1024;
 
 /// One of the SC editor's TLS settings from its text, by the parser the
 /// flag and the profile key use. The refusal is the editor's own and short:
@@ -149,10 +167,21 @@ pub(crate) struct Connection {
     /// file's; saved under that name again, it gets it back (#2196).
     pub(crate) adopted: Option<Adopted>,
     pub(crate) error: Option<String>,
+    /// What the last request did, when it is worth a line: the pin a
+    /// certificate file gave, and whose (#2903). Cleared by the next key.
+    pub(crate) notice: Option<String>,
     pub(crate) overrides: Overrides,
     /// A queued disk operation disables further mutations until its reply.
     pub(crate) pending: bool,
+    /// The path typed for a hub certificate whose key pin the pins field
+    /// takes (#2903); `None` when no path is being asked for.
+    pub(crate) pin_file: Option<String>,
 }
+
+/// The most characters of a certificate's subject the editor's notice
+/// shows; the inspection escapes it.
+#[cfg(feature = "sc-tls")]
+const SUBJECT_CHARS: usize = 96;
 
 fn optional<T: std::str::FromStr>(text: &str, error: &str) -> Result<Option<T>, String> {
     if text.is_empty() {
@@ -187,8 +216,10 @@ impl Connection {
             creating: false,
             adopted: None,
             error: None,
+            notice: None,
             overrides,
             pending: false,
+            pin_file: None,
         }
     }
     /// Whether editor field `i` shows an SC identity that is already
@@ -215,6 +246,7 @@ impl Connection {
     pub(crate) fn reply(&mut self, reply: Result<Reply, String>) {
         self.pending = false;
         self.error = None;
+        self.notice = None;
         match reply {
             Ok(Reply::Catalog { names, root }) => {
                 self.names = names;
@@ -259,7 +291,37 @@ impl Connection {
                 }
                 self.error = Some(error);
             }
+            #[cfg(feature = "sc-tls")]
+            Ok(Reply::KeyPin { pin, subject }) => self.add_pin(pin, &subject),
             Err(error) => self.error = Some(error),
+        }
+    }
+    /// Add the pin taken from a hub certificate file to the pins field,
+    /// close the path prompt and say whose certificate it is the pin of, so
+    /// a CA's taken by mistake shows; a pin already listed is not added
+    /// twice.
+    #[cfg(feature = "sc-tls")]
+    fn add_pin(&mut self, pin: bacnet_transport::sc::ScKeyPin, subject: &str) {
+        self.pin_file = None;
+        if self.transport != Transport::Sc || self.fields.len() != SC_LABELS.len() {
+            return;
+        }
+        let field = &mut self.fields[KEY_PINS_FIELD];
+        let listed = pin_texts(field).any(|text| text.parse() == Ok(pin));
+        if listed {
+            self.error = Some("Hub key pins: that certificate's pin is listed already".into());
+        } else if field.len() + 78 > KEY_PINS_CHARS {
+            self.error = Some("Hub key pins: the field is full".into());
+        } else {
+            if !field.trim().is_empty() {
+                field.push_str(", ");
+            }
+            field.push_str(&pin.to_string());
+            let mut shown: String = subject.chars().take(SUBJECT_CHARS).collect();
+            if subject.chars().nth(SUBJECT_CHARS).is_some() {
+                shown.push('…');
+            }
+            self.notice = Some(format!("Hub key pins: added the pin of {shown}"));
         }
     }
     /// Open the editor on a new B/IP profile.
@@ -308,6 +370,8 @@ impl Connection {
                 s.key_exchange.to_string(),
                 s.peer_chain_limit.0.get().to_string(),
                 s.authentication.to_string(),
+                s.hub_name_check.0.as_str().to_owned(),
+                pins_text(&s.hub_key_pins),
             ]);
         }
         if let Some(m) = &p.mstp {
@@ -333,6 +397,7 @@ impl Connection {
         self.focus = usize::from(!self.creating);
         self.screen = Screen::Edit;
         self.error = None;
+        self.pin_file = None;
     }
     fn edited(&self) -> Result<Profile, String> {
         super::super::profile::store::validate_name(&self.fields[0])?;
@@ -408,10 +473,12 @@ impl Connection {
                 _ => return Err("Reconnect must be on or off".into()),
             };
             use crate::transport::{
-                parse_sc_authentication_arg, parse_sc_key_exchange_arg,
-                parse_sc_peer_chain_limit_arg,
+                parse_sc_authentication_arg, parse_sc_hub_name_check_arg,
+                parse_sc_key_exchange_arg, parse_sc_peer_chain_limit_arg,
             };
-            use bacnet_transport::sc::{ScAuthenticationPolicy, ScKeyExchangePolicy};
+            use bacnet_transport::sc::{
+                ScAuthenticationPolicy, ScHubNameCheck, ScKeyExchangePolicy,
+            };
             let names = |all: &[&str]| all.join(", ");
             let exchanges: Vec<&str> = ScKeyExchangePolicy::ALL
                 .iter()
@@ -439,6 +506,17 @@ impl Connection {
                 parse_sc_authentication_arg,
                 &names(&policies),
             )?;
+            let checks: Vec<&str> = ScHubNameCheck::ALL
+                .iter()
+                .map(|check| check.as_str())
+                .collect();
+            s.hub_name_check.0 = sc_setting(
+                SC_LABELS[NAME_CHECK_FIELD],
+                &f[NAME_CHECK_FIELD],
+                parse_sc_hub_name_check_arg,
+                &names(&checks),
+            )?;
+            s.hub_key_pins = key_pins(&f[KEY_PINS_FIELD])?;
             // The pairing rule in the editor's labels; the profile's own
             // check below names the keys.
             if let Some(needed) =
@@ -518,8 +596,16 @@ impl Connection {
             return None;
         }
         self.error = None;
+        self.notice = None;
         let count = self.fields.len();
         let request = match (&self.screen, key) {
+            (Screen::Edit, key) if self.pin_file.is_some() => self.pin_file_key(key),
+            (Screen::Edit, Key::PinFile) => {
+                if self.on_pins_field() {
+                    self.pin_file = Some(String::new());
+                }
+                None
+            }
             (Screen::Edit, Key::Next) => {
                 self.focus = (self.focus + 1) % count;
                 if !self.creating && self.focus == 0 {
@@ -542,7 +628,12 @@ impl Connection {
                 None
             }
             (Screen::Edit, Key::Char(ch)) => {
-                if self.fields[self.focus].len() < 256 && ch.is_ascii() && !ch.is_control() {
+                let cap = if self.on_pins_field() {
+                    KEY_PINS_CHARS
+                } else {
+                    FIELD_CHARS
+                };
+                if self.fields[self.focus].len() < cap && ch.is_ascii() && !ch.is_control() {
                     self.fields[self.focus].push(ch);
                 }
                 None
@@ -652,4 +743,59 @@ impl Connection {
             Command::Profile(request)
         })
     }
+    /// Whether the focus is on the SC editor's pins field.
+    pub(crate) fn on_pins_field(&self) -> bool {
+        self.transport == Transport::Sc
+            && self.fields.len() == SC_LABELS.len()
+            && self.focus == KEY_PINS_FIELD
+    }
+    /// A key while the path of a hub certificate file is asked for: the
+    /// path is typed, Enter asks the coordinator for its key pin (the file
+    /// is read there, never here), and Esc goes back to the fields.
+    fn pin_file_key(&mut self, key: Key) -> Option<Request> {
+        let path = self.pin_file.as_mut()?;
+        match key {
+            Key::Char(ch) if path.len() < FIELD_CHARS && ch.is_ascii() && !ch.is_control() => {
+                path.push(ch);
+            }
+            Key::Backspace => {
+                path.pop();
+            }
+            Key::Discard => self.pin_file = None,
+            Key::Submit if path.is_empty() => {
+                self.error = Some("Type the path of the hub's certificate file".into());
+            }
+            Key::Submit => return Some(Request::KeyPin(PathBuf::from(path.as_str()))),
+            _ => {}
+        }
+        None
+    }
+}
+
+/// The pins of a profile as the editor's field shows them.
+fn pins_text(pins: &crate::tui::profile::sc::HubKeyPins) -> String {
+    let texts: Vec<String> = pins.0.as_slice().iter().map(ToString::to_string).collect();
+    texts.join(", ")
+}
+
+/// The pins field's entries: separated by commas or spaces.
+fn pin_texts(field: &str) -> impl Iterator<Item = &str> {
+    field
+        .split(|ch: char| ch == ',' || ch.is_whitespace())
+        .filter(|pin| !pin.is_empty())
+}
+
+/// The pins field, read by the profile loader's own parser (#2903). A bad
+/// pin is named by its place in the list, since the text typed may be long;
+/// the set's rules refuse in the transport's words, which name the pins.
+fn key_pins(field: &str) -> Result<crate::tui::profile::sc::HubKeyPins, String> {
+    use crate::tui::profile::sc::{HubKeyPins, KeyPinsRefusal};
+    HubKeyPins::parse(pin_texts(field)).map_err(|refusal| match refusal {
+        KeyPinsRefusal::Pin { index, .. } => format!(
+            "{}: pin {} is not spki-sha256: and 64 hex digits",
+            SC_LABELS[KEY_PINS_FIELD],
+            index + 1
+        ),
+        KeyPinsRefusal::Set(why) => why,
+    })
 }

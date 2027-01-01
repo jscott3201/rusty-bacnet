@@ -40,6 +40,26 @@ impl<T: TransportPort + 'static> Clone for CovFanout<T> {
 }
 
 impl<T: TransportPort + 'static> CovFanout<T> {
+    /// The forward of held Audit notifications the server's sink has
+    /// stored and owes its parent log (#3088), taken under the pass's
+    /// guard `db`; `None` when there is no sink or it forwards nowhere.
+    pub(super) fn held_audit_forward(
+        &self,
+        db: &ObjectDatabase,
+    ) -> Option<super::audit_forwarder::ForwardBatch> {
+        super::audit_forwarder::ForwardBatch::held(db, self.config.audit_notification_sink?)
+    }
+
+    /// Start `forward` once the pass has released the database guard.
+    pub(super) fn start_audit_forward(&self, forward: super::audit_forwarder::ForwardBatch) {
+        forward.start(
+            &self.network,
+            &self.notification_transactions,
+            &self.device_bindings,
+            u32::from(self.config.device.max_apdu_length()),
+        );
+    }
+
     /// Own the handles of `ctx`, plus those the background tasks'
     /// EventNotification sends read: the event counters, the learned routers
     /// and the Device bindings.

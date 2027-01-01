@@ -1,7 +1,7 @@
 //! A log slot's length checks, and the two-slot choice [`log::newest`]
 //! makes for the file backend and any other.
 
-use bacnet_types::constructed::BACnetLogRecord;
+use bacnet_types::constructed::{BACnetLogRecord, LogDatum};
 
 use super::tests::{reseal, trend};
 use super::{PersistenceErrorKind, log};
@@ -104,4 +104,65 @@ fn a_refused_slot_stops_the_choice() {
     let three = slot(3);
     let error = newest([Some(&three), Some(&newer)]).unwrap_err();
     assert_eq!(error.kind(), PersistenceErrorKind::UnknownVersion(9));
+}
+
+/// A tie compares octets, not values, in the two-slot choice and in the
+/// start's read alike: a record holding a NaN matches itself, and -0.0
+/// differs from +0.0, as an Audit Log's tie is decided.
+#[test]
+fn a_tie_compares_octets_not_values() {
+    let with = |value: f32| {
+        let mut snapshot = trend();
+        snapshot.generation = 3;
+        snapshot.records[1].log_datum = LogDatum::RealValue(value);
+        log::encode(&snapshot).unwrap()
+    };
+    let start = |slots: [Option<&[u8]>; 2]| {
+        log::recover::<BACnetLogRecord>(trend().object_identifier, slots, &[])
+    };
+    let nan = with(f32::NAN);
+    assert_eq!(newest([Some(&nan), Some(&nan)]).unwrap().unwrap().slot, 0);
+    assert!(start([Some(&nan), Some(&nan)]).unwrap().snapshot.is_some());
+    let (negative, positive) = (with(-0.0), with(0.0));
+    let error = newest([Some(&negative), Some(&positive)]).unwrap_err();
+    assert_eq!(error.kind(), PersistenceErrorKind::Damaged);
+    let error = start([Some(&negative), Some(&positive)]).unwrap_err();
+    assert_eq!(error.kind(), PersistenceErrorKind::Damaged);
+}
+
+/// Of a tie, an image that decodes but does not encode is damage: its
+/// slot is passed over for the other, as a slot that does not decode is,
+/// and the start goes on rather than failing on the encode error.
+#[test]
+fn a_tied_image_that_does_not_encode_is_damage() {
+    let refused = || {
+        Err(super::refused_on_encode(
+            "holds a value the format can't keep",
+        ))
+    };
+    let format = "log snapshot";
+    let three = slot(3);
+    assert_eq!(
+        super::tie(Ok(three.clone()), Ok(three.clone()), format),
+        Ok([None, None])
+    );
+    let [held, found] = super::tie(refused(), Ok(three.clone()), format).unwrap();
+    assert_eq!(
+        held.map(|error| error.kind()),
+        Some(PersistenceErrorKind::Damaged)
+    );
+    assert!(found.is_none());
+    let [held, found] = super::tie(Ok(three.clone()), refused(), format).unwrap();
+    assert!(held.is_none());
+    assert_eq!(
+        found.map(|error| error.kind()),
+        Some(PersistenceErrorKind::Damaged)
+    );
+    let both = super::tie(refused(), refused(), format).unwrap();
+    assert!(
+        both.iter()
+            .all(|error| error.as_ref().is_some_and(|error| error.is_damage()))
+    );
+    let error = super::tie(Ok(three), Ok(slot(4)), format).unwrap_err();
+    assert_eq!(error.kind(), PersistenceErrorKind::Damaged);
 }

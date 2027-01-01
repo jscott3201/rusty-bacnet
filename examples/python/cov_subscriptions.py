@@ -13,14 +13,13 @@ from rusty_bacnet import (
     BACnetServer,
     ObjectIdentifier,
     ObjectType,
-    PropertyIdentifier,
     PropertyValue,
 )
 
 
 async def main():
     # Start a server
-    server = BACnetServer(
+    server = BACnetServer.bip(
         device_instance=1000, device_name="Sensor Controller", port=0
     )
     server.add_analog_input(instance=1, name="Zone Temp", units=62, present_value=72.0)
@@ -30,7 +29,7 @@ async def main():
 
     ai1 = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
 
-    async with BACnetClient(port=0) as client:
+    async with BACnetClient.bip(port=0) as client:
         # Subscribe to COV (confirmed, 60 second lifetime)
         await client.subscribe_cov(
             addr,
@@ -53,19 +52,15 @@ async def main():
                 for v in notif.values:
                     pid = v["property_id"]
                     val = v["value"]
-                    print(f"    {pid}: {val.value if val else 'N/A'}")
+                    print(f"    {pid!r}: {val.value if val else 'N/A'}")
 
         listener = asyncio.create_task(listen_for_changes())
 
         # Simulate value changes on the server
         for temp in [73.0, 74.5, 71.0, 75.0]:
             await asyncio.sleep(0.3)
-            await server.write_property_local(
-                ai1,
-                PropertyIdentifier.PRESENT_VALUE,
-                PropertyValue.real(temp), source_object=None,
-            )
-            print(f"Server wrote: {temp}")
+            await server.set_present_value_local(ai1, PropertyValue.real(temp))
+            print(f"Server set: {temp}")
 
         await asyncio.sleep(0.5)
 

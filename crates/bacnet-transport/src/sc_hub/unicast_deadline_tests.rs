@@ -43,7 +43,7 @@ async fn blocked_unicast(function: u8, budget: Duration) {
     .await;
     // Current-thread dispatch reaches the held sink before yielding after this
     // counter. The pending future includes both sink acquisition and wire send.
-    until(|| source.deadline.received.load(Ordering::Acquire) == 2).await;
+    until!(|| source.deadline.received.load(Ordering::Acquire) == 2).await;
     poll_io(send(
         &mut source,
         raw(function, 24, None, Some([0x44; 6]), 0, &[1, 1]),

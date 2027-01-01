@@ -90,6 +90,6 @@ async fn client_number_held_egress_preserves_routed_reject_and_apdu_dispatch() {
     // The held question goes; the number was not taken, so the question
     // to the client alone gets no answer.
     asked(&mut outbound).await;
-    let mut client = Arc::try_unwrap(client).ok().unwrap();
+    let client = Arc::try_unwrap(client).ok().unwrap();
     client.stop().await.unwrap();
 }

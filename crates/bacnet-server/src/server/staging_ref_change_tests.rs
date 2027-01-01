@@ -295,7 +295,8 @@ async fn a_removed_objects_owed_null_lands_before_its_replacement_writes() {
     // The new STG-1, in stage 1, commands BO-1 INACTIVE at 8 at start-up
     // under the same identifier, so only the order keeps its command.
     let h = Harness::start_with(ServerConfig::default(), |db| {
-        use bacnet_objects::traits::{BACnetObject, StagingSource};
+        use bacnet_objects::host::StagingSource;
+        use bacnet_objects::traits::BACnetObject;
         add_outputs(db);
         let mut old = staging(15.0, &[1, 2]);
         assert!(old.take_staging_write_plan().is_some());

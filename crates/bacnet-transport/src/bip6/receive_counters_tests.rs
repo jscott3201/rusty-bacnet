@@ -25,6 +25,8 @@ use super::*;
 use crate::log_capture::LogCapture;
 use crate::port::{ReceivedNpdu, TransportPort};
 use crate::udp_metadata::ReceivedDatagram;
+use crate::udp_metadata::read_script::numbers;
+use crate::udp_receive_errors::ReadErrors;
 use crate::warn_throttle::WARNING_INTERVAL;
 
 pub(super) const LOCAL_VMAC: Bip6Vmac = Bip6Vmac::new([0x00, 0x06, 0x50]);
@@ -237,14 +239,19 @@ async fn well_formed_datagrams_count_nothing() {
 async fn failed_reads_and_unusable_metadata_count_as_receive_errors() {
     let drops = ReceiveDrops::default();
     let invalid = io::Error::new(io::ErrorKind::InvalidData, "truncated");
-    let fatal = io::Error::other("socket closed");
-    assert!(receive_failed(&invalid, &drops), "one datagram lost");
-    assert!(!receive_failed(&fatal, &drops), "the loop stops");
+    let unusable = io::Error::from_raw_os_error(numbers::UNUSABLE);
+    let mut errors = ReadErrors::default();
+    assert!(
+        receive_failed(&invalid, &mut errors, &drops),
+        "one datagram lost"
+    );
+    assert!(
+        !receive_failed(&unusable, &mut errors, &drops),
+        "the loop stops"
+    );
     assert_eq!(drops.snapshot(), only(|c| c.receive_errors = 2));
 
     let mut node = Node::new(false, 8).await;
-    let invalid = io::Error::new(io::ErrorKind::InvalidData, "truncated");
-    assert!(node.receiver.on_read(Err(invalid), &[]).await);
     // An IPv6 socket that reported an IPv4 peer.
     let frame = encoded(&unicast_to(LOCAL_VMAC)).unwrap();
     let received = ReceivedDatagram {
@@ -257,14 +264,31 @@ async fn failed_reads_and_unusable_metadata_count_as_receive_errors() {
     };
     assert_eq!(node.receiver.handle_datagram(&frame, &received).await, None);
     node.nothing_handed_up();
-    assert_eq!(node.counters(), only(|c| c.receive_errors = 2));
+    assert_eq!(node.counters(), only(|c| c.receive_errors = 1));
+}
+
+/// #3166: a read a signal interrupted took no datagram, so the loop reads
+/// again and counts nothing. On Unix the errno nix hands over is one such
+/// error.
+#[test]
+fn an_interrupted_read_is_read_again_and_not_counted() {
+    let drops = ReceiveDrops::default();
+    let errno = cfg!(unix).then(|| io::Error::from_raw_os_error(libc::EINTR));
+    let interrupted = [Some(io::Error::from(io::ErrorKind::Interrupted)), errno];
+    for error in interrupted.iter().flatten() {
+        assert!(
+            receive_failed(error, &mut ReadErrors::default(), &drops),
+            "the loop reads again"
+        );
+    }
+    assert_eq!(drops.snapshot(), Bip6ReceiveCounters::default());
 }
 
 #[tokio::test]
 async fn a_datagram_for_another_link_counts_as_link_mismatch() {
     let node = Node::new(false, 8).await;
-    assert!(node.receiver.on_read(Ok(Inbound::OffLink), &[]).await);
-    assert!(node.receiver.on_read(Ok(Inbound::OffLink), &[]).await);
+    node.receiver.on_read(Inbound::OffLink, &[]).await;
+    node.receiver.on_read(Inbound::OffLink, &[]).await;
     assert_eq!(node.counters(), only(|c| c.link_mismatch = 2));
 }
 

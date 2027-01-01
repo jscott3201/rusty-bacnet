@@ -1,7 +1,7 @@
 //! RB-17 MS/TP flows: release, bounds, cancellation, stop, non-routing.
 //!
 //! Split from `rb17_mstp_proof.rs` (file-size gate). Same harness
-//! (`support/rb17_harness.rs`: session-under-test + raw-frame peer over
+//! (`support/rb17_harness.rs`: node-under-test + raw-frame peer over
 //! [`LoopbackSerial::pair`](bacnet_transport::mstp::LoopbackSerial), both
 //! execution modes, standard and extended frames; no fixed sleeps, only
 //! `Harness::peer_deliver`'s 1 ms counter poll; Tokio variants on paused
@@ -14,20 +14,18 @@
 //! Evidence level: simulator (LoopbackSerial), NOT physical bench or
 //! on-wire conformance; timing qualification is RB-26, routing is RB-25.
 
-#[path = "support/eventually.rs"]
-mod eventually;
 #[path = "support/mstp_wire.rs"]
 mod mstp_wire;
 #[path = "support/rb17_harness.rs"]
 mod rb17_harness;
-use eventually::eventually;
+use bacnet_test_support::{bounded_for, wait_until_for};
 
 use std::sync::Arc;
 
 use bacnet_encoding::apdu::{Apdu, decode_apdu};
 use bacnet_encoding::npdu::{Npdu, NpduAddress, decode_npdu, encode_npdu};
-use bacnet_endpoint::session::SessionRole;
-use bacnet_endpoint_core::endpoint_ingress::{EndpointApduDestination, EndpointIngress};
+use bacnet_endpoint_core::endpoint_ingress::EndpointIngress;
+use bacnet_endpoint_core::host::{EndpointApduDestination, NodeReceivers as _};
 use bacnet_network::layer::NetworkLayer;
 use bacnet_npdu::NetworkPriority;
 use bacnet_transport::loopback::LoopbackTransport;
@@ -43,10 +41,10 @@ use mstp_wire::{FrameType, MstpFrame, pfm_frame, token_frame};
 use rb17_harness::*;
 
 async fn dropped_sender_impl(mode: MstpExecutionMode, frames: Frames) {
-    // Client-only session has no server role: the lone reply sender is
+    // A silent client serves nothing: the lone reply sender is
     // released without bytes, yet the MAC still answers ReplyPostponed.
-    let mut h = Harness::new(mode, SessionRole::ClientOnly, frames).await;
-    assert!(h.session.server().is_none());
+    let mut h = Harness::new(mode, Kind::Silent, frames).await;
+    assert!(h.node.server().is_none());
     h.peer_deliver(&data_expecting(1, 44)).await;
     let postponed = h
         .wait_for("ReplyPostponed", |f| {
@@ -54,14 +52,14 @@ async fn dropped_sender_impl(mode: MstpExecutionMode, frames: Frames) {
         })
         .await;
     assert_eq!(postponed.destination, PEER_MAC);
-    let counters = h.session.policy_counters();
+    let counters = h.node.policy_counters();
     assert!(
         counters.no_server_role >= 1,
         "lost inbound must be policy-owned: {counters:?}"
     );
     // A token opportunity must NOT produce a phantom late response; the
-    // session answers the token itself (unknown successor → PFM).
-    h.peer_send(&token_frame(SESSION_MAC, PEER_MAC)).await;
+    // node answers the token itself (unknown successor → PFM).
+    h.peer_send(&token_frame(NODE_MAC, PEER_MAC)).await;
     let mut saw_token_use = false;
     for _ in 0..4 {
         let frame = h.next_frame().await;
@@ -103,10 +101,10 @@ async fn mstp_dropped_sender_releases_extended_dedicated() {
 }
 
 async fn token_during_work_impl(mode: MstpExecutionMode, frames: Frames) {
-    let mut h = Harness::new(mode, SessionRole::Both, frames).await;
+    let mut h = Harness::new(mode, Kind::Device, frames).await;
     // The server's read waits for the database the test holds: the
     // application at work.
-    let database = std::sync::Arc::clone(h.session.server().expect("server role").database());
+    let database = std::sync::Arc::clone(h.node.server().expect("server role").database());
     let held = database.write().await;
     h.peer_deliver(&data_expecting(1, 55)).await;
     // Token + PFM arrive while the application works (order vs dispatch is
@@ -114,8 +112,8 @@ async fn token_during_work_impl(mode: MstpExecutionMode, frames: Frames) {
     // ownership: ReplyPostponed still goes to the requester. The core keeps
     // the Token for after the reply and drops the poll, which it could only
     // answer late (Clause 9.5.6.9 leaves both pending while answering).
-    h.peer_send(&token_frame(SESSION_MAC, PEER_MAC)).await;
-    h.peer_send(&pfm_frame(SESSION_MAC, PEER_MAC)).await;
+    h.peer_send(&token_frame(NODE_MAC, PEER_MAC)).await;
+    h.peer_send(&pfm_frame(NODE_MAC, PEER_MAC)).await;
     let mut postponed = false;
     let mut early_data: Option<MstpFrame> = None;
     for _ in 0..16 {
@@ -175,9 +173,9 @@ async fn mstp_token_pfm_during_work_extended_dedicated() {
 }
 
 /// Serializes direction-blind sends: every send blocks forever, so the
-/// endpoint session task stalls inside its first network send and the
+/// endpoint node task stalls inside its first network send and the
 /// bounded egress command channel must reject instead of growing.
-/// `send_started` fires on send entry so the test can prove the session
+/// `send_started` fires on send entry so the test can prove the node
 /// task consumed the first command (and is stalled) before filling the
 /// single free slot — no scheduling assumption.
 ///
@@ -210,7 +208,7 @@ async fn mstp_queue_and_admission_bounds_release() {
     let mut transport = MstpTransport::new(
         serial,
         MstpConfig {
-            this_station: SESSION_MAC,
+            this_station: NODE_MAC,
             max_master: 7,
             max_info_frames: 1,
             baud_rate: 9600,
@@ -248,15 +246,15 @@ async fn mstp_queue_and_admission_bounds_release() {
     );
     transport.stop().await.expect("transport must stop");
 
-    // (b) Endpoint egress (capacity 1, session task stalled in StallTransport):
+    // (b) Endpoint egress (capacity 1, node task stalled in StallTransport):
     // the first send occupies the task (proven via `send_started`, not
     // scheduling); the second fills the single slot; the third is rejected
     // as full instead of hanging, and stop releases the stalled waiters.
     let (stall, send_started) = stall_transport();
     let mut ingress = EndpointIngress::new(stall, 1);
     let receivers = ingress.start().await.expect("ingress must start");
-    let egress = receivers.egress;
-    let send_one = |egress: bacnet_endpoint_core::endpoint_ingress::EndpointEgress| async move {
+    let egress = receivers.link().egress.clone();
+    let send_one = |egress: bacnet_endpoint_core::host::EndpointEgress| async move {
         egress
             .send_apdu(
                 vec![0x10, 0x08],
@@ -270,12 +268,12 @@ async fn mstp_queue_and_admission_bounds_release() {
             .await
     };
     let s1 = tokio::spawn(send_one(egress.clone()));
-    // Prove the session task consumed the first command and stalled inside
+    // Prove the node task consumed the first command and stalled inside
     // the network send (event-driven, no sleep): only then is the race below
     // independent of task scheduling.
-    eventually(
+    wait_until_for(
         WAIT,
-        "session task never consumed the first egress command",
+        "node task never consumed the first egress command",
         async || send_started.load(std::sync::atomic::Ordering::Acquire),
     )
     .await;
@@ -286,7 +284,7 @@ async fn mstp_queue_and_admission_bounds_release() {
     // first finished handle is the Full proof, deterministically.
     let s2 = tokio::spawn(send_one(egress.clone()));
     let s3 = tokio::spawn(send_one(egress));
-    eventually(WAIT, "egress race never settled", async || {
+    wait_until_for(WAIT, "egress race never settled", async || {
         s2.is_finished() || s3.is_finished()
     })
     .await;
@@ -294,10 +292,7 @@ async fn mstp_queue_and_admission_bounds_release() {
     let mut full = 0;
     let mut shutdown = 0;
     for stalled in [s1, s2, s3] {
-        let outcome = tokio::time::timeout(WAIT, stalled)
-            .await
-            .expect("egress send must resolve after stop")
-            .expect("join failed");
+        let outcome = bounded_for(WAIT, stalled).await.expect("join failed");
         match outcome {
             Err(error) if error.to_string().contains("egress queue is full") => full += 1,
             Err(_) => shutdown += 1,
@@ -333,16 +328,12 @@ async fn mstp_queue_and_admission_bounds_release() {
     .unwrap();
     let bytes = buf.freeze();
     for _ in 0..300 {
-        tokio::time::timeout(WAIT, peer_side.send_unicast(&bytes, &[0x01]))
+        bounded_for(WAIT, peer_side.send_unicast(&bytes, &[0x01]))
             .await
-            .expect("peer send must not block on a full queue")
             .expect("peer send");
     }
     for _ in 0..256 {
-        tokio::time::timeout(WAIT, apdus.recv())
-            .await
-            .expect("bound item missing")
-            .expect("layer closed");
+        bounded_for(WAIT, apdus.recv()).await.expect("layer closed");
     }
     assert!(apdus.try_recv().is_err(), "only the bound is queued");
     assert_eq!(layer.transport().receive_drops(), 44);
@@ -351,8 +342,8 @@ async fn mstp_queue_and_admission_bounds_release() {
 }
 
 async fn cancel_impl(mode: MstpExecutionMode, frames: Frames) {
-    let h = Harness::new(mode, SessionRole::Both, frames).await;
-    let client = h.session.client().expect("the session's client");
+    let h = Harness::new(mode, Kind::Device, frames).await;
+    let client = h.node.client().expect("the node's client");
     let pending = tokio::spawn(async move {
         client
             .read_property(
@@ -365,14 +356,14 @@ async fn cancel_impl(mode: MstpExecutionMode, frames: Frames) {
     });
     // The lease is held from reserve (before any token): poll to 1, cancel,
     // then prove the exact lease is released.
-    eventually(WAIT, "outbound lease never held", async || {
-        h.session.active_leases() == 1
+    wait_until_for(WAIT, "outbound lease never held", async || {
+        h.node.active_leases() == 1
     })
     .await;
     pending.abort();
     let _ = pending.await;
-    eventually(WAIT, "cancelled request stranded its lease", async || {
-        h.session.active_leases() == 0
+    wait_until_for(WAIT, "cancelled request stranded its lease", async || {
+        h.node.active_leases() == 0
     })
     .await;
     h.shutdown().await;
@@ -399,8 +390,8 @@ async fn mstp_cancel_releases_lease_extended_dedicated() {
 }
 
 async fn stop_outstanding_impl(mode: MstpExecutionMode, frames: Frames) {
-    let mut h = Harness::new(mode, SessionRole::Both, frames).await;
-    let client = h.session.client().expect("the session's client");
+    let mut h = Harness::new(mode, Kind::Device, frames).await;
+    let client = h.node.client().expect("the node's client");
     let pending = tokio::spawn(async move {
         client
             .read_property(
@@ -411,20 +402,15 @@ async fn stop_outstanding_impl(mode: MstpExecutionMode, frames: Frames) {
             )
             .await
     });
-    eventually(WAIT, "outbound lease never held", async || {
-        h.session.active_leases() == 1
+    wait_until_for(WAIT, "outbound lease never held", async || {
+        h.node.active_leases() == 1
     })
     .await;
     // Stop seals admission and releases the exact lease; the waiter observes
     // shutdown, never a hang or a success.
-    h.session
-        .stop()
-        .await
-        .expect("stop with outstanding request");
-    assert_eq!(h.session.active_leases(), 0);
-    let outcome = tokio::time::timeout(WAIT, pending)
-        .await
-        .expect("stop hung");
+    h.node.stop().await.expect("stop with outstanding request");
+    assert_eq!(h.node.active_leases(), 0);
+    let outcome = bounded_for(WAIT, pending).await;
     match outcome {
         Ok(Err(_)) => {}
         Ok(Ok(_)) => panic!("pending request must not succeed after stop"),
@@ -454,7 +440,7 @@ async fn mstp_stop_with_outstanding_extended_dedicated() {
 }
 
 async fn nonrouting_impl(mode: MstpExecutionMode, frames: Frames) {
-    let mut h = Harness::new(mode, SessionRole::Both, frames).await;
+    let mut h = Harness::new(mode, Kind::Device, frames).await;
     // Non-decodable bytes (no preamble): assembly discards them and the link
     // resynchronizes on the next preamble.
     h.peer.write(&[0xAA, 0xAA, 0xAA, 0x55]).await.unwrap();
@@ -480,7 +466,7 @@ async fn nonrouting_impl(mode: MstpExecutionMode, frames: Frames) {
     .unwrap();
     h.peer_deliver(&MstpFrame {
         frame_type: FrameType::BACNET_DATA_EXPECTING_REPLY,
-        destination: SESSION_MAC,
+        destination: NODE_MAC,
         source: PEER_MAC,
         data: routed.freeze(),
     })

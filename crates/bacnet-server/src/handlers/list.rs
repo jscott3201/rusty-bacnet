@@ -59,7 +59,7 @@ pub(crate) fn handle_add_list_element(
     db: &mut ObjectDatabase,
     service_data: &[u8],
 ) -> Result<(), Error> {
-    handle_list_element_observed(db, service_data, false, |_, _, _| {}).map(|_| ())
+    handle_list_element_observed(db, service_data, false, None, |_, _, _| {}).map(|_| ())
 }
 
 /// Handle a RemoveListElement request.
@@ -72,7 +72,7 @@ pub(crate) fn handle_remove_list_element(
     db: &mut ObjectDatabase,
     service_data: &[u8],
 ) -> Result<(), Error> {
-    handle_list_element_observed(db, service_data, true, |_, _, _| {}).map(|_| ())
+    handle_list_element_observed(db, service_data, true, None, |_, _, _| {}).map(|_| ())
 }
 
 /// How a list's elements travel in the request and how the object holds them.
@@ -669,11 +669,15 @@ pub(crate) fn edited_list_value(
 /// Target errors (lookup, read, array index, not a list) keep their precedence
 /// over element errors, and go out with element number 0. Element errors
 /// (decode, datatype, not found, and the object's refusal of the edited list)
-/// name their element. Returns the object written.
+/// name their element. `refused` is the server's own refusal of an element,
+/// worked out before the call (#3291): returned once the target and the
+/// elements have passed and the callback has seen the request, with nothing
+/// changed. Returns the object written.
 pub(crate) fn handle_list_element_observed(
     db: &mut ObjectDatabase,
     service_data: &[u8],
     remove: bool,
+    refused: Option<Error>,
     mut before: impl FnMut(&ObjectDatabase, &ListElementRequest, Option<&PropertyValue>),
 ) -> Result<ObjectIdentifier, Error> {
     let request = ListElementRequest::decode(service_data).map_err(Error::into_request_reject)?;
@@ -698,6 +702,9 @@ pub(crate) fn handle_list_element_observed(
     // Decode the stored list before observation or mutation.
     let stored = codec.stored(&current)?;
     before(db, &request, Some(&current));
+    if let Some(error) = refused {
+        return Err(error);
+    }
     let Edited { value, added } = stored.apply(edits, remove)?;
     db.get_mut(&request.object_identifier)
         .expect("readable object")

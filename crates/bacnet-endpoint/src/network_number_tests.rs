@@ -1,5 +1,9 @@
 //! Raw BVLL/NPDU fixtures exercise the two actual NORMAL B/IP owners.
 use super::*;
+use crate::{Node, read_only_server};
+use bacnet_objects::host::NetworkPorts;
+use bacnet_test_support::{bounded, spin_until};
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::{
     bip::BipTransport,
     port::ReceivedNpdu,
@@ -88,7 +92,7 @@ fn observed_bip(
 )]
 enum Owner {
     Server(bacnet_server::server::BACnetServer<TestTransport>),
-    Endpoint(EndpointSession<TestTransport>),
+    Endpoint(Node<TestTransport>),
 }
 struct Fixture {
     owner: Owner,
@@ -146,16 +150,16 @@ impl Fixture {
                     .unwrap(),
             )
         } else {
-            let mut session =
-                EndpointSession::new(transport, SessionRole::Both, SessionConfig::default())
-                    .unwrap()
-                    .with_database(db)
-                    .device(identity);
+            let mut node = Node::builder(Prebuilt::new(transport))
+                .device(identity)
+                .database(db)
+                .server(read_only_server());
             if registered {
-                session = session.with_registered_network_port(selected());
+                node = node.registered_network_port(selected());
             }
-            session.start().await.unwrap();
-            Owner::Endpoint(session)
+            let mut node = node.build().await.unwrap();
+            node.start().await.unwrap();
+            Owner::Endpoint(node)
         };
         let mac = match &owner {
             Owner::Server(s) => s.local_mac(),
@@ -192,10 +196,7 @@ impl Fixture {
         self.peer.send_to(&bytes, target).await.unwrap();
     }
     async fn response(&mut self, number: u16, flag: u8) {
-        let bytes = tokio::time::timeout(Duration::from_secs(1), self.sent.recv())
-            .await
-            .expect("missing Network-Number-Is local broadcast")
-            .unwrap();
+        let bytes = bounded(self.sent.recv()).await.unwrap();
         assert_eq!(
             bytes,
             [1, 0x80, 0x13, (number >> 8) as u8, number as u8, flag]
@@ -316,10 +317,7 @@ impl Fixture {
     }
     /// The owner's next broadcast is `npdu`.
     async fn broadcast(&mut self, npdu: &[u8]) {
-        let bytes = tokio::time::timeout(Duration::from_secs(2), self.sent.recv())
-            .await
-            .expect("the owner's own question")
-            .unwrap();
+        let bytes = bounded(self.sent.recv()).await.unwrap();
         assert_eq!(bytes, npdu);
     }
     async fn read_pair(&self, number: u16, quality: u32) {
@@ -349,11 +347,7 @@ impl Fixture {
             npdu.extend_from_slice(&body);
             self.send(0x0a, &npdu).await;
             let mut data = [0; 512];
-            let (size, _) =
-                tokio::time::timeout(Duration::from_secs(1), self.peer.recv_from(&mut data))
-                    .await
-                    .unwrap()
-                    .unwrap();
+            let (size, _) = bounded(self.peer.recv_from(&mut data)).await.unwrap();
             assert_eq!(&data[..2], &[0x81, 0x0a]);
             let Apdu::ComplexAck(ack) =
                 decode_apdu(Bytes::copy_from_slice(&data[6..size])).unwrap()
@@ -495,9 +489,7 @@ async fn network_number_real_owner_stop_cancel_joins_control_and_keeps_socket_le
             let gates = Gates::new();
             let mut f = Fixture::start_gated(full, true, 17, Some(gates.clone())).await;
             f.send(0x0a, &[1, 0x80, 0x12]).await;
-            tokio::time::timeout(Duration::from_secs(1), gates.send_entered.notified())
-                .await
-                .unwrap();
+            bounded(gates.send_entered.notified()).await;
             let db = f.database();
             assert!(db.write().await.remove(&selected()).is_err());
             {
@@ -509,9 +501,7 @@ async fn network_number_real_owner_stop_cancel_joins_control_and_keeps_socket_le
             assert!(db.write().await.remove(&selected()).is_err());
             gates.send_release.add_permits(1);
             gates.stop_release.add_permits(1);
-            tokio::time::timeout(Duration::from_secs(1), f.stop())
-                .await
-                .unwrap();
+            bounded(f.stop()).await;
             assert!(
                 f.sent.try_recv().is_err(),
                 "aborted control never reached inner send"
@@ -532,20 +522,15 @@ async fn network_number_held_database_cancels_control_at_stop() {
         let mut f = Fixture::start(full, true, 0).await;
         let db = f.database();
         let guard = db.read().await;
-        let requested = bacnet_server::network_number::control_writers_requested();
+        let requested = bacnet_server::test_support::control_writers_requested();
         f.announce(19, 1).await;
         // Wait for the control's own write guard request: the server's tasks
         // queue for the guard too, so a queued writer alone proves nothing.
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while bacnet_server::network_number::control_writers_requested() == requested {
-                tokio::task::yield_now().await;
-            }
+        spin_until("the control to ask for its write guard", async || {
+            bacnet_server::test_support::control_writers_requested() != requested
         })
-        .await
-        .unwrap();
-        tokio::time::timeout(Duration::from_secs(1), f.stop())
-            .await
-            .unwrap();
+        .await;
+        bounded(f.stop()).await;
         if let Owner::Endpoint(endpoint) = &f.owner {
             // The stop aborted and joined the queued Number control task.
             assert!(endpoint.network_number_task.is_none());
@@ -581,7 +566,7 @@ async fn network_number_endpoint_held_learning_preserves_audit_ack_progress() {
     let mut f = Fixture::start(false, true, 0).await;
     let db = f.database();
     let guard = db.read().await;
-    let requested = bacnet_server::network_number::control_writers_requested();
+    let requested = bacnet_server::test_support::control_writers_requested();
     let Owner::Endpoint(endpoint) = &f.owner else {
         unreachable!()
     };
@@ -596,13 +581,10 @@ async fn network_number_endpoint_held_learning_preserves_audit_ack_progress() {
     f.announce(19, 1).await;
     // Wait for the control's own write guard request, not any queued
     // writer: the server's tasks queue for the guard too (#2507).
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while bacnet_server::network_number::control_writers_requested() == requested {
-            tokio::task::yield_now().await;
-        }
+    spin_until("the control to ask for its write guard", async || {
+        bacnet_server::test_support::control_writers_requested() != requested
     })
-    .await
-    .unwrap();
+    .await;
     f.send(
         0x0a,
         &[
@@ -615,10 +597,7 @@ async fn network_number_endpoint_held_learning_preserves_audit_ack_progress() {
     )
     .await;
     assert!(matches!(
-        tokio::time::timeout(Duration::from_secs(1), acknowledged)
-            .await
-            .unwrap()
-            .unwrap(),
+        bounded(acknowledged).await.unwrap(),
         bacnet_server::server::CovAckResult::Ack
     ));
     drop(operation);
@@ -635,22 +614,14 @@ async fn network_number_bare_drop_cancels_held_control_without_leaking_lease() {
             let gates = Gates::new();
             let f = Fixture::start_gated(full, true, 17, Some(gates.clone())).await;
             f.send(0x0a, &[1, 0x80, 0x12]).await;
-            tokio::time::timeout(Duration::from_secs(1), gates.send_entered.notified())
-                .await
-                .unwrap();
+            bounded(gates.send_entered.notified()).await;
             let db = f.database();
             let address = f.address;
             drop(f); // No send/stop gate release: task aborts must destroy these owners.
-            tokio::time::timeout(Duration::from_secs(1), async {
-                loop {
-                    if db.write().await.remove(&selected()).is_ok() {
-                        break;
-                    }
-                    tokio::task::yield_now().await;
-                }
+            spin_until("the lease to be released", async || {
+                db.write().await.remove(&selected()).is_ok()
             })
-            .await
-            .unwrap();
+            .await;
             UdpSocket::bind((Ipv4Addr::UNSPECIFIED, address.port()))
                 .await
                 .map(drop)
@@ -669,7 +640,7 @@ async fn network_number_endpoint_input_closed_keeps_admitted_control_lease_until
             Fixture::start_options(false, true, 17, Some(gates.clone()), Some(receiver)).await;
         let db = f.database();
         let guard = db.read().await;
-        let requested = bacnet_server::network_number::control_writers_requested();
+        let requested = bacnet_server::test_support::control_writers_requested();
         input
             .send(ReceivedNpdu {
                 direct_response: None,
@@ -684,34 +655,23 @@ async fn network_number_endpoint_input_closed_keeps_admitted_control_lease_until
             .unwrap();
         // Wait for the control's own write guard request, not any queued
         // writer: the server's tasks queue for the guard too (#2507).
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while bacnet_server::network_number::control_writers_requested() == requested {
-                tokio::task::yield_now().await;
-            }
+        spin_until("the control to ask for its write guard", async || {
+            bacnet_server::test_support::control_writers_requested() != requested
         })
-        .await
-        .unwrap();
+        .await;
         drop(input);
-        tokio::time::timeout(Duration::from_secs(1), gates.stop_finished.notified())
-            .await
-            .unwrap();
+        bounded(gates.stop_finished.notified()).await;
         assert_eq!(
-            guard.registered_port_internal(),
+            guard.registered_port(),
             Some(selected()),
             "control still owns the lease after actual socket cleanup"
         );
         let _rebound = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, f.address.port())).await?;
         drop(guard);
-        tokio::time::timeout(Duration::from_secs(1), async {
-            loop {
-                if db.write().await.remove(&selected()).is_ok() {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
+        spin_until("the lease to be released", async || {
+            db.write().await.remove(&selected()).is_ok()
         })
-        .await
-        .unwrap();
+        .await;
         assert!(
             f.sent.try_recv().is_err(),
             "closed ingress refuses the control response"

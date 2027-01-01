@@ -51,15 +51,9 @@ pub fn parse_address(address: &str) -> PyResult<Vec<u8>> {
 
     // Hex colon notation: two or more colon-separated hex pairs.
     if address.contains(':')
-        && address
-            .split(':')
-            .all(|s| s.len() == 2 && s.chars().all(|c| c.is_ascii_hexdigit()))
+        && let Ok(mac) = bacnet_types::hex::decode_separated_vec(address, ':')
     {
-        let bytes: Result<Vec<u8>, _> = address
-            .split(':')
-            .map(|s| u8::from_str_radix(s, 16))
-            .collect();
-        return bytes.map_err(|e| PyValueError::new_err(format!("invalid hex address: {e}")));
+        return Ok(mac);
     }
 
     // IPv4: ip:port
@@ -91,7 +85,7 @@ pub(crate) struct PeerAddresses {
 }
 
 impl PeerAddresses {
-    /// The addresses a client with this `transport` keyword takes.
+    /// The addresses a client on this link takes, by the link's name.
     pub(crate) fn for_transport(transport: &str) -> Self {
         Self {
             bip6: transport == "ipv6",
@@ -102,7 +96,7 @@ impl PeerAddresses {
     pub(crate) fn parse(self, address: &str) -> PyResult<Vec<u8>> {
         if !self.bip6 && address.starts_with(VMAC_TEXT_PREFIX) {
             return Err(PyValueError::new_err(format!(
-                "'{address}' is a B/IPv6 VMAC: bip6: addresses need transport='ipv6'"
+                "'{address}' is a B/IPv6 VMAC: bip6: addresses need a B/IPv6 link"
             )));
         }
         parse_address(address)

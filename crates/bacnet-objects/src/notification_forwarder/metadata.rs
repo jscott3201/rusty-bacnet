@@ -10,8 +10,9 @@ use crate::property_metadata::{
 };
 
 // Table 12-58 order. Reliability is always NO_FAULT_DETECTED, so it needs no
-// write route (Clause 12.51.7). Port_Filter is optional on a device that does
-// not route and is present only when the application configures it.
+// write route (Clause 12.51.7). Port_Filter is present when the application
+// configures it, and on a router, where the server's start fills it in
+// (`router_ports`). Footnote 1 requires it there, and nowhere else.
 const ROWS: &[PropertyMetadata] = &[
     PropertyMetadata::new(P::OBJECT_IDENTIFIER, RequiredRead, None, ReadOnly),
     PropertyMetadata::new(P::OBJECT_NAME, RequiredRead, None, ReadOnly),
@@ -28,14 +29,22 @@ const ROWS: &[PropertyMetadata] = &[
     PropertyMetadata::new(P::PROPERTY_LIST, RequiredRead, None, ReadOnly),
 ];
 
+/// Port_Filter's row on a router (Table 12-58, footnote 1).
+const ON_A_ROUTER: PropertyMetadata =
+    PropertyMetadata::new(P::PORT_FILTER, RequiredRead, None, Always);
+
 pub(super) fn for_object(object: &NotificationForwarderObject) -> Cow<'_, [PropertyMetadata]> {
-    if object.port_filter.is_some() {
+    if object.port_filter.is_some() && !object.on_a_router {
         return Cow::Borrowed(ROWS);
     }
     Cow::Owned(
         ROWS.iter()
             .copied()
-            .filter(|row| row.property_identifier != P::PORT_FILTER)
+            .filter_map(|row| match row.property_identifier {
+                P::PORT_FILTER if object.port_filter.is_none() => None,
+                P::PORT_FILTER => Some(ON_A_ROUTER),
+                _ => Some(row),
+            })
             .collect(),
     )
 }

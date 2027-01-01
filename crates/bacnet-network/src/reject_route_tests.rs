@@ -5,8 +5,11 @@
 //! as DNET/DADR and goes back to the router that relayed the NPDU; an NPDU
 //! from the arrival link draws a plain local unicast, and so does one whose
 //! SNET is the arrival network (#1174). One whose SNET is the router's other
-//! network gets that local unicast out the other port, and one whose
-//! SNET/SADR is the router itself gets nothing (#1219). A received reject is
+//! network gets that local unicast out the other port when it comes in
+//! through that port; through another it is forged or has looped, and is
+//! dropped with no reject (#2837, which replaced #1219's reject out the
+//! other port). One whose SNET/SADR is the router itself gets nothing
+//! (#1219). A received reject is
 //! relayed by its DNET/DADR (Clause 6.6.3.5), which is what carries a reject
 //! back across a chain of routers to the device, unless it is addressed to
 //! the router itself, when it reaches the router's control receiver instead
@@ -206,22 +209,50 @@ async fn next_unicast(rx: &mut FromRouter) -> (ReceivedNpdu, MacAddr) {
 }
 
 #[tokio::test]
-async fn router_rejects_an_npdu_from_its_other_snet_out_that_port() {
+async fn router_drops_an_npdu_from_its_other_snet_with_no_reject() {
     // SNET 2000 is the network on peer B's port, so this NPDU from peer A
-    // looped round to the router (#1219). The reject is a local unicast to
-    // SADR 50 out port B, with no DNET, and port A gets nothing before the
-    // fence's reject.
+    // is forged or looped round to the router. It is dropped and counted,
+    // with no reject (#2837): port A gets nothing before the fence's
+    // reject. An over-long DADR is refused at admission, as an address
+    // length drop, and draws no reject toward that source either.
+    for refusal in refusals() {
+        let mut fixture = fixture(refusal.busy).await;
+        fixture.send_from_a(&(refusal.frame)(Some((2000, 1)))).await;
+        fixture.send_from_a(&FENCE).await;
+        let (fenced, _) = next_frame_from_router(&mut fixture.from_router_a).await;
+        assert_eq!(fenced[..], FENCE_REJECT, "{}", refusal.what);
+        let counts = fixture.router.counters();
+        let (source_drops, length_drops) = if refusal.reject[0] == 0x06 {
+            (0, 1)
+        } else {
+            (1, 0)
+        };
+        assert_eq!(
+            (
+                counts.source_behind_other_port_drops,
+                counts.address_length_drops,
+                counts.rejects
+            ),
+            (source_drops, length_drops, 1),
+            "{}: the fence's reject alone",
+            refusal.what
+        );
+        fixture.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn router_rejects_an_npdu_from_its_other_snet_through_that_port() {
+    // The same NPDUs from peer B, through the port of network 2000: the
+    // reject is a local unicast to SADR 50 out port B, with no DNET.
     for refusal in refusals() {
         let mut expected = vec![0x01, 0x80, 0x03];
         expected.extend_from_slice(&refusal.reject);
         let mut fixture = fixture(refusal.busy).await;
-        fixture.send_from_a(&(refusal.frame)(Some((2000, 1)))).await;
+        fixture.send_from_b(&(refusal.frame)(Some((2000, 1)))).await;
         let (answer, to) = next_unicast(&mut fixture.from_router_b).await;
         assert_eq!(answer.npdu[..], expected, "{}", refusal.what);
         assert_eq!(to[..], [0x50], "{}", refusal.what);
-        fixture.send_from_a(&FENCE).await;
-        let (fenced, _) = next_frame_from_router(&mut fixture.from_router_a).await;
-        assert_eq!(fenced[..], FENCE_REJECT, "{}", refusal.what);
         fixture.stop().await;
     }
 }
@@ -257,9 +288,14 @@ async fn router_rejects_with_the_ingress_data_attributes() {
         ] {
             let what = format!("{}, SNET/SADR {source:?}", refusal.what);
             let mut fixture = fixture(refusal.busy).await;
-            fixture
-                .send_from_a_with(&(refusal.frame)(source), &attributes)
-                .await;
+            // A node on 2000 sends through port B, the only port its SNET
+            // passes through (#2837).
+            let frame = (refusal.frame)(source);
+            if out_port_b {
+                fixture.send_from_b_with(&frame, &attributes).await;
+            } else {
+                fixture.send_from_a_with(&frame, &attributes).await;
+            }
             let from_router = if out_port_b {
                 &mut fixture.from_router_b
             } else {

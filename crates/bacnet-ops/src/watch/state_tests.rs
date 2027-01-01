@@ -18,8 +18,8 @@ use super::*;
 use crate::device::ClientEvent;
 use bacnet_types::enums::ObjectType;
 
-/// When a client hub's renewal goes after its subscription: the default
-/// lifetime less the margin the lab client's timers leave.
+/// When a client hub's renewal goes after its subscription, at the latest:
+/// the default lifetime less the margin the lab client's timers leave.
 fn renewal_due(lab: &Lab) -> Duration {
     let options = WatchSettings::default().options(lab.client.request_budget());
     options.lifetime.duration() - options.renewal_margin
@@ -167,9 +167,15 @@ async fn a_watch_keeps_its_subscription_renewed() {
     let mut watch = lab.client.watch([device.point("ai:1").unwrap()]).unwrap();
     until(&mut watch, |u| u.state == State::Subscribed).await;
     latest(&mut watch).await;
-    tokio::time::sleep(renewal_due(&lab) + Duration::from_secs(1)).await;
-    let remaining = lab.table().await[0].time_remaining;
-    assert!(remaining >= 298, "renewed: {remaining}");
+    // The first at a time of its own, and the next that long after it.
+    for _ in 0..2 {
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        let within = Instant::now() + renewal_due(&lab);
+        while lab.table().await[0].time_remaining < 298 {
+            assert!(Instant::now() < within, "not renewed");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
     if let Some(update) = latest(&mut watch).await {
         assert_eq!(update.via, Some(Via::Notification), "{update:?}");
         assert_eq!(update.state, State::Subscribed);
@@ -213,11 +219,11 @@ async fn a_move_told_during_a_poll_goes_by_the_polls_answer() {
         let told = Instant::now();
         lab.client.shared.events.send(moved).unwrap();
         tokio::time::sleep(Duration::from_secs(5)).await;
-        // The read at the new address, then the ask here (after the name
-        // read an unanswered poll cues, #2603).
+        // The read at the new address, then the ask here (after the probe
+        // and the name read an unanswered poll cues, #2603, #3188).
         assert_eq!(lab.sent_to(RP, ELSEWHERE, told), 1, "answered {answered}");
         let here = lab.sent_to(RP, 2, told);
-        assert_eq!(here, 1 + usize::from(!answered), "answered {answered}");
+        assert_eq!(here, 1 + 2 * usize::from(!answered), "answered {answered}");
         let last = latest(&mut watch).await;
         let gone = State::Gone {
             why: Why::Moved { to: elsewhere },
@@ -406,7 +412,7 @@ async fn a_start_from_before_the_move_does_not_revive() {
     lab.quirks.slow_rpm_ack.store(false, Ordering::Relaxed);
     let replaced = Why::Replaced {
         watched: LAB,
-        found: LAB + 1,
+        found: Some(LAB + 1),
     };
     let update = until(&mut late, |u| matches!(u.state, State::Gone { .. })).await;
     assert_eq!(update.state, State::Gone { why: replaced });

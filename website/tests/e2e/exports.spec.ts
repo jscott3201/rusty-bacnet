@@ -9,7 +9,7 @@ const origin = 'https://jscott3201.github.io';
 type NavItem = { slug?: string; items?: NavItem[] };
 const routes = ['', ...navigation.flatMap(group => (group.items as NavItem[]).flatMap((item): NavItem[] => item.items ?? [item]).map(item => `${item.slug}/`))];
 
-test('canonical, sitemap, all local links and assets resolve under the project prefix', async ({ page, request }) => {
+test('canonical, sitemap, all local links and assets resolve under the project prefix', { tag: '@one-width' }, async ({ page, request }) => {
   const targets = new Map<string, Set<string>>();
   for (const route of routes) {
     await page.goto(base + route);
@@ -48,7 +48,7 @@ test('canonical, sitemap, all local links and assets resolve under the project p
   expect(await index.text()).toContain(origin + base + 'sitemap-0.xml');
 });
 
-test('download, MDX source view, Markdown exports and llms are source-derived', async ({ request, page }) => {
+test('download, MDX source view, Markdown exports and llms are source-derived', { tag: '@one-width' }, async ({ request, page }) => {
   const source = await readFile(new URL('../../examples/python/loopback_lab.py', import.meta.url), 'utf8');
   const download = await request.get(base + 'examples/loopback_lab.py');
   expect(await download.text()).toBe(source);
@@ -78,7 +78,7 @@ test('download, MDX source view, Markdown exports and llms are source-derived', 
   await expect(page.locator('details code')).toHaveText(source.trim(), { useInnerText: true });
 });
 
-test('the search index holds each canonical page once and no compatibility page', async ({ request }) => {
+test('the search index holds each canonical page once and no compatibility page', { tag: '@one-width' }, async ({ request }) => {
   const entry = await (await request.get(base + 'pagefind/pagefind-entry.json')).json();
   expect(Object.values(entry.languages).reduce((sum: number, language: any) => sum + language.page_count, 0)).toBe(routes.length);
   for (const route of routes) {
@@ -90,7 +90,7 @@ test('the search index holds each canonical page once and no compatibility page'
   }
 });
 
-test('unknown route returns a useful custom 404 with working local recovery', async ({ page }) => {
+test('unknown route returns a useful custom 404 with working local recovery', { tag: '@one-width' }, async ({ page }) => {
   const response = await page.goto(base + 'missing-guide-for-404-test/');
   expect(response?.status()).toBe(404);
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('That route is not in these guides.');

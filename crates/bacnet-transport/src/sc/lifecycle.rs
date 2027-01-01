@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{ScConnectionState, ScTransport, WebSocketPort};
 use crate::sc_frame::encode_sc_message;
-use bacnet_types::error::Error;
+use bacnet_types::error::{Error, Lifecycle};
 use bacnet_types::sync::MutexExt;
 use bytes::BytesMut;
 
@@ -24,7 +24,61 @@ use bytes::BytesMut;
 /// that never reads cannot hold `stop` longer (#2520).
 pub(super) const STOP_SEND_BUDGET: Duration = Duration::from_secs(2);
 
+/// Why a transport whose start failed is closed: the start, a send and a
+/// direct listener's registration all say so with [`Lifecycle::Closed`]
+/// (#3027).
+pub(super) const FAILED_START: &str =
+    "an earlier BACnet/SC start failed and used the hub socket: a new transport is needed";
+
 impl<W: WebSocketPort> ScTransport<W> {
+    /// What `start` refuses before it touches a socket, in this order: the
+    /// reconnect configuration, the heartbeat timing, the NPDU admission
+    /// policy, the disconnect wait (#2852), the device UUID and the VMAC.
+    pub(super) fn check_start_settings(&self) -> Result<(), Error> {
+        if let Some(config) = &self.reconnect_config {
+            config.validate()?;
+        }
+
+        #[cfg(test)]
+        let validate_heartbeat_timing = !self.allow_test_heartbeat_timing;
+        #[cfg(not(test))]
+        let validate_heartbeat_timing = true;
+        if validate_heartbeat_timing {
+            super::heartbeat::validate_heartbeat_timing_ms(
+                self.heartbeat_interval_ms,
+                self.heartbeat_timeout_ms,
+            )?;
+        }
+
+        self.npdu_admission_policy.validate()?;
+        self.check_disconnect_wait()?;
+
+        if self.device_uuid == [0; 16] {
+            return Err(Error::invalid_config("SC device UUID is all-zero"));
+        }
+        if self.local_vmac == [0; 6] || self.local_vmac == crate::sc_frame::BROADCAST_VMAC {
+            return Err(Error::invalid_config("SC VMAC is zero or broadcast"));
+        }
+        Ok(())
+    }
+
+    /// What a start that finds no hub socket refuses with. A running
+    /// transport is already started, and stays as it was (#2637). A start
+    /// that failed used the socket and kept no connection: the transport
+    /// does not start again, so a new one is needed (#3027), and a direct
+    /// listener's registration is refused the same way.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn start_refused(&self) -> Error {
+        if self.connection.is_some() {
+            return Error::state(
+                Lifecycle::AlreadyStarted,
+                "BACnet/SC transport already started",
+            );
+        }
+        Error::state(Lifecycle::Closed, FAILED_START)
+    }
+
     /// The stop, through `&self` (#2617). The direct links' shutdown and the
     /// listener's seal are idempotent, so the shared state they hang off
     /// stays until the transport drops; the hub socket is taken out of its
@@ -33,6 +87,18 @@ impl<W: WebSocketPort> ScTransport<W> {
         let budget = tokio::time::Instant::now() + STOP_SEND_BUDGET;
         self.direct_membership.retire_all();
         self.seal_direct_listener();
+        // A receive task that has ended can't bring the hub link back, and
+        // the direct links' shutdown below can drop the queue's last sender
+        // before the goodbye runs: the link reads as closed on purpose from
+        // here (#3160).
+        if self
+            .recv_task
+            .locked()
+            .as_ref()
+            .is_some_and(JoinHandle::is_finished)
+        {
+            self.stop_gate.mark_closed();
+        }
         let direct = self.direct.clone();
         let direct = async {
             if let Some(shared) = direct {
@@ -53,6 +119,12 @@ impl<W: WebSocketPort> ScTransport<W> {
         };
         tokio::join!(direct, hub, restore);
 
+        // The goodbye marked the link closed when it had a hub socket; a
+        // stop with none marks it here, before the receive task goes (#3160).
+        // The last mark: a reconnect landing after it keeps it (#3173).
+        self.stop_gate.mark_last();
+        #[cfg(test)]
+        hold::before_abort(&self.stop_gate).await;
         let (recv_task, restore_task) = self.abort_background_tasks();
         if let Some(task) = recv_task {
             let _ = task.await;
@@ -83,12 +155,24 @@ impl<W: WebSocketPort> ScTransport<W> {
     }
 
     /// The orderly end of the hub connection, all before `budget`: a
-    /// Disconnect-Request when connected, a wait of at most the close grace
-    /// for its Disconnect-ACK (or NAK), which the receive task reads, then a
+    /// Disconnect-Request when connected, a wait of at most the disconnect
+    /// wait for its Disconnect-ACK (or NAK), which the receive task reads, then a
     /// close with 1000, as the requester does in Annex AB.6.2.2. The
     /// answering close is not awaited. The close also goes out when no
     /// Disconnect-Request does, as mid-reconnect, so the hub learns the
     /// socket is done with.
+    ///
+    /// The link reads as closed on purpose from the Disconnect-Request on
+    /// (#3160): the connection is then Disconnecting, which only a stop
+    /// enters, and the receive task ends at the hub's answer or close
+    /// without a reconnect, so its queue can close while the stop still
+    /// waits, or after the stop is cancelled. With no request, it reads so
+    /// from the close that follows at once, which ends the socket the
+    /// receive task reads. Either way the mark is made under the hub
+    /// socket's slot lock, under which a reconnect forgets the mark before
+    /// it publishes a new socket (#3173): the two never cross, so a
+    /// goodbye to the lost socket is forgotten once the link is back, and
+    /// one to the new socket marks after the reconnect.
     async fn say_goodbye_to_hub(&self, budget: tokio::time::Instant) {
         let (Some(ws), Some(conn)) = (&self.ws_shared, &self.connection) else {
             return;
@@ -102,6 +186,7 @@ impl<W: WebSocketPort> ScTransport<W> {
             };
             let mut c = conn.lock().await;
             let disconnect_msg = c.build_disconnect_request().ok();
+            self.stop_gate.mark_closed();
             if disconnect_msg.is_some() {
                 self.state_tx.send_replace(c.state);
             }
@@ -110,10 +195,10 @@ impl<W: WebSocketPort> ScTransport<W> {
         if let Some(msg) = disconnect_msg {
             let mut buf = BytesMut::new();
             encode_sc_message(&mut buf, &msg);
-            let sent = tokio::time::timeout_at(budget, ws.send(&buf)).await;
+            let sent = tokio::time::timeout_at(budget, ws.send(buf.freeze())).await;
             if matches!(sent, Ok(Ok(()))) && ws.awaits_disconnect_ack() {
                 let answered = states.wait_for(|state| *state == ScConnectionState::Disconnected);
-                let wait = budget.min(tokio::time::Instant::now() + super::CLOSE_GRACE);
+                let wait = budget.min(tokio::time::Instant::now() + self.disconnect_wait);
                 let _ = tokio::time::timeout_at(wait, answered).await;
             }
         }
@@ -248,6 +333,46 @@ impl<T: Send + Sync + 'static> Drop for ReleaseOnAbort<T> {
     }
 }
 
+/// Where a test holds a stop (#3173): after its last mark, before it aborts
+/// the receive task, so that a reconnect can land between the two. Keyed by
+/// the transport's stop gate, so tests that run side by side don't see each
+/// other's.
+#[cfg(test)]
+pub(super) mod hold {
+    use crate::stopping::StopGate;
+    use bacnet_types::sync::MutexExt;
+    use tokio::sync::oneshot;
+
+    type Hold = (usize, oneshot::Sender<()>, oneshot::Receiver<()>);
+    static HOLDS: std::sync::Mutex<Vec<Hold>> = std::sync::Mutex::new(Vec::new());
+
+    fn key(gate: &StopGate) -> usize {
+        std::ptr::from_ref(gate) as usize
+    }
+
+    /// Hold the next stop of the transport whose gate is `gate` before its
+    /// abort: the receiver resolves once the stop is there, and the stop
+    /// goes on when the sender is used or dropped.
+    pub(in crate::sc) fn arm(gate: &StopGate) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (reached, reaching) = oneshot::channel();
+        let (release, released) = oneshot::channel();
+        HOLDS.locked().push((key(gate), reached, released));
+        (reaching, release)
+    }
+
+    pub(super) async fn before_abort(gate: &StopGate) {
+        let held = {
+            let mut holds = HOLDS.locked();
+            let at = holds.iter().position(|(at, ..)| *at == key(gate));
+            at.map(|at| holds.remove(at))
+        };
+        if let Some((_, reached, released)) = held {
+            let _ = reached.send(());
+            let _ = released.await;
+        }
+    }
+}
+
 /// An unstarted socket's slot, locked.
 fn lock_unstarted<W>(slot: &std::sync::Mutex<Option<W>>) -> std::sync::MutexGuard<'_, Option<W>> {
     slot.locked()
@@ -270,3 +395,11 @@ mod close_rule_tests;
 #[cfg(test)]
 #[path = "disconnect_wait_tests.rs"]
 mod disconnect_wait_tests;
+
+#[cfg(test)]
+#[path = "closed_on_purpose_tests.rs"]
+mod closed_on_purpose_tests;
+
+#[cfg(test)]
+#[path = "failed_start_tests.rs"]
+mod failed_start_tests;

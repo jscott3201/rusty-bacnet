@@ -7,9 +7,9 @@
 //! within the limit resumes.
 
 use std::net::SocketAddr;
-use std::time::Duration;
 
 use bacnet_test_pki::{Ca, Spec};
+use bacnet_test_support::{bounded, wait_until};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
 use super::{DirectAcceptConfig, DirectListener, ScHandshakeKind, ScNodeTlsConfig, TlsWebSocket};
@@ -54,12 +54,6 @@ fn limit(count: usize) -> ScPeerChainLimit {
     ScPeerChainLimit::new(count).unwrap()
 }
 
-async fn bounded<T>(future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(10), future)
-        .await
-        .expect("a loopback step took more than 10 seconds")
-}
-
 async fn start_hub(config: ScHubTlsConfig) -> ScHub {
     bounded(ScHub::start("127.0.0.1:0", config, [0x10; 6], [0x10; 16]))
         .await
@@ -82,16 +76,6 @@ async fn dial(addr: SocketAddr, tls: ScNodeTlsConfig) -> Result<TlsWebSocket, Er
 
 async fn dial_direct(addr: SocketAddr, tls: ScNodeTlsConfig) -> Result<TlsWebSocket, Error> {
     bounded(TlsWebSocket::connect_direct(&url(addr), tls)).await
-}
-
-async fn until(what: &str, check: impl AsyncFn() -> bool) {
-    for _ in 0..1000 {
-        if check().await {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    panic!("never happened: {what}");
 }
 
 async fn chain_refusals(hub: &ScHub) -> u64 {
@@ -151,7 +135,7 @@ async fn a_hub_takes_a_client_chain_of_the_limit_and_refuses_one_more_every_time
     // Five: refused before verification, counted, and named in the log.
     let over = site.node(4);
     refused_by_peer(&dial(addr, over.clone()).await.err().expect("refused"));
-    until("the hub counts it", async || {
+    wait_until("the hub counts it", async || {
         chain_refusals(&hub).await == 1
     })
     .await;
@@ -168,7 +152,7 @@ async fn a_hub_takes_a_client_chain_of_the_limit_and_refuses_one_more_every_time
     // Nothing was stored for it: the same node dials again in full, and the
     // hub counts the chain again.
     refused_by_peer(&dial(addr, over).await.err().expect("refused again"));
-    until("the hub counts it again", async || {
+    wait_until("the hub counts it again", async || {
         chain_refusals(&hub).await == 2
     })
     .await;
@@ -238,7 +222,7 @@ async fn a_direct_listener_takes_a_chain_of_the_limit_and_refuses_one_more_every
             .expect("refused"),
     );
     refused_by_peer(&dial_direct(addr, over).await.err().expect("refused again"));
-    until("the listener logs it", async || {
+    wait_until("the listener logs it", async || {
         !log.matching("direct listener refused the TLS handshake from")
             .is_empty()
     })
@@ -289,7 +273,7 @@ async fn the_setting_moves_the_limit_on_both_ends() {
     let addr = hub.local_addr().unwrap();
     dial(addr, site.node(5)).await.unwrap();
     refused_by_peer(&dial(addr, site.node(6)).await.err().expect("seven"));
-    until("the hub counts it", async || {
+    wait_until("the hub counts it", async || {
         chain_refusals(&hub).await == 1
     })
     .await;

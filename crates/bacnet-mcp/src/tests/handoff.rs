@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bacnet_ops::limits::Account;
-use bacnet_tool::safety::ledger::{Ledger, Origin, State};
+use bacnet_tool::safety::ledger::{Ledger, Origin, State, testing};
 use bacnet_tool::safety::{Effect, Gate, Occupancy, Planned, Stored, Tier, WriteSpec, run_id};
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
@@ -52,7 +52,7 @@ fn hold_the_gate(lab: &Lab, hold: Duration) -> tokio::task::JoinHandle<()> {
         // queues behind it, and the write's own turn behind this.
         tokio::time::sleep(Duration::from_millis(100)).await;
         let at = bacnet_ops::DeviceAddress::local(&super::LAB_MAC).unwrap();
-        let turn = limits.turn(&at).await;
+        let turn = limits.turn(&at).await.unwrap();
         tokio::time::sleep(hold).await;
         drop(turn);
     })
@@ -156,16 +156,18 @@ async fn a_panicking_write_task_settles_its_entry() {
         out_of_service: None,
         notes: Vec::new(),
         gate: Gate::Allowed(Tier::T1),
+        why: None,
+        person_only: None,
     };
     let work = async move {
-        let mut ledger = Ledger::open(&path)
-            .unwrap()
-            .written_by(Origin::mcp("tester"));
-        ledger.begin(
+        let mut ledger = Ledger::open(&path).unwrap();
+        testing::begin(
+            &mut ledger,
             &item,
             run_id(),
             "t",
             bacnet_tool::safety::ledger::Place::default(),
+            &Origin::mcp("tester"),
         );
         ledger.save().unwrap();
         panic!("the write task panics after recording its entry");

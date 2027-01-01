@@ -1,5 +1,6 @@
 //! The socket's filesystem guards: a private workspace, checked and
-//! narrowed on one open handle; no symbolic links; and the socket checked
+//! narrowed on one open handle (the stdio server's check too, #2969); no
+//! symbolic links; and the socket checked
 //! again once it is bound. The listener's lock is in `lock.rs`.
 
 use std::fs::{self, File, OpenOptions};
@@ -30,7 +31,7 @@ pub(super) struct WorkspaceDir {
 
 /// Open `dir` without following a final symbolic link and check, on that
 /// one handle, that it is a directory of user `uid`; narrow it to 0700
-/// when it is looser, saying so.
+/// when it is looser, saying so. A refusal says what to change.
 pub(super) fn open_workspace(dir: &Path, uid: u32) -> Result<WorkspaceDir, String> {
     let shown = dir.display();
     let file = OpenOptions::new()
@@ -43,10 +44,12 @@ pub(super) fn open_workspace(dir: &Path, uid: u32) -> Result<WorkspaceDir, Strin
             let link = fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink());
             match e.raw_os_error() {
                 Some(libc::ELOOP | libc::ENOTDIR) if link => format!(
-                    "the workspace {shown} is a symbolic link; the MCP socket is only opened in \
-                     a real directory"
+                    "the workspace {shown} is a symbolic link, and MCP is only served from a \
+                     real directory: put the directory itself there"
                 ),
-                Some(libc::ENOTDIR) => format!("the workspace {shown} is not a directory"),
+                Some(libc::ENOTDIR) => {
+                    format!("the workspace {shown} is not a directory: move what is there away")
+                }
                 _ => format!("cannot open the workspace {shown}: {e}"),
             }
         })?;
@@ -55,8 +58,8 @@ pub(super) fn open_workspace(dir: &Path, uid: u32) -> Result<WorkspaceDir, Strin
         .map_err(|e| format!("cannot inspect the workspace {shown}: {e}"))?;
     if meta.uid() != uid {
         return Err(format!(
-            "the workspace {shown} belongs to uid {}, not this user (uid {uid}), so the MCP \
-             socket is not opened there",
+            "the workspace {shown} belongs to uid {}, not this user (uid {uid}), so MCP is not \
+             served from it: give the directory to this user (`chown`), or run as its owner",
             meta.uid()
         ));
     }
@@ -66,7 +69,7 @@ pub(super) fn open_workspace(dir: &Path, uid: u32) -> Result<WorkspaceDir, Strin
             .map_err(|e| format!("cannot make the workspace {shown} private: {e}"))?;
         tracing::info!(
             "MCP: narrowed the workspace {shown} from mode {mode:03o} to 0700, so only you can \
-             reach its socket"
+             reach what is in it"
         );
     }
     Ok(WorkspaceDir {

@@ -1,5 +1,5 @@
 use super::*;
-use std::fmt;
+use bacnet_types::hex::Hex;
 use std::sync::atomic::AtomicU64;
 #[cfg(test)]
 #[path = "dcc_trace_tests.rs"]
@@ -120,16 +120,20 @@ impl DccOutcomes {
             outcome = outcome.label(), invoke_id, service = 17u8,
             decoded_mode = metadata.mode, duration_minutes = metadata.duration,
             source_kind = if source.is_some() { "claimed_routed" } else { "claimed_direct" },
-            claimed_source_mac = %BoundedHex(source_mac),
+            claimed_source_mac = %bounded_hex(source_mac),
             source_mac_truncated = source_mac.len() > 32,
             claimed_snet = source.map(|s| s.network),
-            claimed_sadr = %BoundedHex(routed.unwrap_or_default()),
+            claimed_sadr = %bounded_hex(routed.unwrap_or_default()),
             sadr_truncated = routed.is_some_and(|s| s.len() > 32),
         );
     }
 }
 
-struct BoundedHex<'a>(&'a [u8]);
+/// At most the first 32 octets of a claimed address, in lower-case hex.
+fn bounded_hex(octets: &[u8]) -> Hex<'_> {
+    Hex::lower(&octets[..octets.len().min(32)])
+}
+
 #[test]
 fn dcc_outcomes_saturation_without_subscriber() {
     let counters = DccOutcomes::default();
@@ -157,15 +161,6 @@ fn dcc_outcomes_saturation_without_subscriber() {
             .all(|counter| counter.load(Ordering::Relaxed) == u64::MAX)
     );
 }
-impl fmt::Display for BoundedHex<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for byte in self.0.iter().take(32) {
-            write!(f, "{byte:02x}")?;
-        }
-        Ok(())
-    }
-}
-
 impl<T: TransportPort + 'static> BACnetServer<T> {
     /// Sample completed admitted DCC outcomes, including after `stop()`.
     /// Excludes pre-handler rejections, duplicates, incomplete cancelled handlers,

@@ -15,6 +15,13 @@
 //! the server runs, the count it has seen is a floor: a file restored from
 //! a backup or a sync can't lower it.
 //!
+//! The digest names the authorization; it is no signature, and nothing here
+//! is secret. Whoever can write to the workspace can write a lower count
+//! before the server starts, as they can edit the profile's consent. A key
+//! this user's server can read would not stop this user's other programs,
+//! so the count bounds an agent that has no write access there, and
+//! `docs/mcp.md` says so (#2969).
+//!
 //! Authorizing writes the file without the lock (the TUI may hold it for
 //! its whole session). A server spending at that moment may write the
 //! old authorization's key back with its own count: a server still running
@@ -24,10 +31,10 @@
 //! authorized.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 
-use bacnet_ops::octets::hex;
 use bacnet_types::sync::MutexExt;
+use bacnet_types::{durable, hex};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -40,8 +47,6 @@ pub(crate) const FILE: &str = "plan-budget.json";
 
 /// The file's format.
 const VERSION: u32 = 1;
-
-static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -66,14 +71,16 @@ pub(crate) fn key(plan: &PlanGrant) -> String {
         plan.max_writes,
         plan.expires_unix,
     ]);
-    hex(&Sha256::digest(terms.to_string().as_bytes()))
+    hex::encode(&Sha256::digest(terms.to_string().as_bytes()))
 }
 
 /// The writes counted for `plan` in `workspace`, or why there is no count
-/// to trust.
+/// to trust. `bacnet mcp authorize` publishes the file without the lock, so
+/// this read may come just as its publish ends, which on Windows still has
+/// the file for a moment ([`durable::read_published`]).
 pub(crate) fn read(workspace: &Path, plan: &PlanGrant) -> Result<u32, String> {
     let path = workspace.join(FILE);
-    let text = match std::fs::read_to_string(&path) {
+    let text = match durable::read_published(|| std::fs::read_to_string(&path)) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Err(format!(
@@ -112,12 +119,7 @@ pub(crate) fn write(workspace: &Path, plan: &PlanGrant, used: u32) -> Result<(),
         used,
     })
     .map_err(|e| format!("cannot encode the write count: {e}"))?;
-    let temp = workspace.join(format!(
-        ".plan-budget-{}-{}.tmp",
-        std::process::id(),
-        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
-    ));
-    bacnet_tool::safety::file::publish(&temp, &path, &text, false)
+    bacnet_tool::safety::file::publish(&path, &text, false)
         .map_err(|e| format!("cannot save {}: {e}", path.display()))
 }
 
@@ -147,7 +149,7 @@ impl Writes {
     /// takes, so two servers on one workspace can't both spend the last
     /// writes. A count that can't be read for this authorization, or
     /// can't be saved, refuses: nothing goes that wasn't counted first.
-    pub(super) fn spend(&self, plan: &PlanGrant, n: u32, workspace: &Path) -> Result<(), Approval> {
+    pub(crate) fn spend(&self, plan: &PlanGrant, n: u32, workspace: &Path) -> Result<(), Approval> {
         let unavailable = |why: String| {
             refused(
                 "plan-budget-unavailable",

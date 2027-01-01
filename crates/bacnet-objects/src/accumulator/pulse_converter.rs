@@ -42,7 +42,7 @@ use bacnet_types::enums::{
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{Date, ObjectIdentifier, PropertyValue, StatusFlags, Time};
 
-use crate::clock::{ClockReader, UNSPECIFIED_DATETIME, stamp_datetime};
+use crate::clock::{ClockReader, UNSPECIFIED_DATE_TIME, stamp_datetime};
 use crate::common::{self, read_common_properties};
 use crate::reference::{self, ReferenceFrame};
 use crate::traits::BACnetObject;
@@ -111,8 +111,8 @@ impl PulseConverterObject {
             scale_factor: 1.0,
             adjust_value: 0.0,
             count: 0,
-            update_time: UNSPECIFIED_DATETIME,
-            count_change_time: UNSPECIFIED_DATETIME,
+            update_time: UNSPECIFIED_DATE_TIME,
+            count_change_time: UNSPECIFIED_DATE_TIME,
             count_before_change: 0,
             cov_increment: 0.0,
             input_reference: None,

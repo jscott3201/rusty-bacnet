@@ -90,7 +90,7 @@ macro_rules! common_settings {
 
             /// The settings the client's watches take
             /// ([`Client::watch`]): [`WatchSettings::default`] unless set
-            /// (five-minute subscriptions, polls at most every 10 s, COV
+            /// (five-minute subscriptions, polls every 10 s, COV
             /// where the device takes it). [`Client::watch_with`] takes
             /// others for one watch. Settings no hub takes are refused by
             /// `connect`, before anything is bound.
@@ -106,6 +106,20 @@ macro_rules! common_settings {
             #[must_use]
             pub fn limits(mut self, limits: RequestLimits) -> Self {
                 self.kept.limits = limits;
+                self
+            }
+
+            /// Hand `sink` the record of every request the client sends,
+            /// as it ends, with the caller it was charged to
+            /// ([`limits::records`](crate::limits::records)). Off by
+            /// default.
+            #[must_use]
+            pub fn request_records(
+                mut self,
+                sink: Arc<dyn crate::limits::records::CallerSink>,
+            ) -> Self {
+                let sink = crate::limits::records::caller_records(sink);
+                self.builder = self.builder.request_records(sink);
                 self
             }
 
@@ -198,6 +212,10 @@ impl BipConnect {
     /// The directed broadcast address local broadcasts go to
     /// (255.255.255.255 by default; the subnet's, such as 192.168.1.255,
     /// on a host with several interfaces).
+    ///
+    /// If this is the interface's own address, no broadcast sent to it is
+    /// heard on Windows: see
+    /// [`BipTransport::new`](bacnet_transport::bip::BipTransport::new).
     #[must_use]
     pub fn broadcast_address(mut self, address: Ipv4Addr) -> Self {
         self.builder = self.builder.broadcast_address(address);

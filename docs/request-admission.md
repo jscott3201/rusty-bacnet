@@ -46,12 +46,11 @@ struct expansion** for exhaustive downstream literals/patterns. Policy literals
 can use `..RequestAdmissionPolicy::default()` to inherit defaults, subject to the
 tiny-global migration above. Total global defaults and the private Abort cap are unchanged.
 
-Python appends keyword-only `max_confirmed_in_flight=64` and
+Python's `BACnetServer` constructors take the keywords `max_confirmed_in_flight=64` and
 `max_unconfirmed_in_flight=32`, followed by
 `max_confirmed_in_flight_per_peer=16` and `max_unconfirmed_in_flight_per_peer=8`,
 then `confirmed_recovery_reserve=4`, `max_recovery_in_flight_per_peer=1`
-and `max_segmented_responses_per_peer=8`,
-to `BACnetServer(...)`, preserving old positional arguments. Invalid reserve/global
+and `max_segmented_responses_per_peer=8`. Invalid reserve/global
 relationships, zero positive-only limits, or a representable
 value above the semaphore bound raises `ValueError`; negative or integer values
 outside the native unsigned range raise `OverflowError`. Validation occurs in
@@ -138,12 +137,12 @@ certificate can. Two consequences are deliberate:
 
 - Two connections with **different certificates and one VMAC** have
   **separate** quotas. A node allows one direct connection per VMAC at a
-  time, but a certificate holder can use a VMAC another just used: once
-  that peer has left, or once its connection has been replaced, which a
-  connection that claims its device UUID does (binding those claims to the
-  certificate is a follow-up, see #2954). Requests the earlier holder
-  still has in flight no longer count against the later one, nor the
-  reverse.
+  time, and only the certificate that holds a connection can replace it
+  (#2954, see
+  [direct peer membership](rust-api.md#direct-peer-membership-and-limits)),
+  but another certificate holder can use the VMAC once that peer has left.
+  Requests the earlier holder still has in flight don't count against the
+  later one, nor the reverse.
 - **One certificate under several VMACs** has **one** quota, whether the
   connections follow each other or run side by side. Reconnecting under a new
   VMAC gives no fresh quota. Nodes that share one certificate therefore share
@@ -247,6 +246,7 @@ stable fields, described by the shipped `RequestAdmissionCounters` TypedDict:
 | Fields | Meaning |
 | --- | --- |
 | `confirmed_active`, `unconfirmed_active` | Registered handler futures not yet finished/dropped |
+| `confirmed_peak_active` | The highest `confirmed_active` since start, protected handlers included |
 | `confirmed_admitted_total`, `unconfirmed_admitted_total` | Cumulative handler registrations |
 | `confirmed_overloaded_total`, `unconfirmed_overloaded_total` | Capacity-rejected requests; unconfirmed requests are dropped |
 | `confirmed_global_overloaded_total`, `unconfirmed_global_overloaded_total` | Confirmed partition capacity or unconfirmed global capacity rejections, tested first |
@@ -274,10 +274,8 @@ all counters are zero. No new restart semantics are promised.
 ## Bounded acceptance and evidence
 
 The owner accepts the delivered scope of [#521](https://github.com/jscott3201/rusty-bacnet/issues/521)
-as **bounded and complete**, with the qualifications below. This supersedes the
-earlier partial-scope and blanket work/response-budget deferral descriptions;
-it records acceptance, not a claim that the issue has already been closed.
-The literal requests and acceptance criteria are mapped separately so that
+as **bounded and complete**, with the qualifications below, and the issue is
+closed. The literal requests and acceptance criteria are mapped separately so that
 bounded acceptance is not mistaken for an unqualified availability guarantee.
 
 Evidence is reused from merged PRs through [PR578](https://github.com/jscott3201/rusty-bacnet/pull/578),
@@ -339,13 +337,10 @@ CPU/deadline, rollback, throughput, hardware-timing or full-conformance guarante
 Explicit stop joins the owned task families above, not async Drop or all server
 work regardless of transport and opaque blocking behavior.
 
-[#522](https://github.com/jscott3201/rusty-bacnet/issues/522) remains open and separate:
-deprecated DISABLE rejection and [default-deny local policy](dcc-policy.md) are
-delivered separately; source authorization, audit and rate policy remain future
-work. Deferred production EventLog integration, Audit/#125,
-additional #181 EventEnrollment fault families, and GATE0007/SC restrictions are
-unchanged. Accepted exclusions do not automatically create follow-up tasks or
-reopen the bounded #521 scope.
+What a DeviceCommunicationControl request may do is a separate question from
+admission: the deny-by-default policy, the exact-source restriction, the password
+throttle, the optional DISABLE_INITIATION rate limit and the Audit records are in
+[DeviceCommunicationControl local authorization](dcc-policy.md) (#522).
 
 [admission-source]: ../crates/bacnet-server/src/server/request_admission.rs
 [admission-tests]: ../crates/bacnet-server/src/server/request_admission_tests.rs

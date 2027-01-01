@@ -67,6 +67,8 @@ impl<S: Send + 'static> SaveWriter<S> {
     /// Save `served`, the state the object serves, as it goes away. A save
     /// that fails is reported to the done hook; storage then keeps the
     /// staged state, and the next start serves it.
+    // Its one caller is the staged saves' drop, built with durable-writes.
+    #[cfg_attr(not(feature = "durable-writes"), allow(dead_code))]
     pub(crate) fn put_back(&mut self, served: S) {
         let _ = self.submit(served).take_outcome();
     }

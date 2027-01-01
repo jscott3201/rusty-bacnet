@@ -384,6 +384,15 @@ impl ScNodeTlsConfig {
     /// ([`ScTlsConfigError::Tls`]); none is expected for a configuration
     /// that was built.
     ///
+    /// **A diagnostic only** (#2852). It is never asked for a decision on
+    /// a BACnet/SC port's certificates: a VALIDATE_CHANGES verdict, an
+    /// activation and a start each ask through
+    /// [`with_port_certificates`](Self::with_port_certificates) and
+    /// [`port_certificate_verdict`](Self::port_certificate_verdict), which
+    /// read the system clock themselves. Never pass it a time from the
+    /// BACnet clock the database lends a link to date its records with: a
+    /// peer allowed to set that clock would choose the verdict.
+    ///
     /// ```
     /// use bacnet_transport::sc::ScAuthenticationPolicy;
     /// use bacnet_transport::sc_tls::ScNodeTlsConfig;
@@ -603,11 +612,24 @@ impl ScNodeTlsConfig {
         &self.clients
     }
 
-    /// Trust and the identity, for a test that builds a configuration from
-    /// them directly.
-    #[cfg(test)]
+    /// The hub verifier stack the hub dial configuration installs below
+    /// its observation: what a port's hub-chain check asks (#2852).
+    pub(super) fn hub_verifier(&self) -> &Arc<dyn rustls::client::danger::ServerCertVerifier> {
+        &self.clients.hub_verifier
+    }
+
+    /// Trust and the identity: what the port certificate checks read
+    /// (#2852), and a test that builds a configuration from them directly.
     pub(super) fn material(&self) -> &Material {
         &self.material
+    }
+
+    /// This configuration's settings over `material`: every setting
+    /// carried, as each setter carries them, and new TLS configurations,
+    /// so nothing made under this one (a session to resume, above all) is
+    /// shared with the result (#2852).
+    pub(super) fn rebuilt_over(&self, material: Material) -> Result<Self, ScTlsConfigError> {
+        Self::assemble(material, self.settings.clone())
     }
 
     /// Every setting, for tests that compare configurations.

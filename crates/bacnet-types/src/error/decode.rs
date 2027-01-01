@@ -464,9 +464,13 @@ mod tests {
     }
 }
 
-// On a 32-bit target the error is 48 octets: the other variants fit beside
-// DecodeError's niche, so the enum needs no tag of its own. A variant that
-// outgrows that space adds one, which the firmware decoders pay for
-// (#1802), so check-no-std's builds refuse it here.
-#[cfg(target_pointer_width = "32")]
+// Without std, on a 32-bit target, the error is 48 octets: the other
+// variants fit beside DecodeError's niche, so the enum needs no tag of its
+// own. A variant that outgrows that space adds one, which the firmware
+// decoders pay for (#1802), so check-no-std's builds refuse it here. With
+// std the error also holds what only a hosted build has (the I/O and
+// device-lookup variants, owned text in refusals and persistence errors)
+// and is larger. No firmware builds with std, so a hosted 32-bit build
+// (i686 Windows, say, or check-wasm's wasm32 builds) is left out.
+#[cfg(all(target_pointer_width = "32", not(feature = "std")))]
 const _: () = assert!(core::mem::size_of::<super::Error>() == 48);

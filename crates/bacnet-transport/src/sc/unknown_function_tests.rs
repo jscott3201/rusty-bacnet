@@ -29,7 +29,7 @@ fn nak(raw: u8, id: u16, dest: Option<Vmac>) -> Vec<u8> {
     wire(0, id, None, dest, 0, &[raw, 1, 0, 0, 7, 0, 0x8F])
 }
 
-async fn recv(hub: &LoopbackWebSocket) -> Vec<u8> {
+async fn recv(hub: &LoopbackWebSocket) -> Bytes {
     timeout(Duration::from_secs(1), hub.recv())
         .await
         .unwrap()
@@ -39,19 +39,26 @@ async fn recv(hub: &LoopbackWebSocket) -> Vec<u8> {
 async fn barrier(hub: &LoopbackWebSocket) {
     // An invalid known control is an ordered, non-activity barrier, not a valid
     // sentinel that could conceal unintended activity from unknown traffic.
-    hub.send(&[0x0A, 0, 0x44, 0x55, 0x42]).await.unwrap();
-    assert_eq!(recv(hub).await, [0, 0, 0x44, 0x55, 0x0A, 1, 0, 0, 7, 0, 7]);
+    hub.send(Bytes::copy_from_slice(&[0x0A, 0, 0x44, 0x55, 0x42]))
+        .await
+        .unwrap();
+    assert_eq!(
+        recv(hub).await[..],
+        [0, 0, 0x44, 0x55, 0x0A, 1, 0, 0, 7, 0, 7]
+    );
 }
 
 #[tokio::test]
 async fn unknown_function_node_returns_connection_local_nak() {
     let (transport, mut rx, hub) = super::data_attribute_tests::start_transport().await;
-    hub.send(&[0x42, 0, 0x22, 0x33]).await.unwrap();
+    hub.send(Bytes::copy_from_slice(&[0x42, 0, 0x22, 0x33]))
+        .await
+        .unwrap();
     let response = timeout(Duration::from_millis(150), hub.recv()).await;
     // Stop joins the receive task even on the expected pre-fix timeout.
     transport.stop().await.unwrap();
     assert_eq!(
-        response.expect("missing unknown-function NAK").unwrap(),
+        response.expect("missing unknown-function NAK").unwrap()[..],
         [0, 0, 0x22, 0x33, 0x42, 1, 0, 0, 7, 0, 0x8F]
     );
     assert!(rx.try_recv().is_err());
@@ -63,10 +70,12 @@ async fn unknown_function_all_wire_codes_and_address_option_payload_matrix() {
     for raw in 0x0D..=0xFF {
         let bytes = wire(raw, 0x2233, None, None, 0, &[]);
         assert_eq!(
-            decode_sc_message(&bytes).unwrap().function,
+            decode_sc_message(&Bytes::copy_from_slice(&bytes))
+                .unwrap()
+                .function,
             ScFunction::Unknown(raw)
         );
-        hub.send(&bytes).await.unwrap();
+        hub.send(Bytes::copy_from_slice(&bytes)).await.unwrap();
         assert_eq!(recv(&hub).await, nak(raw, 0x2233, None));
     }
     for raw in [0x0D, 0x42, 0xFF] {
@@ -90,9 +99,10 @@ async fn unknown_function_all_wire_codes_and_address_option_payload_matrix() {
                             let mut body = options.clone();
                             body.extend_from_slice(payload);
                             let bytes = wire(raw, id, source, dest, flags, &body);
-                            let decoded = decode_sc_message(&bytes).unwrap();
+                            let decoded =
+                                decode_sc_message(&Bytes::copy_from_slice(&bytes)).unwrap();
                             assert_eq!(decoded.payload.as_ref(), payload);
-                            hub.send(&bytes).await.unwrap();
+                            hub.send(Bytes::copy_from_slice(&bytes)).await.unwrap();
                             if dest.is_none()
                                 && source != Some([0; 6])
                                 && source != Some(BROADCAST_VMAC)
@@ -115,10 +125,10 @@ async fn unknown_function_silence_and_known_codes_never_consult_expired_budget()
     use super::rejection::{RejectionBudget, RejectionExpired, reject};
     struct NoIo;
     impl WebSocketPort for NoIo {
-        async fn send(&self, _: &[u8]) -> Result<(), Error> {
+        async fn send(&self, _: Bytes) -> Result<(), Error> {
             panic!("unexpected send")
         }
-        async fn recv(&self) -> Result<Vec<u8>, Error> {
+        async fn recv(&self) -> Result<Bytes, Error> {
             panic!("unexpected receive")
         }
     }
@@ -133,7 +143,7 @@ async fn unknown_function_silence_and_known_codes_never_consult_expired_budget()
                 Some([0; 6]),
             ] {
                 let bytes = wire(raw, 0, source, dest, 3, &[0xE2, 0, 0, 0x1F, 0x7E, 0, 0]);
-                let msg = decode_sc_message(&bytes).unwrap();
+                let msg = decode_sc_message(&Bytes::copy_from_slice(&bytes)).unwrap();
                 let expected =
                     if dest.is_none() && source != Some([0; 6]) && source != Some(BROADCAST_VMAC) {
                         Err(RejectionExpired)
@@ -150,7 +160,7 @@ async fn unknown_function_silence_and_known_codes_never_consult_expired_budget()
         } else {
             wire(raw, 0, None, None, 0, &[])
         };
-        let msg = decode_sc_message(&bytes).unwrap();
+        let msg = decode_sc_message(&Bytes::copy_from_slice(&bytes)).unwrap();
         assert!(!matches!(msg.function, ScFunction::Unknown(_)));
         assert_eq!(
             super::unknown_function::reject(&msg, &NoIo, expired).await,
@@ -193,7 +203,7 @@ fn unknown_function_direct_connection_is_pure_in_all_states_and_codec_is_permiss
                     3,
                     &[0x42, 0x7E, 0, 1, 0xBB, 0x42],
                 );
-                let msg = decode_sc_message(&bytes).unwrap();
+                let msg = decode_sc_message(&Bytes::copy_from_slice(&bytes)).unwrap();
                 let mut encoded = BytesMut::new();
                 encode_sc_message(&mut encoded, &msg);
                 assert_eq!(encoded.as_ref(), bytes);
@@ -230,8 +240,8 @@ async fn unknown_function_malformed_generic_wire_is_still_silent() {
         vec![0x42, 2, 0, 1, 0],
         vec![0x42, 1, 0, 1, 0x7E, 0, 1],
     ] {
-        assert!(decode_sc_message(&bytes).is_err());
-        hub.send(&bytes).await.unwrap();
+        assert!(decode_sc_message(&Bytes::copy_from_slice(&bytes)).is_err());
+        hub.send(Bytes::copy_from_slice(&bytes)).await.unwrap();
         barrier(&hub).await;
         assert!(rx.try_recv().is_err());
     }
@@ -248,7 +258,7 @@ async fn unknown_function_result_for_unknown_keeps_existing_parse_and_fatal_poli
         ] {
             let (transport, mut rx, hub) = super::data_attribute_tests::start_transport().await;
             let bytes = wire(0, 0x2233, None, None, 0, &body);
-            let msg = decode_sc_message(&bytes).unwrap();
+            let msg = decode_sc_message(&Bytes::copy_from_slice(&bytes)).unwrap();
             assert_eq!(msg.function, ScFunction::Result);
             if body.len() == 2 && body[1] == 1 {
                 assert!(decode_sc_bvlc_result(&msg).is_err());
@@ -261,7 +271,7 @@ async fn unknown_function_result_for_unknown_keeps_existing_parse_and_fatal_poli
                 };
                 assert_eq!(result_for, ScFunction::Unknown(raw));
             }
-            hub.send(&bytes).await.unwrap();
+            hub.send(Bytes::copy_from_slice(&bytes)).await.unwrap();
             let mut states = transport.connection_state_changes();
             let finished = if fatal {
                 timeout(Duration::from_secs(1), async {
@@ -292,9 +302,16 @@ async fn unknown_function_during_handshake_is_ignored_without_nak() {
         let request = recv(&hub).await;
         assert_eq!(request[0], 6);
         for raw in [0x0D, 0x42, 0xFF] {
-            hub.send(&wire(raw, 0x2233, None, None, 2, &[0x42]))
-                .await
-                .unwrap();
+            hub.send(Bytes::copy_from_slice(&wire(
+                raw,
+                0x2233,
+                None,
+                None,
+                2,
+                &[0x42],
+            )))
+            .await
+            .unwrap();
         }
         let silent = timeout(Duration::from_millis(30), hub.recv())
             .await
@@ -303,7 +320,7 @@ async fn unknown_function_during_handshake_is_ignored_without_nak() {
         accept.extend_from_slice(&[0x10; 6]);
         accept.extend_from_slice(&[0x33; 16]);
         accept.extend_from_slice(&[5, 0xC4, 5, 0xC4]);
-        hub.send(&accept).await.unwrap();
+        hub.send(Bytes::copy_from_slice(&accept)).await.unwrap();
         silent
     };
     let result = timeout(Duration::from_secs(2), async {
@@ -344,7 +361,7 @@ async fn unknown_function_burst_before_and_after_probe_cannot_refresh_activity()
                 }
                 _ = interval.tick() => {
                     let dest = [None, Some(BROADCAST_VMAC), Some([1; 6])][sent % 3];
-                    hub.send(&wire(0x42, 0x2233, None, dest, 2, &[0x42])).await.unwrap();
+                    hub.send(Bytes::copy_from_slice(&wire(0x42, 0x2233, None, dest, 2, &[0x42]))).await.unwrap();
                     sent += 1;
                     if probes == 0 { before_probe += 1; }
                 }
@@ -382,7 +399,9 @@ async fn unknown_function_original_ack_and_valid_npdu_resume_activity() {
     let probe = recv(&hub).await;
     assert_eq!(probe[0], 0x0A);
     for _ in 0..4 {
-        hub.send(&wire(0xFF, 0, None, None, 0, &[])).await.unwrap();
+        hub.send(Bytes::copy_from_slice(&wire(0xFF, 0, None, None, 0, &[])))
+            .await
+            .unwrap();
         assert_eq!(recv(&hub).await, nak(0xFF, 0, None));
     }
     assert!(
@@ -392,13 +411,22 @@ async fn unknown_function_original_ack_and_valid_npdu_resume_activity() {
     );
     assert!(rx.try_recv().is_err());
     // Positive controls only AFTER the unknown accounting window.
-    hub.send(&[0x0B, 0, probe[2], probe[3]]).await.unwrap();
+    hub.send(Bytes::copy_from_slice(&[0x0B, 0, probe[2], probe[3]]))
+        .await
+        .unwrap();
     let next = recv(&hub).await;
     assert_eq!(next[0], 0x0A);
     assert_ne!(&next[2..4], &probe[2..4]);
-    hub.send(&wire(1, 0, Some([0x22; 6]), None, 0, &[1, 0, 0x30]))
-        .await
-        .unwrap();
+    hub.send(Bytes::copy_from_slice(&wire(
+        1,
+        0,
+        Some([0x22; 6]),
+        None,
+        0,
+        &[1, 0, 0x30],
+    )))
+    .await
+    .unwrap();
     let npdu = timeout(Duration::from_secs(1), rx.recv())
         .await
         .unwrap()

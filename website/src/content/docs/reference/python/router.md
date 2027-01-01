@@ -4,7 +4,7 @@ description: "BACnetRouter and its ports and routes, generated from the type stu
 ---
 
 :::note[On `dev` after the release]
-This page is generated from the type stub on the `dev` branch and tracks the next release, so it can list classes, methods and keywords merged after v0.16.0 that the released wheel doesn't have. The [v0.16.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.16.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
+This page is generated from the type stub on the `dev` branch and tracks the next release, so it can list classes, methods and keywords merged after v0.17.0 that the released wheel doesn't have. The [v0.17.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.17.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
 :::
 
 Owned B/IP routing between numbered networks. The [Python reference](/rusty-bacnet/reference/python/) lists every group. Each page opens with its main classes, then the other classes, the dictionaries (`TypedDict`) and the type aliases, in stub order.
@@ -19,15 +19,17 @@ This binding has no other transport types and no wire-control
 authorizer. The first asynchronous method binds the object to the
 running asyncio loop; another loop raises RuntimeError.
 
-Keyword-only `application` shares the router's own application entity
-(#2071): None (the default) only forwards; `"client"` gives the whole
-entity to one `BACnetClient`; `"client_and_server"` splits it
-between a `BACnetClient` and a `BACnetServer`. Build each with
-`transport="router", router=router`; each takes its share when it
-starts, once per router start. Closing the router ends both shares:
-their requests then fail with BacnetStateError, and a restarted
-router makes new shares for newly started stacks. The network-control
-receiver stays internal.
+Keyword-only `application=True` gives the router's own application
+entity out as one port (#2071, #3191); without it the router only
+forwards. Run a client and a Device on the port with
+`BACnetNode.router(router, instance)`, or a client alone with
+`BACnetClient.router(router)`. Each start of the
+router makes one port, for one node or one client, which takes it when
+it starts. The port is spent from then on, also when that start fails
+after it opened the link or the node closes: restart the router, with
+`close()` and `start()`, for another. Closing the router ends the
+port: requests on it then fail with BacnetStateError. The
+network-control receiver stays internal.
 
 Successful awaited close/context exit joins router and transport cleanup.
 Cancellation removes only a waiter: await close to observe the barrier.
@@ -38,27 +40,23 @@ cleanup on the shared runtime; it is not an awaited cleanup guarantee.
 
 Properties:
 
-- `application: Optional[Literal["client", "client_and_server"]]`: How the router shares its application entity.
+- `application: bool`: Whether the router gives its application entity out as a port.
 - `remote_table_updates: bool`: Whether the router takes routing-table updates from another network.
 - `next_hop_rejects: bool`: Whether only a route's next router may change it with a reject.
 - `control_policy: Literal["permissive", "hardened"]`: The wire-control policy.
 
-### BACnetRouter.__init__
+### BACnetRouter()
 
 ```python
-def __init__(
-    self,
+BACnetRouter(
     ports: Sequence[BipRouterPort],
     *,
-    application: Optional[Literal["client", "client_and_server"]] = None,
+    application: bool = False,
     remote_table_updates: bool = False,
     next_hop_rejects: bool = False,
     control_policy: Literal["permissive", "hardened"] = "permissive",
-) -> None
+)
 ```
-
-An `application` other than None, `"client"` or
-`"client_and_server"` raises ValueError.
 
 The router's own options (#2725), Rust's `RouterOptions`, apply at
 each start. `remote_table_updates=True` takes an
@@ -145,7 +143,9 @@ start; raises RuntimeError before start or after close begins.
 `isolated_drops` counts frames whose way on lay between two
 isolated ports, and `isolated_refusals` route changes refused
 because an isolated port sent them (`BipRouterPort(isolated=True)`).
-`denied` counts protected controls the policy refused and remote
+`source_behind_other_port_drops` counts frames whose source network
+the table places behind another port than the one they came in on
+(#2837). `denied` counts protected controls the policy refused and remote
 table updates dropped; `control` has each class's decisions. All
 are read as of one moment, so a policy denial in `control` shows
 with its `denied` (#2843).
@@ -183,11 +183,10 @@ Properties:
 - `mode: Literal["normal", "bbmd", "foreign_device"]`
 - `isolated: bool`: Whether the router keeps this port apart from its other isolated ports.
 
-### BipRouterPort.__init__
+### BipRouterPort()
 
 ```python
-def __init__(
-    self,
+BipRouterPort(
     network_number: int,
     *,
     interface: str = "0.0.0.0",
@@ -196,7 +195,7 @@ def __init__(
     bbmd: Bbmd | None = None,
     foreign_device: ForeignDevice | None = None,
     isolated: bool = False,
-) -> None
+)
 ```
 
 ## RouterPortInfo
@@ -308,5 +307,6 @@ Keys:
 - `originated: int`
 - `isolated_drops: int`
 - `isolated_refusals: int`
+- `source_behind_other_port_drops: int`
 - `control: RouterControlCounters`
 <!-- generated:end -->

@@ -115,17 +115,19 @@ fn validate_elements_framing(data: &[u8]) -> Result<(), Error> {
     while offset < data.len() {
         let (tag, next) = tags::decode_tag(data, offset)?;
         if tag.is_opening {
-            if depth == open_tags.len() {
+            // `depth` never passes the array's length, so the array has no
+            // slot exactly when the nesting is at its limit.
+            let Some(slot) = open_tags.get_mut(depth) else {
                 return Err(Error::invalid_tag(
                     offset,
                     "context nesting exceeds shared limit",
                 ));
-            }
-            open_tags[depth] = tag.number;
+            };
+            *slot = tag.number;
             depth += 1;
             offset = next;
         } else if tag.is_closing {
-            if depth == 1 || open_tags[depth - 1] != tag.number {
+            if depth == 1 || open_tags.get(depth - 1) != Some(&tag.number) {
                 return Err(Error::invalid_tag(
                     offset,
                     "unmatched or mismatched closing tag",

@@ -13,7 +13,7 @@ async fn heartbeat_retirement_interrupts_blocked_ack_and_releases_admission() {
     peer.connect(0x42).await;
     let held = peer.sink.clone().lock_owned().await;
     peer.ws.send(heartbeat_wire(23)).await.unwrap();
-    until(|| peer.deadline.received.load(Ordering::Acquire) == 2).await;
+    until!(|| peer.deadline.received.load(Ordering::Acquire) == 2).await;
     {
         let mut map = hub.clients.lock().await;
         let client = map.get_mut(&[0x42; 6]).unwrap();
@@ -34,9 +34,9 @@ async fn heartbeat_retirement_interrupts_blocked_ack_and_releases_admission() {
     .await;
     assert!(!hub.clients.lock().await.contains_key(&[0x42; 6]));
     // Explicitly enter the owner cleanup wait before advancing its budget.
-    until(|| peer.deadline.close_started.load(Ordering::Acquire)).await;
+    until!(|| peer.deadline.close_started.load(Ordering::Acquire)).await;
     tokio::time::advance(Duration::from_secs(6)).await;
-    until(|| hub.active.load(Ordering::Acquire) == 0).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 0).await;
     assert!(hub.clients.lock().await.is_empty());
     drop(held);
     hub.hub.stop().await;
@@ -61,7 +61,7 @@ async fn retired_target_unblocks_healthy_sender_waiting_on_its_sink() {
     target.connect(0x43).await;
     let held = target.sink.clone().lock_owned().await;
     source.ws.send(unicast_wire([0x43; 6])).await.unwrap();
-    until(|| source.deadline.received.load(Ordering::Acquire) == 2).await;
+    until!(|| source.deadline.received.load(Ordering::Acquire) == 2).await;
     let attempt = heartbeat::Attempt {
         vmac: [0x43; 6],
         sink: target.sink.clone(),
@@ -125,7 +125,7 @@ async fn terminal_relay_writes_retire_failed_target_only() {
             !hub.clients.lock().await.contains_key(&[0x43; 6]),
             "terminal relay failure kept target registered"
         );
-        until(|| hub.active.load(Ordering::Acquire) == 2).await;
+        until!(|| hub.active.load(Ordering::Acquire) == 2).await;
         assert!(hub.clients.lock().await.contains_key(&[0x42; 6]));
         if kind == 1 {
             assert!(matches!(poll_io(healthy.ws.next()).await,

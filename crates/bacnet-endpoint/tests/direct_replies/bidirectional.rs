@@ -4,7 +4,9 @@ use bacnet_encoding::{
     apdu::{ComplexAck, decode_apdu, encode_apdu},
     npdu::{Npdu, decode_npdu, encode_npdu},
 };
+use bacnet_endpoint::{Node, read_only_server};
 use bacnet_services::read_property::ReadPropertyACK;
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::{
     port::{DirectResponse, DirectResponseScope, ReceivedNpdu, TransportPort},
     sc::{LoopbackWebSocket, ScTransport, WebSocketPort},
@@ -67,7 +69,7 @@ async fn hub_accept(hub: &LoopbackWebSocket) {
             payload: Bytes::from(payload),
         },
     );
-    hub.send(&wire).await.unwrap();
+    hub.send(wire.freeze()).await.unwrap();
 }
 fn wire(apdu: &Apdu) -> Vec<u8> {
     let mut payload = BytesMut::new();
@@ -121,7 +123,7 @@ impl Peer {
             listener.local_addr().port()
         );
         let (port, local, hub) = connect_port(ca, uri).await;
-        let route = bounded(received.recv())
+        let route = bounded_for(STEP, received.recv())
             .await
             .unwrap()
             .direct_response
@@ -145,7 +147,7 @@ impl Peer {
             .unwrap();
     }
     async fn receive(&mut self) -> Apdu {
-        let incoming=bounded(async { tokio::select! {
+        let incoming=bounded_for(STEP, async { tokio::select! {
             incoming=self.received.recv()=>incoming.unwrap(),
             hub=self.hub.recv()=>panic!("original direct response used Hub: {:?}",decode_sc_message(&hub.unwrap()).unwrap().function),
         }}).await;
@@ -166,7 +168,7 @@ impl Peer {
                 payload: Bytes::from(wire(apdu)),
             },
         );
-        self.hub.send(&bytes).await.unwrap();
+        self.hub.send(bytes.freeze()).await.unwrap();
     }
     async fn stop(&mut self) {
         self.listener.stop().await;
@@ -212,7 +214,7 @@ async fn connect_port(ca: &TestCa, uri: String) -> (ScParts, DirectListener, Loo
                 payload: Bytes::from(uri),
             },
         );
-        hub.send(&wire).await.unwrap();
+        hub.send(wire.freeze()).await.unwrap();
     });
     sent.unwrap();
     (
@@ -228,13 +230,13 @@ async fn connect_port(ca: &TestCa, uri: String) -> (ScParts, DirectListener, Loo
 async fn outbound_tls_public_client_notification_and_reject_use_original_socket() {
     let ca = TestCa::new();
     let (mut peer, port) = Peer::start(&ca).await;
-    let mut client = BACnetClient::start(ClientConfig::default(), port)
+    let client = BACnetClient::start(ClientConfig::default(), port)
         .await
         .unwrap();
     let mut notifications = client.cov_notifications();
     peer.send(&super::notifications::cov(71)).await;
     assert_eq!(
-        bounded(notifications.recv())
+        bounded_for(STEP, notifications.recv())
             .await
             .unwrap()
             .subscriber_process_identifier(),
@@ -252,15 +254,17 @@ async fn outbound_tls_live_endpoint_and_server_return_data_on_original_socket() 
         let ca = TestCa::new();
         let (mut peer, port) = Peer::start(&ca).await;
         if endpoint {
-            let mut session =
-                EndpointSession::new(port, SessionRole::Both, SessionConfig::default())
-                    .unwrap()
-                    .device(node())
-                    .with_database(database("outbound"));
-            session.start().await.unwrap();
+            let mut node = Node::builder(Prebuilt::new(port))
+                .device(node())
+                .database(database("outbound"))
+                .server(read_only_server())
+                .build()
+                .await
+                .unwrap();
+            node.start().await.unwrap();
             peer.send(&read_name(73)).await;
             assert!(matches!(peer.receive().await,Apdu::ComplexAck(a) if a.invoke_id==73));
-            session.stop().await.unwrap();
+            node.stop().await.unwrap();
         } else {
             let config = bacnet_server::server::ServerConfig::default();
             let mut server = bacnet_server::server::BACnetServer::start_clockless(
@@ -281,7 +285,7 @@ async fn outbound_tls_live_endpoint_and_server_return_data_on_original_socket() 
 async fn standard_client_direct_request_accepts_matching_hub_response() {
     let ca = TestCa::new();
     let (mut peer, port) = Peer::start(&ca).await;
-    let mut client = BACnetClient::start(ClientConfig::default(), port)
+    let client = BACnetClient::start(ClientConfig::default(), port)
         .await
         .unwrap();
     let request = client.read_property(&REMOTE, csv_oid(), PropertyIdentifier::OBJECT_NAME, None);
@@ -301,7 +305,7 @@ async fn standard_client_pending_direct_request_accepts_replacement_peer_termina
     use bacnet_transport::sc_tls::TlsWebSocket;
     let ca = TestCa::new();
     let (mut peer, port) = Peer::start(&ca).await;
-    let mut client = BACnetClient::start(ClientConfig::default(), port)
+    let client = BACnetClient::start(ClientConfig::default(), port)
         .await
         .unwrap();
     let request = client.read_property(&REMOTE, csv_oid(), PropertyIdentifier::OBJECT_NAME, None);
@@ -314,14 +318,16 @@ async fn standard_client_pending_direct_request_accepts_replacement_peer_termina
                 "wss://localhost:{}/.bacnet/sc",
                 peer.local.local_addr().port()
             ),
-            ca.tls("replacement"),
+            // The dialled peer connecting back: only its own certificate
+            // can replace the dialled connection (#2954).
+            peer.tls.clone(),
         )
         .await
         .unwrap();
         let mut connection = bacnet_transport::sc::ScConnection::new(REMOTE, [2; 16]);
         let mut bytes = BytesMut::new();
         encode_sc_message(&mut bytes, &connection.build_connect_request());
-        ws.send(&bytes).await.unwrap();
+        ws.send(Bytes::copy_from_slice(&bytes)).await.unwrap();
         assert_eq!(
             decode_sc_message(&ws.recv().await.unwrap())
                 .unwrap()
@@ -335,7 +341,7 @@ async fn standard_client_pending_direct_request_accepts_replacement_peer_termina
                 .build_direct_encapsulated_npdu(&wire(&ack(request.invoke_id)), &[])
                 .unwrap(),
         );
-        ws.send(&bytes).await.unwrap();
+        ws.send(bytes.freeze()).await.unwrap();
         ws // Hold replacement alive until transaction completion.
     };
     let (response, _replacement) = tokio::join!(request, remote);
@@ -359,12 +365,12 @@ async fn standard_client_hub_request_accepts_matching_direct_response() {
     // listener continues accepting, while discovery is now disabled.
     parts.transport = parts.transport.with_direct_discovery(false);
     let port = parts.into_port();
-    let mut client = BACnetClient::start(ClientConfig::default(), port)
+    let client = BACnetClient::start(ClientConfig::default(), port)
         .await
         .unwrap();
     let request = client.read_property(&REMOTE, csv_oid(), PropertyIdentifier::OBJECT_NAME, None);
     let remote = async {
-        let frame = decode_sc_message(&bounded(peer.hub.recv()).await.unwrap()).unwrap();
+        let frame = decode_sc_message(&bounded_for(STEP, peer.hub.recv()).await.unwrap()).unwrap();
         assert_eq!(frame.function, ScFunction::EncapsulatedNpdu);
         assert_eq!(frame.destination_vmac, Some(REMOTE));
         let npdu = decode_npdu(frame.payload).unwrap();
@@ -387,7 +393,7 @@ async fn standard_client_hub_request_accepts_matching_direct_response() {
         let mut connection = bacnet_transport::sc::ScConnection::new(REMOTE, [2; 16]);
         let mut bytes = BytesMut::new();
         encode_sc_message(&mut bytes, &connection.build_connect_request());
-        ws.send(&bytes).await.unwrap();
+        ws.send(Bytes::copy_from_slice(&bytes)).await.unwrap();
         assert_eq!(
             decode_sc_message(&ws.recv().await.unwrap())
                 .unwrap()
@@ -401,7 +407,7 @@ async fn standard_client_hub_request_accepts_matching_direct_response() {
                 .build_direct_encapsulated_npdu(&wire(&ack(request.invoke_id)), &[])
                 .unwrap(),
         );
-        ws.send(&bytes).await.unwrap();
+        ws.send(bytes.freeze()).await.unwrap();
         ws
     };
     let (response, _responder) = tokio::join!(request, remote);

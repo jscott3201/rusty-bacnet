@@ -3,9 +3,10 @@
 //! One page of a Trend Log, Trend Log Multiple, Event Log or Audit Log can
 //! take several requests: the log's record counts, then the ReadRange, and
 //! the counts again when the log moved meanwhile. The page holds its
-//! device's turn throughout, so they still go one at a time; the turn pays
-//! for the first request and each later one takes a slot of its own, so a
-//! page costs what it sends (#2066).
+//! device's gate throughout, so no other request to the device goes between
+//! them; the turn pays for the first request and each later one takes it
+//! again ([`RequestLimits::again`]), so a page costs what it sends (#2066),
+//! and requests to other devices behind the same router go in between.
 //!
 //! Once a Trend Log's first page is answered, [`Device::log_columns`]
 //! reads what it samples, so its values can be named (#2091): one more
@@ -19,6 +20,8 @@
 //! request of its timed out, so a caller that counts timeouts counts it
 //! (#2131).
 
+use std::pin::pin;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bacnet_client::client::{BACnetClient, Station};
@@ -28,8 +31,9 @@ use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
+use bacnet_types::sync::MutexExt;
 
-use crate::limits::RequestLimits;
+use crate::limits::{RequestLimits, TogetherError, Turn};
 
 #[cfg(doc)]
 use crate::device::Device;
@@ -63,21 +67,47 @@ impl Naming {
 }
 
 /// The requester a page reads through: requests along the device's path,
-/// each after a slot (the first under the page's turn).
+/// one after another in the page's turn.
 pub(crate) struct PagedLog<'a, T: TransportPort + 'static> {
-    pub(crate) client: &'a BACnetClient<T>,
-    pub(crate) limits: &'a RequestLimits,
-    pub(crate) path: Station,
-    pub(crate) network: u16,
-    /// Set until the first request, which the page's turn paid for.
-    pub(crate) first: AtomicBool,
+    client: &'a BACnetClient<T>,
+    limits: &'a RequestLimits,
+    path: Station,
+    /// Taken while a request waits for it again or is out in it, and gone
+    /// with a wait that failed.
+    turn: Mutex<Option<Turn>>,
+    /// Set until the first request, which the turn was taken for.
+    first: AtomicBool,
 }
 
-impl<T: TransportPort + 'static> PagedLog<'_, T> {
-    async fn charge(&self) {
-        if !self.first.swap(false, Ordering::Relaxed) {
-            self.limits.slot(Some(self.network)).await;
+impl<'a, T: TransportPort + 'static> PagedLog<'a, T> {
+    /// Requests of `client` along `path`, whose device's `turn` under
+    /// `limits` is the page's.
+    pub(crate) fn new(
+        (client, limits): (&'a BACnetClient<T>, &'a RequestLimits),
+        path: Station,
+        turn: Turn,
+    ) -> Self {
+        Self {
+            client,
+            limits,
+            path,
+            turn: Mutex::new(Some(turn)),
+            first: AtomicBool::new(true),
         }
+    }
+
+    /// Send `request` in the turn, waited for again unless it is the first.
+    async fn send<R>(&self, request: impl Future<Output = Result<R, Error>>) -> Result<R, Error> {
+        let turn = self.turn.locked().take();
+        // Gone only with an earlier request's wait, whose failure ended the
+        // page: nothing goes without it.
+        let mut turn = turn.ok_or(TogetherError::TimeOver)?;
+        if !self.first.swap(false, Ordering::Relaxed) {
+            turn = self.limits.again(turn).await?;
+        }
+        let answer = turn.send(pin!(request)).await;
+        *self.turn.locked() = Some(turn);
+        answer
     }
 }
 
@@ -88,11 +118,8 @@ impl<T: TransportPort + 'static> LogRequester for PagedLog<'_, T> {
         log: ObjectIdentifier,
         property: PropertyIdentifier,
     ) -> Result<u64, Error> {
-        self.charge().await;
-        let ack = self
-            .client
-            .read_property(&self.path, log, property, None)
-            .await?;
+        let read = self.client.read_property(&self.path, log, property, None);
+        let ack = self.send(read).await?;
         unsigned_value(&ack.property_value)
     }
 
@@ -101,9 +128,8 @@ impl<T: TransportPort + 'static> LogRequester for PagedLog<'_, T> {
         _mac: &[u8],
         request: &ReadRangeRequest,
     ) -> Result<ReadRangeReply, Error> {
-        self.charge().await;
-        self.client
-            .read_range_with(&self.path, request, ReadRangeValidation::Lenient)
+        let lenient = ReadRangeValidation::Lenient;
+        self.send(self.client.read_range_with(&self.path, request, lenient))
             .await
     }
 }

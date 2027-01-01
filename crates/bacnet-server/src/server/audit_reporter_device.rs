@@ -29,9 +29,57 @@ impl<T: TransportPort + 'static> WriteAudit<'_, T> {
     ) {
         let device = crate::local_device::initiating_device(&self.config.device);
         self.before_lifecycle(db, operation, Some(device), ObjectType::DEVICE, true);
-        if let Some(pending) = &mut self.pending {
+        if let Some(pending) = self.pending.as_mut() {
             pending.notification.target_object = None;
         }
         self.lifecycle_completed(db, &Ok(()));
+    }
+
+    /// Report an activation of the values written to the BACnet/SC port
+    /// `port`, carried out or refused (#2852), by a ReinitializeDevice or
+    /// the application's port API. Table 19-5 has no operation for it, so
+    /// the record is a GENERAL one, the table's entry for what no other
+    /// operation covers, on the port, with a comment that says what was
+    /// asked and names the SHA-256 fingerprint of each certificate in
+    /// effect after it (design note §6.10), and a Result when it was
+    /// refused. The fingerprints are read from the port's copy in effect,
+    /// never from the request or what waited: after a refusal they are
+    /// still the earlier set's. It goes through the Reporter that monitors
+    /// the port, under the port's audit policy.
+    ///
+    /// Called under the database guard, once the swap is made or
+    /// refused, with the digests the activation took for a port it
+    /// activated.
+    pub(in crate::server) fn sc_port_activation(
+        &mut self,
+        db: &mut ObjectDatabase,
+        port: ObjectIdentifier,
+        result: &Result<(), Error>,
+        in_effect: Option<&str>,
+    ) {
+        self.before_lifecycle(
+            db,
+            AuditOperation::GENERAL,
+            Some(port),
+            port.object_type(),
+            true,
+        );
+        if let Some(pending) = self.pending.as_mut() {
+            let instance = port.instance_number();
+            // Taken by the activation for a port it activated; read here
+            // for a refusal.
+            let read;
+            let in_effect = match in_effect {
+                Some(in_effect) => in_effect,
+                None => {
+                    read = super::sc_port_activation::in_effect_on(db, port);
+                    &*read
+                }
+            };
+            pending.notification.target_comment = Some(format!(
+                "BACnet/SC Network Port {instance}: activation of pending changes; {in_effect}"
+            ));
+        }
+        self.lifecycle_completed(db, result);
     }
 }

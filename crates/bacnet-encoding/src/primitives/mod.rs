@@ -151,23 +151,25 @@ pub fn decode_unsigned_u32(data: &[u8]) -> Result<u32, Error> {
 
 /// Decode a signed integer from two's-complement big-endian bytes (1-4 bytes).
 pub fn decode_signed(data: &[u8]) -> Result<i32, Error> {
-    if data.is_empty() || data.len() > 4 {
+    let Some(&first) = data.first().filter(|_| data.len() <= 4) else {
         return Err(contents_fault(
             DecodingKind::InvalidEncoding,
             "signed requires 1-4 bytes, got {}",
             data.len() as u64,
         ));
-    }
-    let sign_extend = if data[0] & 0x80 != 0 { 0xFF } else { 0x00 };
-    let mut bytes = [sign_extend; 4];
-    bytes[4 - data.len()..].copy_from_slice(data);
-    Ok(i32::from_be_bytes(bytes))
+    };
+    // The sign fills the octets the value doesn't have; each octet then
+    // shifts in below it.
+    let sign: i32 = if first & 0x80 != 0 { -1 } else { 0 };
+    Ok(data
+        .iter()
+        .fold(sign, |value, &octet| (value << 8) | i32::from(octet)))
 }
 
 #[cfg(feature = "alloc")]
 pub(crate) fn decode_signed_canonical(data: &[u8]) -> Result<i32, Error> {
-    if data.len() > 1
-        && ((data[0] == 0 && data[1] & 0x80 == 0) || (data[0] == 0xFF && data[1] & 0x80 != 0))
+    if let [first, second, ..] = *data
+        && ((first == 0 && second & 0x80 == 0) || (first == 0xFF && second & 0x80 != 0))
     {
         return Err(Error::decoding(0, "signed contains a redundant sign octet"));
     }
@@ -178,30 +180,27 @@ pub(crate) fn decode_signed_canonical(data: &[u8]) -> Result<i32, Error> {
 
 /// Decode an IEEE-754 single-precision float from 4 big-endian bytes.
 pub fn decode_real(data: &[u8]) -> Result<f32, Error> {
-    if data.len() != 4 {
+    let Ok(bytes) = <[u8; 4]>::try_from(data) else {
         return Err(contents_fault(
             DecodingKind::InvalidEncoding,
             "Real expects exactly 4 bytes, got {}",
             data.len() as u64,
         ));
-    }
-    Ok(f32::from_be_bytes([data[0], data[1], data[2], data[3]]))
+    };
+    Ok(f32::from_be_bytes(bytes))
 }
 
 // --- Double ---
 
 /// Decode an IEEE-754 double-precision float from 8 big-endian bytes.
 pub fn decode_double(data: &[u8]) -> Result<f64, Error> {
-    if data.len() != 8 {
+    let Ok(bytes) = <[u8; 8]>::try_from(data) else {
         return Err(contents_fault(
             DecodingKind::InvalidEncoding,
             "Double expects exactly 8 bytes, got {}",
             data.len() as u64,
         ));
-    }
-    let bytes: [u8; 8] = [
-        data[0], data[1], data[2], data[3], data[4], data[5], data[6], data[7],
-    ];
+    };
     Ok(f64::from_be_bytes(bytes))
 }
 
@@ -227,7 +226,7 @@ pub mod charset {
 /// [`encode_character_string_to_sink`].
 #[cfg(feature = "alloc")]
 pub fn encode_character_string(buf: &mut BytesMut, value: &str) {
-    encode_character_string_to_sink(buf, value).expect("the BytesMut sink cannot return SinkFull");
+    crate::sink::grown(encode_character_string_to_sink(buf, value));
 }
 
 /// Return the encoded length of a character string (charset byte + UTF-8
@@ -273,9 +272,8 @@ pub fn decode_character_string(data: &[u8]) -> Result<String, Error> {
     }
     // The structure is checked as the borrowed view checks it (#1778), so
     // the conversions below can't fail.
-    view::check_character_string(data)?;
-    let payload = &data[1..];
-    Ok(match data[0] {
+    let (set, payload) = view::check_character_string(data)?;
+    Ok(match set {
         charset::UCS2 => payload
             .as_chunks::<2>()
             .0
@@ -317,8 +315,7 @@ fn unknown_charset(charset: u8) -> Error {
 /// Delegates to [`encode_bit_string_to_sink`].
 #[cfg(feature = "alloc")]
 pub fn encode_bit_string(buf: &mut BytesMut, unused_bits: u8, data: &[u8]) {
-    encode_bit_string_to_sink(buf, unused_bits, data)
-        .expect("the BytesMut sink cannot return SinkFull");
+    crate::sink::grown(encode_bit_string_to_sink(buf, unused_bits, data));
 }
 
 /// Decode a bit string from content bytes.
@@ -470,10 +467,11 @@ pub fn decode_application_value(
     if tag.class == TagClass::Context {
         if tag.is_opening {
             let (_content, after) = tags::extract_context_value(data, new_offset, tag.number)?;
-            return Ok((
-                PropertyValue::ApplicationData(data[offset..after].to_vec()),
-                after,
-            ));
+            // The walk ends inside `data`, past the opening tag it began at.
+            let element = data
+                .get(offset..after)
+                .ok_or_else(|| Error::buffer_too_short(after, data.len()))?;
+            return Ok((PropertyValue::ApplicationData(element.to_vec()), after));
         }
         if tag.is_closing {
             return Err(Error::invalid_tag(offset, "unexpected closing tag"));
@@ -481,11 +479,12 @@ pub fn decode_application_value(
         let content_end = new_offset
             .checked_add(tag.length as usize)
             .ok_or_else(|| Error::decoding(new_offset, "length overflow"))?;
-        if data.len() < content_end {
+        // `content_end` is past `offset`, so only the data's end can refuse.
+        let Some(element) = data.get(offset..content_end) else {
             return Err(Error::buffer_too_short(content_end, data.len()));
-        }
+        };
         return Ok((
-            PropertyValue::ApplicationData(data[offset..content_end].to_vec()),
+            PropertyValue::ApplicationData(element.to_vec()),
             content_end,
         ));
     }
@@ -539,10 +538,11 @@ pub fn validate_application_value(data: &[u8], offset: usize) -> Result<usize, E
     let content_end = content_start
         .checked_add(tag.length as usize)
         .ok_or_else(|| Error::decoding(content_start, "length overflow"))?;
-    if content_end > data.len() {
+    // `content_end` is at or past `content_start`, so only the data's end
+    // can refuse.
+    let Some(content) = data.get(content_start..content_end) else {
         return Err(Error::buffer_too_short(content_end, data.len()));
-    }
-    let content = &data[content_start..content_end];
+    };
     if tag.number == app_tag::SIGNED {
         decode_signed_canonical(content)?;
         return Ok(content_end);
@@ -616,7 +616,7 @@ pub const MAX_TIMESTAMP_SEQUENCE_NUMBER: u64 = 65535;
 /// application-tagged `Date` / application-tagged `Time` / closing tag 2.
 #[cfg(feature = "alloc")]
 pub fn encode_timestamp_choice(buf: &mut BytesMut, ts: &BACnetTimeStamp) -> Result<(), Error> {
-    encode_timestamp_choice_to_sink(buf, ts).expect("the BytesMut sink cannot return SinkFull");
+    crate::sink::grown(encode_timestamp_choice_to_sink(buf, ts));
     Ok(())
 }
 
@@ -644,16 +644,16 @@ pub fn decode_timestamp_choice(
     if inner_tag.is_context(1) {
         let (octets, end) = tagged::decode_ctx_primitive(data, offset, 1, WHAT)?;
         let n = decode_unsigned(octets)?;
-        if n > MAX_TIMESTAMP_SEQUENCE_NUMBER {
-            return Err(DecodeError::new(
+        // The largest sequence number is the largest `u16`.
+        const { assert!(MAX_TIMESTAMP_SEQUENCE_NUMBER == u16::MAX as u64) };
+        let n = u16::try_from(n).map_err(|_| {
+            DecodeError::new(
                 DecodingKind::OutOfRange,
                 inner_pos,
                 "BACnetTimeStamp sequence-number {} exceeds 65535",
             )
             .with_value(n)
-            .into());
-        }
-        let n = u16::try_from(n).expect("BACnetTimeStamp sequence range checked above");
+        })?;
         return Ok((BACnetTimeStamp::SequenceNumber(n), end));
     }
     if inner_tag.is_opening_tag(2) {
@@ -691,8 +691,7 @@ pub fn encode_timestamp(
     tag_number: u8,
     ts: &BACnetTimeStamp,
 ) -> Result<(), Error> {
-    encode_timestamp_to_sink(buf, tag_number, ts)
-        .expect("the BytesMut sink cannot return SinkFull");
+    crate::sink::grown(encode_timestamp_to_sink(buf, tag_number, ts));
     Ok(())
 }
 

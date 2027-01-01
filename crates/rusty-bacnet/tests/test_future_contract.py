@@ -21,22 +21,26 @@ def native_future_exports(sources):
     """
     import re
 
-    methods = {}
+    methods, helpers = {}, set()
     for source in sources:
-        # Any indent, so the methods a macro generates (endpoint/builders.rs)
-        # count; the body ends at the closing brace on the fn's own indent.
+        # A plain impl's methods can be forwarded to but aren't exported.
+        for block in re.finditer(r"^(#\[pymethods\]\n)?impl\b.*?^}", source, re.M | re.S):
+            if not block.group(1):
+                helpers.update(re.findall(r"^ +fn (\w+)", block.group(), re.M))
+        # The body ends at the closing brace on the fn's own indent.
         for method in re.finditer(r"^( +)fn (\w+).*?^\1}", source, re.M | re.S):
             methods[method.group(2)] = method.group()
     native = {name for name, body in methods.items()
               if "crate::py_async::future_into_py" in body}
     forwards = {}
     for name, body in methods.items():
-        target = re.search(r"\n +self\.(\w+)\(py\)\n +}$", body)
+        target = re.search(
+            r"\n( +)self\.(\w+)\((?:py\)|\n +py,\n.*?\n\1\))\n +}$", body, re.S)
         if target:
-            forwards[name] = target.group(1)
+            forwards[name] = target.group(2)
     while resolved := {name for name, target in forwards.items() if target in native} - native:
         native.update(resolved)
-    return native
+    return native - helpers
 
 
 class NativeFutureTests(unittest.IsolatedAsyncioTestCase):
@@ -62,8 +66,8 @@ class NativeFutureTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unit_only_stop_results_are_none_without_starting(self):
         owners = (
-            ("BACnetClient", rb.BACnetClient(interface="127.0.0.1", port=0)),
-            ("BACnetServer", rb.BACnetServer(865, interface="127.0.0.1", port=0)),
+            ("BACnetClient", rb.BACnetClient.bip(interface="127.0.0.1", port=0)),
+            ("BACnetServer", rb.BACnetServer.bip(865, interface="127.0.0.1", port=0)),
             ("ScHub", rb.ScHub("127.0.0.1:0", "unused-cert", "unused-key",
                                b"\x02\x00\x00\x00\x00\x01", ca_cert="unused-ca",
                                device_uuid=b"\x01" * 16)),
@@ -73,13 +77,13 @@ class NativeFutureTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(await self.future_result(name, "stop", owner.stop()))
 
     async def test_client_native_future_and_installed_signature(self):
-        async with rb.BACnetClient(interface="127.0.0.1", port=0) as client:
+        async with rb.BACnetClient.bip(interface="127.0.0.1", port=0) as client:
             result = await self.future_result("BACnetClient", "discovered_devices", client.discovered_devices())
             self.assertEqual(result, [])
 
-    async def test_server_hub_endpoint_role_and_context_futures(self):
-        server = rb.BACnetServer(858, interface="127.0.0.1", port=0)
-        endpoint = rb.BipEndpoint(device_instance=859, interface="127.0.0.1", port=0)
+    async def test_server_hub_node_role_and_context_futures(self):
+        server = rb.BACnetServer.bip(858, interface="127.0.0.1", port=0)
+        endpoint = rb.BACnetNode.bip(device_instance=859, interface="127.0.0.1", port=0)
         hub = rb.ScHub("127.0.0.1:0", "unused-cert", "unused-key", b"\x02\x00\x00\x00\x00\x01",
                        ca_cert="unused-ca", device_uuid=b"\x01" * 16)
         try:
@@ -87,11 +91,11 @@ class NativeFutureTests(unittest.IsolatedAsyncioTestCase):
             await self.future_result("ScHub", "stop", hub.stop())
             self.assertIsNone(await self.future_result("BACnetServer", "start", server.start()))
             address = await self.future_result("BACnetServer", "local_address", server.local_address())
-            entered = await self.future_result("BipEndpoint", "__aenter__", endpoint.__aenter__())
+            entered = await self.future_result("BACnetNode", "__aenter__", endpoint.__aenter__())
             self.assertIs(entered, endpoint)
-            role = await self.future_result("BipEndpoint", "client", endpoint.client())
+            role = endpoint.client
             self.assertIsInstance(role, rb.BACnetClient)
-            owner_role = await self.future_result("BipEndpoint", "server", endpoint.server())
+            owner_role = endpoint.server
             self.assertIsInstance(owner_role, rb.BACnetServer)
             oid = rb.ObjectIdentifier(rb.ObjectType.DEVICE, 858)
             value = await self.future_result("BACnetClient", "read_property",
@@ -99,16 +103,16 @@ class NativeFutureTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsInstance(value, rb.PropertyValue)
             with self.assertRaises(ValueError):
                 await role.read_property_multiple("invalid-address", [])
-            await self.future_result("BipEndpoint", "__aexit__", endpoint.__aexit__(None, None, None))
+            await self.future_result("BACnetNode", "__aexit__", endpoint.__aexit__(None, None, None))
         finally:
             await endpoint.close()
             await server.stop()
             await hub.stop()
 
     async def test_context_and_future_resolving_to_async_iterator(self):
-        server = rb.BACnetServer(860, interface="127.0.0.1", port=0)
+        server = rb.BACnetServer.bip(860, interface="127.0.0.1", port=0)
         server.add_analog_input(1, "future-sensor", present_value=1.0)
-        client = rb.BACnetClient(interface="127.0.0.1", port=0)
+        client = rb.BACnetClient.bip(interface="127.0.0.1", port=0)
         try:
             await server.start()
             entered = await self.future_result("BACnetClient", "__aenter__", client.__aenter__())
@@ -145,7 +149,7 @@ class NativeFutureInventoryTests(unittest.TestCase):
     def test_installed_awaitables_match_native_bridge_exports(self):
         """Cross-check the native exporting method set, including special protocols.
 
-        Scope is the eight native classes using the existing Tokio Future bridge;
+        Scope is these native classes, which use the existing Tokio Future bridge;
         this is not a Rust parser or a claim that every method ran dynamically.
         """
         source = Path(__file__).resolve().parents[1] / "src"
@@ -154,10 +158,7 @@ class NativeFutureInventoryTests(unittest.TestCase):
             "BACnetServer": sorted((source / "server/server_methods").glob("*.rs")),
             "ScHub": [source / "hub.rs"],
             "CovNotificationIterator": [source / "types/cov.rs"],
-            # endpoint/builders.rs holds the methods the three owners share.
-            **{name: [source / f"endpoint/{stem}.rs", source / "endpoint/builders.rs"]
-               for name, stem in (
-                ("BipEndpoint", "bip"), ("ScEndpoint", "sc"), ("MstpEndpoint", "mstp"))},
+            "BACnetNode": [source / "node/class.rs"],
         }
         classes = installed_classes()
         for name, paths in groups.items():
@@ -201,6 +202,13 @@ class NativeFutureForwardingInventoryTests(unittest.TestCase):
     fn missing_target(&self, py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
         self.missing(py)
     }
+    fn with_arguments(&self, py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+        let key = 1;
+        self.close(
+            py,
+            key,
+        )
+    }
     fn cycle_a(&self, py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
         self.cycle_b(py)
     }
@@ -208,4 +216,25 @@ class NativeFutureForwardingInventoryTests(unittest.TestCase):
         self.cycle_a(py)
     }
 """
-        self.assertEqual(native_future_exports([source]), {"close", "exit", "forwarded_exit"})
+        self.assertEqual(native_future_exports([source]), {"close", "exit", "forwarded_exit",
+                                                           "with_arguments"})
+
+    def test_a_plain_impls_helper_is_followed_and_not_exported(self):
+        source = """
+impl Owner {
+    fn bridge(&self, py: Python<'_>, key: u8) -> PyResult<Bound<'_, PyAny>> {
+        crate::py_async::future_into_py_on_done(py, async { Ok(key) }, done)
+    }
+}
+
+#[pymethods]
+impl Owner {
+    fn read(&self, py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+        self.bridge(
+            py,
+            1,
+        )
+    }
+}
+"""
+        self.assertEqual(native_future_exports([source]), {"read"})

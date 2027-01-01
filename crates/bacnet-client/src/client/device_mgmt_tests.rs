@@ -157,7 +157,7 @@ fn time() -> Time {
 #[tokio::test(start_paused = true)]
 async fn device_mgmt_confirmed_fields_and_discovered_local_fallback() {
     for routed in [true, false] {
-        let (mut client, mut peer) = site(routed).await;
+        let (client, mut peer) = site(routed).await;
         for (state, duration, password) in [
             (EnableDisable::ENABLE, None, None),
             (EnableDisable::DISABLE, Some(0), None),
@@ -221,7 +221,7 @@ async fn device_mgmt_confirmed_fields_and_discovered_local_fallback() {
 
 #[tokio::test(start_paused = true)]
 async fn device_mgmt_confirmed_protocol_errors_and_rejects_are_preserved() {
-    let (mut client, mut peer) = site(true).await;
+    let (client, mut peer) = site(true).await;
     let to = client.resolve_device(INSTANCE).await.unwrap();
     let (result, ()) = tokio::join!(
         client.device_communication_control(&to, EnableDisable::ENABLE, None, None),
@@ -273,7 +273,7 @@ async fn device_mgmt_confirmed_protocol_errors_and_rejects_are_preserved() {
 #[tokio::test(start_paused = true)]
 async fn device_mgmt_time_services_send_once_without_reply_and_localize_known_network() {
     for mode in 0..3 {
-        let (mut client, mut peer) = site(mode != 0).await;
+        let (client, mut peer) = site(mode != 0).await;
         if mode == 2 {
             client
                 .network
@@ -331,7 +331,7 @@ async fn device_mgmt_time_services_send_once_without_reply_and_localize_known_ne
 
 #[tokio::test(start_paused = true)]
 async fn device_mgmt_unknown_device_and_invalid_time_routes_send_nothing() {
-    let (mut client, mut peer) = site(true).await;
+    let (client, mut peer) = site(true).await;
     // An instance the table doesn't hold has no station, so nothing is sent.
     assert!(client.resolve_device(INSTANCE + 1).await.is_err());
     peer.empty();
@@ -387,7 +387,7 @@ async fn over_long_or_empty_passwords_fail_before_anything_is_sent() {
         (String::new(), "omit it", true),
         (String::new(), "omit it", false),
     ] {
-        let (mut client, mut peer) = site(routed).await;
+        let (client, mut peer) = site(routed).await;
         let errors = [
             client
                 .device_communication_control(

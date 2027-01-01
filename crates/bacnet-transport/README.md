@@ -60,7 +60,7 @@ BACnet transaction.
 
 The default feature set is empty. It includes BACnet/IP UDP (`bip`), BBMD state
 and forwarding (`bbmd`), generic MS/TP (`mstp`), loopback, BVLL framing (`bvll`),
-BACnet/SC framing (`sc_frame`) and the generic WebSocket-based SC transport
+BACnet/SC framing (`sc_frame`, a re-export of `bacnet-sc-codec`) and the generic WebSocket-based SC transport
 (`sc`). The generic MS/TP and SC transports take a serial or WebSocket adapter;
 the concrete hosted adapters below are optional.
 
@@ -71,7 +71,7 @@ the concrete hosted adapters below are optional.
 | `serial` | `mstp_serial::TokioSerialPort`, and `mstp_serial::ReceiveOnlyPort` for the receive-only `mstp::monitor::MstpMonitor`; Linux also exposes kernel RS-485 direction control. |
 | `serial-gpio` | Linux GPIO character-device direction control through `mstp_serial::GpioDirectionPort`; also enables `serial`. |
 | `ethernet` | Ethernet frame codecs; `ethernet::EthernetTransport` additionally requires Linux and uses raw packet sockets. |
-| `test-support` | `mstp::monitor::script`: the scripted MS/TP line and token ring the monitor's own tests use, for tools built on the monitor. |
+| `test-support` | Test doubles, not a stable API: `test_transport::TestTransport`, the `TransportPort` the workspace's tests share, and `mstp::monitor::script`, the scripted MS/TP line and token ring for tools built on the monitor. |
 
 Selecting a feature makes its APIs available; running a concrete adapter also
 requires suitable operating-system access, configuration and, where applicable,
@@ -84,6 +84,12 @@ Its optional variants follow their feature and platform gates, and downstream
 matches need a wildcard because the enum is non-exhaustive. Use
 `port::TransportPort` for a generic transport boundary. NPDU construction,
 APDU delivery and routing between networks belong to `bacnet-network`.
+
+`link` has one spec per data link (`BipLink`, `Bip6Link` with `ipv6`,
+`ScHubLink` with `sc-tls`, `ScSocketLink`, `MstpLink`, and `Prebuilt` for a
+transport built by hand) behind the `link::LinkSpec` trait. A spec holds the
+link's settings, checks them without I/O and opens the unstarted transport
+together with its handles, so a builder can be written once for every link.
 
 ## API documentation
 

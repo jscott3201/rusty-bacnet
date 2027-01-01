@@ -42,8 +42,9 @@ async fn site() -> Site {
         .build();
     let sent = transport.sent();
     let config = ClientConfig {
-        apdu_timeout_ms: 500,
-        apdu_retries: 0,
+        requests: RequestSettings::new()
+            .with_apdu_timeout(std::time::Duration::from_millis(500))
+            .with_apdu_retries(0),
         ..ClientConfig::default()
     };
     let client = BACnetClient::start(config, transport).await.unwrap();

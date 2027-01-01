@@ -11,7 +11,7 @@ use super::direct_socket::{DirectFrame, DirectSocket};
 use super::heartbeat;
 #[cfg(feature = "sc-tls")]
 use super::npdu_admission::DirectPeer;
-use super::{CLOSE_GRACE, CLOSE_NORMAL, WebSocketPort, close_within_grace};
+use super::{CLOSE_NORMAL, WebSocketPort, close_within_grace};
 use crate::sc_frame::{
     ControlRecipient, ScFunction, ScMessage, Vmac, decode_sc_message, encode_sc_message,
     validate_control,
@@ -50,6 +50,7 @@ impl PooledDirect {
         #[cfg(feature = "sc-tls")] intake: Option<DirectIntake>,
         local_limits: (u16, u16),
         heartbeat_ms: (u64, u64),
+        disconnect_wait: std::time::Duration,
     ) -> (Self, tokio::task::JoinHandle<()>) {
         #[cfg(feature = "sc-tls")]
         let identity = ws
@@ -114,7 +115,7 @@ impl PooledDirect {
                         let sent = tokio::select! {
                             biased;
                             _ = retired.changed() => break LinkEnd::Retired,
-                            sent = tokio::time::timeout(wait, ws.send(&request)) => sent,
+                            sent = tokio::time::timeout(wait, ws.send(request.freeze())) => sent,
                         };
                         if !matches!(sent, Ok(Ok(()))) {
                             break LinkEnd::Lost;
@@ -133,13 +134,31 @@ impl PooledDirect {
                         if owner.with_current(|| request.mark_started()).is_none() {
                             break LinkEnd::Retired;
                         }
+                        // Retirement is an end in order; a send that failed
+                        // or ran out of time ends the record with an error,
+                        // as it does for an accepted connection (#2852).
+                        // The goodbye is tried either way, as it always
+                        // was: the write may have reached the peer.
                         let result = tokio::select! {
                             biased;
-                            _ = retired.changed() => Err(crate::direct_response::unavailable()),
-                            result = tokio::time::timeout(wait, ws.send(&request.bytes)) =>
-                                result.unwrap_or_else(|_| Err(crate::direct_response::unavailable())),
+                            _ = retired.changed() => None,
+                            result = tokio::time::timeout(wait, ws.send(request.bytes.clone())) =>
+                                Some(result.unwrap_or_else(|_| Err(crate::direct_response::unavailable()))),
                         };
+                        let Some(result) = result else {
+                            let _ = request
+                                .done
+                                .send(Err(crate::direct_response::unavailable()));
+                            break LinkEnd::Retired;
+                        };
+                        // The fault is recorded before the requester
+                        // hears: one that dials again on the error must
+                        // not get its new connection's commit in first,
+                        // which would end this record in order.
                         let failed = result.is_err();
+                        if failed {
+                            owner.lost(&LinkEnd::SEND_FAILED);
+                        }
                         let _ = request.done.send(result);
                         if failed {
                             break LinkEnd::Retired;
@@ -158,7 +177,11 @@ impl PooledDirect {
                             }
                             #[cfg(feature = "sc-tls")]
                             Ok(DirectFrame::NonBinary) => break LinkEnd::NonBinary,
-                            Err(_) => break LinkEnd::Lost,
+                            Err(error) => {
+                                // The record keeps how the socket failed.
+                                owner.lost(&super::ScDisconnectCause::from_error(&error));
+                                break LinkEnd::Lost;
+                            }
                         };
                         if wire.len() > usize::from(local_limits.0) {
                             continue;
@@ -196,7 +219,7 @@ impl PooledDirect {
                                     Err(None) => continue,
                                 };
                                 if !matches!(
-                                    tokio::time::timeout(wait, ws.send(&reply)).await,
+                                    tokio::time::timeout(wait, ws.send(reply)).await,
                                     Ok(Ok(()))
                                 ) {
                                     break LinkEnd::Lost;
@@ -221,7 +244,7 @@ impl PooledDirect {
                                     let mut bytes = bytes::BytesMut::new();
                                     encode_sc_message(&mut bytes, &nak);
                                     if !matches!(
-                                        tokio::time::timeout(wait, ws.send(&bytes)).await,
+                                        tokio::time::timeout(wait, ws.send(bytes.freeze())).await,
                                         Ok(Ok(()))
                                     ) {
                                         break LinkEnd::Lost;
@@ -271,7 +294,7 @@ impl PooledDirect {
                         match validate_control(&message, &wire, ControlRecipient::HubConnector) {
                             Err(Some(nak)) => {
                                 if !matches!(
-                                    tokio::time::timeout(wait, ws.send(&nak)).await,
+                                    tokio::time::timeout(wait, ws.send(nak)).await,
                                     Ok(Ok(()))
                                 ) {
                                     break LinkEnd::Lost;
@@ -293,13 +316,16 @@ impl PooledDirect {
                         };
                         let mut bytes = bytes::BytesMut::new();
                         encode_sc_message(&mut bytes, &ack);
-                        let _ = tokio::time::timeout(wait, ws.send(&bytes)).await;
+                        let _ = tokio::time::timeout(wait, ws.send(bytes.freeze())).await;
                         break LinkEnd::Answered;
                     }
                 }
             };
-            owner.retire();
-            end.say_goodbye(&ws, wait).await;
+            match end.fault() {
+                Some(cause) => owner.lost(&cause),
+                None => owner.retire(),
+            }
+            end.say_goodbye(&ws, wait, disconnect_wait).await;
         });
         (
             Self {
@@ -321,8 +347,10 @@ impl PooledDirect {
 /// the socket is dropped (Annex AB.6.2.2, #2520). Each send is bounded.
 pub(super) enum LinkEnd {
     /// This node ended it (a stop, a replacement, the idle TTL, a write
-    /// that failed or was cut short): Disconnect-Request, a wait of at most
-    /// the close grace for its answer, then close 1000.
+    /// that failed or was cut short): Disconnect-Request, a wait for its
+    /// answer, then close 1000. A worker waits at most the disconnect wait
+    /// (a stop's budget cuts it short); a dial that gives up the socket
+    /// waits at most the close grace, as a send is waiting on it.
     Retired,
     /// After answering the peer's Disconnect-Request: close 1000.
     Answered,
@@ -337,16 +365,39 @@ pub(super) enum LinkEnd {
 }
 
 impl LinkEnd {
+    /// What the connection's record says of this end (#2852): `None` for
+    /// an end in order.
+    fn fault(&self) -> Option<super::ScDisconnectCause> {
+        use super::ScDisconnectCause as Cause;
+        match self {
+            Self::Retired | Self::Answered => None,
+            Self::Unanswered => Some(Cause::HeartbeatTimeout),
+            #[cfg(feature = "sc-tls")]
+            Self::NonBinary => Some(Cause::WebSocket(
+                super::ScWebSocketErrorKind::NonBinaryFrame,
+            )),
+            // A read that failed recorded its own cause first; this is a send.
+            Self::Lost => Some(Self::SEND_FAILED),
+        }
+    }
+
+    /// The cause a record keeps for a write the socket did not take.
+    const SEND_FAILED: super::ScDisconnectCause =
+        super::ScDisconnectCause::WebSocket(super::ScWebSocketErrorKind::Send);
+
+    /// Send what this end calls for: each send within `wait`, and the
+    /// answer to a Disconnect-Request awaited at most `answer_wait`.
     pub(super) async fn say_goodbye<W: WebSocketPort>(
         self,
         ws: &DirectSocket<W>,
         wait: std::time::Duration,
+        answer_wait: std::time::Duration,
     ) {
         let status = match self {
             Self::Retired => {
                 let mut bytes = bytes::BytesMut::new();
                 encode_sc_message(&mut bytes, &disconnect_request());
-                let sent = tokio::time::timeout(wait, ws.send(&bytes)).await;
+                let sent = tokio::time::timeout(wait, ws.send(bytes.freeze())).await;
                 if matches!(sent, Ok(Ok(()))) && ws.awaits_disconnect_ack() {
                     let answered = async {
                         while let Ok(frame) = ws.next_frame().await {
@@ -355,7 +406,7 @@ impl LinkEnd {
                             }
                         }
                     };
-                    let _ = tokio::time::timeout(wait.min(CLOSE_GRACE), answered).await;
+                    let _ = tokio::time::timeout(answer_wait, answered).await;
                 }
                 Some(CLOSE_NORMAL)
             }
@@ -472,10 +523,16 @@ impl DirectPool {
         _uri: String,
         now: Instant,
     ) {
-        use super::direct_membership::{DirectMembership, DirectRole};
+        use super::direct_membership::{Claim, DirectMembership, DirectRole};
         let owner = Arc::new(DirectMembership::default());
         let member = owner
-            .reserve([1; 16], vmac, [2; 16], [0xff; 6], DirectRole::Outbound, 16)
+            .reserve(
+                Claim::unverified([1; 16], vmac),
+                [2; 16],
+                [0xff; 6],
+                DirectRole::Outbound,
+                16,
+            )
             .unwrap()
             .commit();
         self.insert(

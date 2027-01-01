@@ -24,7 +24,9 @@
 //! length in four octets, then at most 16 KiB of UTF-8. It is outside the
 //! mask, since a build that predates it would take an unknown bit as damage
 //! and fall back to the other slot; an unknown version stops the load
-//! instead.
+//! instead. Schema version 4 (#2921), the one written, puts a presence
+//! octet first: 0 for no written Description, or 1 and then the length and
+//! the text.
 
 use crate::prelude::*;
 use bacnet_encoding::constructed::{
@@ -172,10 +174,25 @@ pub(super) fn put(data: &mut Vec<u8>, settings: &LogReportingSettings, element: 
     if let Some(seconds) = settings.cov_resubscription_interval {
         data.extend_from_slice(&seconds.to_be_bytes());
     }
-    // Schema version 3, which the encoder writes for a Description.
-    if let Some(text) = &settings.description {
-        put_octets(data, text.as_bytes());
+    // Schema version 4: a presence octet, then the Description.
+    match &settings.description {
+        None => data.push(0),
+        Some(text) => {
+            data.push(1);
+            put_octets(data, text.as_bytes());
+        }
     }
+}
+
+/// Whether a Description follows the settings [`read`] reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Described {
+    /// Schema version 2: none.
+    Never,
+    /// Schema version 3: always one.
+    Always,
+    /// Schema version 4: a presence octet says.
+    Flagged,
 }
 
 /// A length, then that many octets. [`validate`] keeps every string and
@@ -185,11 +202,12 @@ fn put_octets(data: &mut Vec<u8>, octets: &[u8]) {
     data.extend_from_slice(octets);
 }
 
-/// Read the settings [`put`] wrote, and a Description after them when
-/// `described` (schema version 3); the caller validates the snapshot whole.
+/// Read the settings [`put`] wrote, or an older schema's, and the
+/// Description after them as `described` says; the caller validates the
+/// snapshot whole.
 pub(super) fn read(
     reader: &mut Reader<'_>,
-    described: bool,
+    described: Described,
 ) -> Result<LogReportingSettings, PersistenceError> {
     let mask = u16::from_be_bytes(
         reader
@@ -246,6 +264,11 @@ pub(super) fn read(
     if has(RESUBSCRIPTION) {
         settings.cov_resubscription_interval = Some(reader.u32("COV_Resubscription_Interval")?);
     }
+    let described = match described {
+        Described::Never => false,
+        Described::Always => true,
+        Described::Flagged => reader.flag("Description presence")?,
+    };
     if described {
         let octets = octets(reader, "Description", MAX_TEXT_OCTETS)?;
         settings.description = Some(

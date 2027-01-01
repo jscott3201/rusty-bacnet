@@ -1,6 +1,7 @@
 //! Reporter property projection, separated to keep audit.rs within the LOC cap.
 
 use super::*;
+use crate::host::{AuditReporterRuntime, AuditReporterState};
 
 impl BACnetObject for AuditReporterObject {
     crate::traits::no_event_standing!();
@@ -23,8 +24,8 @@ impl BACnetObject for AuditReporterObject {
 
     fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]> {
         reporter_metadata::effective_properties(
-            self.configuration_internal().monitored_objects.is_some(),
-            self.configuration_internal().maximum_send_delay.is_some(),
+            self.configuration().monitored_objects.is_some(),
+            self.configuration().maximum_send_delay.is_some(),
         )
     }
 
@@ -34,7 +35,7 @@ impl BACnetObject for AuditReporterObject {
         array_index: Option<u32>,
     ) -> Result<PropertyValue, Error> {
         crate::property_metadata::check_read_array_index(self, property, array_index)?;
-        let configuration = self.configuration_internal();
+        let configuration = self.configuration();
         match property {
             p if p == PropertyIdentifier::OBJECT_IDENTIFIER => {
                 Ok(PropertyValue::ObjectIdentifier(self.oid))

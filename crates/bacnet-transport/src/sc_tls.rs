@@ -35,6 +35,19 @@ mod tls_config;
 pub use tls_config::ScNodeTlsConfig;
 mod acceptance;
 pub use acceptance::{ScChainAcceptance, ScChainRefusal};
+mod port_certificates;
+mod port_tls;
+mod port_to_dial;
+mod signing_request;
+pub use port_certificates::{
+    ScPortCertificateCandidate, ScPortCertificateFault, ScPortCertificateFile,
+    ScPortCertificateUse, ScPortCertificates, certificate_sha256, is_port_certificate,
+};
+pub use port_tls::ScPortTls;
+pub(crate) use port_tls::{BuiltWith, PortTrust};
+pub use port_to_dial::ScPortToDial;
+pub(crate) use port_to_dial::port_request;
+pub use signing_request::ScSigningRequestError;
 // The policy types live in `sc`, which builds without `sc-tls`.
 pub use crate::sc::{
     MAX_OID_TEXT, MAX_PRESENTED, ScAuthenticationCertificateFault, ScAuthenticationFailure,
@@ -67,6 +80,7 @@ use tokio_tungstenite::tungstenite::Error as TungsteniteError;
 use tokio_tungstenite::tungstenite::Message;
 
 use bacnet_types::error::Error;
+use bytes::Bytes;
 
 use crate::sc::{ScConnectError, ScDialStage, ScWebSocketErrorKind, WebSocketPort};
 use crate::sc_frame::{BACNET_SC_DIRECT_SUBPROTOCOL, BACNET_SC_HUB_SUBPROTOCOL};
@@ -95,6 +109,9 @@ pub struct TlsWebSocket {
     peer_info: std::sync::Arc<ScTlsPeerInfo>,
     pub(crate) peer_address: std::net::SocketAddr,
     link_tls: crate::sc::ScLinkTls,
+    /// The port configuration a direct dial was made through, which its
+    /// registry admits it by (#2852); `None` for every other socket.
+    pub(crate) port_trust: Option<PortTrust>,
     write: Mutex<futures_util::stream::SplitSink<WsStream, Message>>,
     read: Mutex<futures_util::stream::SplitStream<WsStream>>,
 }
@@ -223,19 +240,32 @@ impl TlsWebSocket {
         .await;
         let tls_stream = result.map_err(|e| {
             let tls = tls_failure::classify_dial(&e, local, observed.chain.is_some());
+            let untrusted_peer = observed.chain.map(|chain| {
+                std::sync::Arc::new(ScUntrustedPeerInfo::new(
+                    peer_address,
+                    intended_server_name.clone(),
+                    chain,
+                ))
+            });
+            // The names the refused leaf carries, as already read for the
+            // error's evidence; none when it was not seen or not read.
+            let leaf_names = untrusted_peer
+                .as_deref()
+                .and_then(|peer| peer.certificates().first())
+                .and_then(ScPeerCertificate::metadata)
+                .map(ScCertificateMetadata::subject_alt_names);
             // A refusal one of this end's settings made names the setting.
-            let detail = tls_failure::dial_detail(tls, &e, hub.as_ref().map(|hub| hub.name_check));
+            let detail = tls_failure::dial_detail(
+                tls,
+                &e,
+                hub.as_ref().map(|hub| hub.name_check),
+                leaf_names,
+            );
             ScConnectError::WebSocket {
                 http_status: None,
                 close_status: None,
                 tls,
-                untrusted_peer: observed.chain.map(|chain| {
-                    std::sync::Arc::new(ScUntrustedPeerInfo::new(
-                        peer_address,
-                        intended_server_name.clone(),
-                        chain,
-                    ))
-                }),
+                untrusted_peer,
                 kind: ScWebSocketErrorKind::TlsHandshake,
                 message: format!("WebSocket TLS handshake with {addr} failed: {detail}"),
             }
@@ -292,7 +322,7 @@ impl TlsWebSocket {
                 request,
                 tls_stream,
                 // Public local capacities remain mutable u16 values. The adapter
-                // bounds its first Vec copy; protocol layers apply current limits.
+                // bounds each received message; protocol layers apply current limits.
                 Some(crate::sc_limits::websocket(u16::MAX as usize)),
             )
         })
@@ -311,6 +341,7 @@ impl TlsWebSocket {
             peer_info,
             peer_address,
             link_tls,
+            port_trust: None,
             write: Mutex::new(write),
             read: Mutex::new(read),
         })
@@ -333,7 +364,7 @@ where
 {
     use crate::sc::direct_socket::DirectFrame;
     match read.next().await {
-        Some(Ok(Message::Binary(data))) => Ok(DirectFrame::Binary(data.to_vec())),
+        Some(Ok(Message::Binary(data))) => Ok(DirectFrame::Binary(data)),
         Some(Ok(Message::Ping(_) | Message::Pong(_))) => Ok(DirectFrame::Control),
         // The caller answers it with a 1003 close (Annex AB.7.5.3, #2520).
         Some(Ok(Message::Text(_) | Message::Frame(_))) => Ok(DirectFrame::NonBinary),
@@ -419,21 +450,18 @@ fn tls_server_name_from_uri(
 }
 
 impl WebSocketPort for TlsWebSocket {
-    async fn send(&self, data: &[u8]) -> Result<(), Error> {
+    async fn send(&self, data: Bytes) -> Result<(), Error> {
         let mut write = self.write.lock().await;
-        write
-            .send(Message::Binary(data.to_vec().into()))
-            .await
-            .map_err(|e| {
-                ScConnectError::websocket(
-                    ScWebSocketErrorKind::Send,
-                    format!("WebSocket send failed: {e}"),
-                )
-                .into_bacnet_error()
-            })
+        write.send(Message::Binary(data)).await.map_err(|e| {
+            ScConnectError::websocket(
+                ScWebSocketErrorKind::Send,
+                format!("WebSocket send failed: {e}"),
+            )
+            .into_bacnet_error()
+        })
     }
 
-    async fn recv(&self) -> Result<Vec<u8>, Error> {
+    async fn recv(&self) -> Result<Bytes, Error> {
         loop {
             // Read one message under the read lock, then drop it before
             // acquiring write (avoids read→write lock ordering deadlock).
@@ -442,7 +470,7 @@ impl WebSocketPort for TlsWebSocket {
                 read.next().await
             };
             match msg {
-                Some(Ok(Message::Binary(data))) => return Ok(data.to_vec()),
+                Some(Ok(Message::Binary(data))) => return Ok(data),
                 Some(Ok(Message::Close(frame))) => return Err(closed_by_peer(frame)),
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {
                     continue;

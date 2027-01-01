@@ -23,7 +23,6 @@ use crate::server::{
 };
 
 /// AtomicReadFile as the dispatcher answers it, within `budget`.
-#[doc(hidden)]
 pub fn handle_atomic_read_file_configured(
     db: &ObjectDatabase,
     service_data: &[u8],
@@ -39,7 +38,6 @@ pub fn handle_atomic_read_file_configured(
 }
 
 /// AtomicWriteFile as the dispatcher answers it, within `budget`.
-#[doc(hidden)]
 pub fn handle_atomic_write_file_configured(
     db: &mut ObjectDatabase,
     service_data: &[u8],
@@ -60,7 +58,6 @@ pub fn handle_atomic_write_file_configured(
 /// the dispatcher charges it to the request's. With no Device view, a
 /// built-in Device's COV subscription lists read as the object holds them,
 /// empty.
-#[doc(hidden)]
 pub fn handle_read_range_configured(
     db: &ObjectDatabase,
     service_data: &[u8],
@@ -80,7 +77,6 @@ pub fn handle_read_range_configured(
 /// request has passed the dispatcher's first check. The request has no
 /// parameters, so this entry takes no request octets: the dispatcher's
 /// refusal of a request that carries any is not run here.
-#[doc(hidden)]
 pub fn handle_get_alarm_summary_configured(
     db: &ObjectDatabase,
     buf: &mut BytesMut,
@@ -94,7 +90,6 @@ pub fn handle_get_alarm_summary_configured(
 }
 
 /// GetEnrollmentSummary as the dispatcher answers it, within `budget`.
-#[doc(hidden)]
 pub fn handle_get_enrollment_summary_configured(
     db: &ObjectDatabase,
     service_data: &[u8],

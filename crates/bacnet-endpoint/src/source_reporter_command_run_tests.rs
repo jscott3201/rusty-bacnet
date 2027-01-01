@@ -3,7 +3,8 @@
 //! leave a wrapped Command or Channel busy.
 use super::*;
 use bacnet_objects::channel::ChannelObject;
-use bacnet_objects::command::{CommandObject, WriteFailure};
+use bacnet_objects::command::CommandObject;
+use bacnet_objects::host::WriteFailure;
 use bacnet_types::constructed::{
     BACnetActionCommand, BACnetActionList, BACnetDeviceObjectPropertyReference,
 };
@@ -19,10 +20,8 @@ fn channel_run_hooks_survive_wrapping() {
         )])
         .unwrap();
     let mut object: Box<dyn BACnetObject> = Box::new(channel);
-    let owner = bacnet_objects::database::AuditOwnership::for_source(
-        oid(ObjectType::DEVICE, 123),
-        selected(),
-    );
+    let owner =
+        bacnet_objects::host::AuditOwnership::for_source(oid(ObjectType::DEVICE, 123), selected());
     source_reporter::install(
         &mut object,
         &owner,
@@ -82,10 +81,8 @@ fn command_run_hooks_and_property_cov_admission_survive_wrapping() {
         }])
         .unwrap();
     let mut object: Box<dyn BACnetObject> = Box::new(command);
-    let owner = bacnet_objects::database::AuditOwnership::for_source(
-        oid(ObjectType::DEVICE, 123),
-        selected(),
-    );
+    let owner =
+        bacnet_objects::host::AuditOwnership::for_source(oid(ObjectType::DEVICE, 123), selected());
     source_reporter::install(
         &mut object,
         &owner,

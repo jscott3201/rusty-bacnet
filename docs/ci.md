@@ -22,10 +22,10 @@ only when every job under it did (see [Merge evidence](#merge-evidence)).
 
 | Job | PR to `dev` | PR to `main` | Push to `dev` (merge) | Push to `main`, `v*` tag, weekly, manual |
 | --- | --- | --- | --- | --- |
-| Lint: rustfmt, 700-LOC cap, the lock-poison policy, no-secret scan, script regressions, the `named_codes!` copies, changelog fragments, the [tool pins](#tool-pins), the [fuzz crates' lockfiles](#fuzzing) | ✓ | ✓ | ✓ | ✓ |
-| Clippy and rustdoc, warnings denied: every feature, PyO3 crate, `bacnet-cli` without default features, each published crate with default features for Linux, Windows and macOS, the `no_std` crates on bare-metal targets and their `alloc` tests on the host; the every-feature and PyO3 rustdoc runs include private items. The workspace runs include the [samples](#samples). Also the [firmware link test](#firmware-link-test): the MS/TP, B/IP and MS/TP device images built without an allocator, and the APDU, objects, reporting, points and enrollment images with one, checked against their size budgets | ✓ | ✓ | ✓ | ✓ |
-| Test: Linux, every feature (`LINUX_FEATURES`); also the [`no_std` crates](#no_std-checks)' tests and doctests with `alloc` and without `std`, and their tests without either | ✓ | ✓ | ✓ | ✓ |
-| Python bindings: `maturin develop` (maturin at its [pinned](#tool-pins) version), then `python -m unittest discover -s crates/rusty-bacnet/tests`, the website's sample tests (`python -m unittest discover -s website/tests/python`: the loopback lab, and the CLI samples on the pages run against it with a debug `bacnet-cli` build; the root README's samples too (#2105): its quickstart server runs, its Python programs and CLI lines run against it, its MCP host configuration is parsed, its Rust blocks must match the `readme_*` Cargo examples that clippy compiles, and its dependency table must name published crates at the release; the step sets `BACNET_LAB_EXPECTED_VERSION` to the workspace version, since the lab otherwise expects the site's release and the wheel under test can be ahead of it) and the crate's Rust tests (`cargo nextest run -p rusty-bacnet`) | ✓ | ✓ | ✓ | ✓ |
+| Lint: rustfmt, 700-LOC cap, the lock-poison policy, the [test binaries](#test-binaries), no-secret scan, script regressions, the `named_codes!` copies, changelog fragments, the [tool pins](#tool-pins), the [fuzz crates' lockfiles](#fuzzing), [unused dependencies](#unused-dependencies) | ✓ | ✓ | ✓ | ✓ |
+| Clippy and rustdoc, warnings denied, in three jobs side by side (Clippy; Clippy (each published crate); Portable crates and firmware): every feature, PyO3 crate, `bacnet-cli` without default features, each published crate with default features for Linux, Windows and macOS, the `no_std` crates on bare-metal targets and on `wasm32-unknown-unknown` (with the `std` builds of the codec, object and device-core crates there too, and the portable crates' tests run on `wasm32-wasip1`) and their `alloc` tests on the host; the every-feature and PyO3 rustdoc runs include private items. The workspace runs include the [samples](#samples). Also the [firmware link test](#firmware-link-test): the MS/TP, B/IP and MS/TP device images built without an allocator, and the APDU, objects, reporting, points and enrollment images with one, checked against their size budgets | ✓ | ✓ | ✓ | ✓ |
+| Test: Linux, every feature (`LINUX_FEATURES`); in a second job, `bacnet-server`'s certificate File tests without `sc-tls`, `bacnet-cli` with default and with no features, and the [`no_std` crates](#no_std-checks)' tests and doctests with `alloc` and without `std`, and their tests without either | ✓ | ✓ | ✓ | ✓ |
+| Python bindings: `maturin develop` (maturin at its [pinned](#tool-pins) version), then `python scripts/ci/run-python-tests.py crates/rusty-bacnet/tests` (the unittest suite, its modules in parallel), on Linux `python -m mypy.stubtest rusty_bacnet` against the hand-written stub with `crates/rusty-bacnet/stubtest-allowlist.txt` (#2930; mypy pinned by sha256 in `crates/rusty-bacnet/stubtest-requirements.txt`), the website's sample tests (`python -m unittest discover -s website/tests/python`: the loopback lab, and the CLI samples on the pages run against it with a debug `bacnet-cli` build; the root README's samples too (#2105): its quickstart server runs, its Python programs and CLI lines run against it, its MCP host configuration is parsed, its Rust blocks must match the `readme_*` Cargo examples that clippy compiles, and its dependency table must name published crates at the release; the step sets `BACNET_LAB_EXPECTED_VERSION` to the workspace version, since the lab otherwise expects the site's release and the wheel under test can be ahead of it) and the crate's Rust tests (`cargo nextest run -p rusty-bacnet`) | ✓ | ✓ | ✓ | ✓ |
 | MSRV (`RUST_MSRV` in [`.github/ci-pins.env`](../.github/ci-pins.env)), Linux native (`check-msrv.sh --linux-native`), the `no_std` builds included |  | ✓ |  | ✓ |
 | Cargo Audit + Cargo Deny |  | ✓ |  | ✓ |
 | **CI OK**: fails if any job above failed | ✓ | ✓ | ✓ | ✓ |
@@ -36,7 +36,10 @@ only when every job under it did (see [Merge evidence](#merge-evidence)).
 when their tier skips them; a skipped Lean job fails it.
 [`docs-pages.yml`](../.github/workflows/docs-pages.yml) validates the website
 (Astro checks, unit tests, production build and Chromium tests) on PRs that
-change `website/**`.
+change `website/**`, the workflow itself, the Python stub
+(`crates/rusty-bacnet/rusty_bacnet.pyi`), the root `Cargo.toml` or a crate's, or
+a firmware budget file (`firmware/link/*-budget.toml`). Its aggregate check is
+`Docs validation`.
 
 Merge pushes to `dev` run the Lean jobs, for two reasons (#904), unless
 the merge could have been a fast-forward, so the PR's runs tested its tree
@@ -64,27 +67,39 @@ The weekly scheduled run checks the default branch (`dev`) with the Heavy jobs
 too.
 
 Rust caches are keyed per job on the toolchain, `Cargo.lock`, the manifests,
-and, for Clippy and Test, `LINUX_FEATURES` (Clippy also on
-`DEFAULT_FEATURES_TARGETS`, `NO_STD_TARGETS` and `FIRMWARE_TARGETS`). Only a job that succeeded
+and, for Clippy and Test (Linux, full features), `LINUX_FEATURES`. Clippy (each
+published crate), Portable crates and firmware, and Test (Linux, other feature
+sets) keep none (see [Caches](#caches)). Only a job that succeeded
 on `dev` saves its cache, so a failed or cancelled run can't leave a partial
 cache that later runs restore by exact key. The MSRV job's cache comes from the weekly run, the Heavy run on
 `dev`. A new push to a PR cancels its superseded run.
 
 The workflow sets `CARGO_INCREMENTAL=0` and drops native debug info from dev and
 test builds (`CARGO_PROFILE_{DEV,TEST}_DEBUG=0`) to cut codegen, link time and
-cache size. Optimization level, debug assertions, overflow checks and test
-selection keep their defaults, and there is no `RUSTFLAGS=-Dwarnings`: per-rule
-severity lives in `[workspace.lints]`.
+cache size. Debug assertions, overflow checks and test selection keep their
+defaults. So does the optimization level, except that `Cargo.toml` builds
+`bacnet-ops` at level 1 for tests (#3323). The `bacnet-cli` and `bacnet-mcp`
+tests of the [stack guard](#native-tests-macos-and-windows) therefore run an
+optimized `bacnet-ops`, which took 7 to 14 KiB less of the guard's 1,024 KiB in
+six CLI tests (December 2026, Linux on aarch64). There is no
+`RUSTFLAGS=-Dwarnings`: per-rule severity lives in `[workspace.lints]`.
 
 Tests run with [cargo-nextest](https://nexte.st), which gives each test its
 own process. Its settings live in [`.config/nextest.toml`](../.config/nextest.toml);
 CI uses the `ci` profile, and nextest does not run doctests, so a separate
-`cargo test --doc` step covers them. The tests that take 3.5 s or more have a
-`priority` there, so they start first instead of running alone at the end; the
-file says how to refresh that list. The Linux test commands are below, with
+`cargo test --doc` step covers them. The every-feature tests and doctests are
+one job, Test (Linux, full features); the other feature sets, whose builds it
+can't share, are another, Test (Linux, other feature sets), so neither waits
+for the other. The `ci` profile lets tests that mostly wait on real timers and
+sockets overlap: it counts in quarters of a core (`test-threads = 16` for four
+cores), and a crate full of waiting tests takes fewer quarters a test than the
+rest. On a machine with another number of cores, set `NEXTEST_TEST_THREADS` to
+four times that with this profile, as the macOS jobs do. Without the profile,
+nextest runs one test per core. The Linux test commands are below, with
 `$LINUX_FEATURES` as set in `ci.yml`: every optional feature that builds on
 Linux, including per-crate ones such as `bacnet-endpoint/sc-tls` and
-`bacnet-cli/pcap`. Then come the `bacnet-cli` tests with default features,
+`bacnet-cli/pcap`. Then come the tests of `bacnet-server` that exist only without
+`sc-tls`, the `bacnet-cli` tests with default features,
 because a few exist only when `sc-tls` or `pcap` is off, and with no default
 features, the lean CLI without the TUI (`tui` is a default feature since
 #974), whose own tests cover plain `bacnet` and `bacnet tui` without it.
@@ -100,18 +115,24 @@ compile, which the runs before leave out (see
 ```bash
 cargo nextest run --workspace --exclude rusty-bacnet --locked --features "$LINUX_FEATURES" --profile ci
 cargo test --doc --workspace --exclude rusty-bacnet --locked --features "$LINUX_FEATURES"
+cargo nextest run -p bacnet-server --lib --locked --profile ci -E 'test(/files_unjudged/)'
 cargo nextest run -p bacnet-cli --locked --profile ci
 cargo nextest run -p bacnet-cli --no-default-features --locked --profile ci
-cargo nextest run -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple --locked --profile ci
-cargo nextest run -p bacnet-objects -p bacnet-device-core -p firmware-link --no-default-features --features alloc,firmware-link/reporting --locked --profile ci
+cargo nextest run -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-objects/zone-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple,bacnet-device-core/event-reporting,bacnet-device-core/event-enrollment,bacnet-device-core/zone-writes --locked --profile ci
+cargo nextest run -p bacnet-objects -p bacnet-device-core -p firmware-link --no-default-features --features alloc,firmware-link/reporting,firmware-link/points --locked --profile ci
 cargo nextest run -p firmware-link --no-default-features --features alloc,firmware-link/enrollment --locked --profile ci
-cargo test --doc -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple --locked
+cargo test --doc -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-objects/zone-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple,bacnet-device-core/event-reporting,bacnet-device-core/event-enrollment,bacnet-device-core/zone-writes --locked
 cargo nextest run -p bacnet-types -p bacnet-encoding -p bacnet-services --no-default-features --locked --profile ci
 cargo test --doc -p bacnet-types -p bacnet-encoding -p bacnet-services --no-default-features --locked
 ```
 
 The Python job builds the PyO3 extension in debug mode into a fresh venv with
-Ubuntu 24.04's own Python (3.12) and runs the unittest suite. The SC tests
+Ubuntu 24.04's own Python (3.12) and runs the unittest suite through
+[`scripts/ci/run-python-tests.py`](../scripts/ci/run-python-tests.py), which
+runs each test module in a process of its own, two per CPU at a time. The tests
+mostly wait on sockets and timeouts: in December 2026 the suite took about 8
+minutes in one process and about 1.5 in parallel on four CPUs. A module must
+therefore not claim a fixed port or path that another module uses. The SC tests
 generate certificates with the `openssl` CLI. Cargo Deny covers the bindings'
 dependencies too; only `bacnet-benchmarks` is excluded.
 
@@ -128,9 +149,27 @@ on the venv from the maturin step. Tests that call into Python start the
 interpreter with `Python::initialize()` first, since nothing enables pyo3's
 `auto-initialize`.
 
-Use cargo-nextest 0.9.145 or later locally. Older releases on macOS could
-mark unrelated passing tests as leaky (#751), and the configuration warns
-about them.
+The configuration needs cargo-nextest 0.9.151 or later and stops an older one:
+before that, a test in a test group could be left out of a run without a
+word when the `ci` profile's thread counts held it back.
+
+### Test binaries
+
+`bacnet-cli`, `bacnet-endpoint` and `bacnet-integration-tests` build their
+integration tests as one binary each, `tests/all.rs`, with
+`autotests = false` in the manifest. Cargo's default is a binary per file, and
+each of those compiles the async stack it uses again and links all of it. In
+December 2026 these three crates' files took over half the CPU time of the
+workspace's test build; merged, the build does 27% less work and runs the same
+tests. nextest still gives each test a process of its own.
+
+- A new `tests/<name>.rs` goes in the crate's `tests/all.rs`. Lint fails when
+  one is missing ([`check-test-modules.py`](../scripts/ci/check-test-modules.py)).
+- Inside a test file, name a sibling module with `super::`, not `crate::`.
+- To run one file's tests:
+  `cargo nextest run -p bacnet-cli --test all cli_routed::`.
+- A file with its own `required-features` keeps a `[[test]]` of its own, as
+  `bacnet-endpoint`'s `sc_port_store` does.
 
 ### Skipping identical merge runs
 
@@ -199,13 +238,47 @@ them; `-p` picks one, as in `cargo run -p whois-scan -- --help`. A sample
 inherits the workspace's license, which Cargo Deny checks for every member,
 but not `[workspace.lints]`, since samples print to the terminal.
 
+### Unused dependencies
+
+The Lint job runs [cargo-machete](https://github.com/bnjbvr/cargo-machete),
+at the version `.github/ci-pins.env` pins, from the repository root (#2925).
+It walks every package below the root, the fuzz crates and
+`benchmarks/counts` included, and fails when a `[dependencies]` entry names a
+crate that no source file of its package mentions. It runs without
+`--with-metadata`, which resolves each package and can rewrite its lock
+file, so it reads the manifests alone: it doesn't check `[dev-dependencies]`
+or target-specific tables, and it looks for each crate under its package
+name with dashes turned into underscores. Those are left to review.
+
+A crate named only to turn on one of its features goes in its package's
+ignore list, with a comment saying why. `bacnet-cli` names `crossterm` only
+for `event-stream`, and its code reaches the crate as `ratatui::crossterm`:
+
+```toml
+[package.metadata.cargo-machete]
+ignored = ["crossterm"]
+```
+
+A `[dependencies]` entry whose library name differs from its package name
+would be reported while in use: for example `rustls-webpki`, whose library
+is `webpki` (here only a dev-dependency, which the check skips). List such
+a crate under `[package.metadata.cargo-machete.renamed]` rather than
+ignoring it, so the check still fails once the code stops using it.
+
+The members take a dependency that `[workspace.dependencies]` lists from
+there (`workspace = true`), adding features on the edge. A member can't turn
+back on default features that the entry turns off, so it names the ones it
+needs (`std`, usually). The [samples](#samples) are the exception: each
+names its own path dependencies and versions.
+
 ### `no_std` checks
 
 `bacnet-types`, `bacnet-encoding` and `bacnet-services` build without `std`
 when `alloc` replaces their default `std` feature, and without an allocator
 when neither is on (#1614). `bacnet-objects` builds without `std` with
 `alloc` (#1615), on targets with atomic compare-and-swap (so not
-`thumbv6m-none-eabi`); it has no build without an allocator. The MS/TP and B/IP
+`thumbv6m-none-eabi`); it has no build without an allocator. `bacnet-sc-codec`
+never uses `std` and always needs an allocator. The MS/TP and B/IP
 crates (`bacnet-mstp-codec`, `bacnet-mstp-core`, `bacnet-bip-codec` and
 `bacnet-bip-core`), the router core (`bacnet-router-core`), the cores'
 time type (`bacnet-time`) and the network-layer vocabulary (`bacnet-npdu`)
@@ -214,11 +287,13 @@ proves all of that; each check covers a part.
 
 | Check | Job | What it shows |
 | --- | --- | --- |
-| `scripts/ci/check-no-std.sh` | Clippy, `NO_STD_TARGETS` | Each crate and feature set compiles clean under clippy on `thumbv6m-none-eabi`, `thumbv7em-none-eabihf` and `riscv32imac-unknown-none-elf`, with nothing skipped but `bacnet-objects` and `bacnet-device-core` on `thumbv6m-none-eabi` (they need atomic compare-and-swap, #1615, #2178), and no package in its graph turns `std` on or is `tracing`, `tokio` or `socket2`. Nor does the crate choose atomics for the firmware: its own graph holds no `portable-atomic` or `critical-section`, and no `bytes` with `extra-platforms` |
-| `scripts/ci/check-default-features.sh` | Clippy | Clippy and rustdoc, private items included, for the three crates with `alloc` and without `std`, and without either, and for `bacnet-objects` and `bacnet-device-core` with `alloc`, on Linux, Windows and macOS. For `bacnet-objects` that is with its capability features off, then clippy on all targets with each off alone (#2215); for `bacnet-device-core`, on all targets with `structured-writes` off (#2210), then with `cov-multiple` alone (#2320) |
+| `scripts/ci/check-no-std.sh` | Portable crates and firmware, `NO_STD_TARGETS` | Each crate and feature set compiles clean under clippy on `thumbv6m-none-eabi`, `thumbv7em-none-eabihf` and `riscv32imac-unknown-none-elf`, with nothing skipped but `bacnet-objects` and `bacnet-device-core` on `thumbv6m-none-eabi` (they need atomic compare-and-swap, #1615, #2178), and no package in its graph turns `std` on or is `tracing`, `tokio` or `socket2`. Nor does the crate choose atomics for the firmware: its own graph holds no `portable-atomic` or `critical-section`, and no `bytes` with `extra-platforms` |
+| `scripts/ci/check-wasm.sh` | Portable crates and firmware, `WASM_TARGETS` | The same crates and feature sets compile clean under clippy on `wasm32-unknown-unknown`, and so do the `std` builds of `bacnet-time`, `bacnet-types`, `bacnet-encoding`, `bacnet-services`, `bacnet-objects` and `bacnet-device-core`, which no bare-metal build compiles, `bacnet-ops-core` (frame decode, value formatter and grammar; `std` only), and the unpublished `bacnet-mstp-sim` (#2995). No build's graph chooses for the program that links it: no `getrandom` with its `wasm_js` feature (or 0.2's `js`), no `wasm-bindgen` or `js-sys`, and none of the atomics choices above. The script names the crates that don't build there yet (`not_yet`), with the reason: `bacnet-transport` (Tokio's `net`, `socket2`, `getrandom`) and the crates above it. Before it builds anything it fails when `check-no-std.sh` has a line it lacks (features in any order, a trailing comment allowed), so a new portable crate is checked on both, and when a published crate from `cargo metadata` is in neither `checks` nor `not_yet`, or in both |
+| `scripts/ci/test-wasm.sh` | Portable crates and firmware | The tests of 13 portable crates give the same answers on 32-bit WebAssembly (`wasm32-wasip1`, whose `std` can print and read files, under Node's WASI). It leaves out `bacnet-objects`, whose tests start threads and write temporary files, `bacnet-mstp-sim`, whose tests bring in `bacnet-transport`, and the few tests of files and of going on after a panic. nextest runs each test in a process of its own, because a panic ends the program there. Needs Node 24: Node 22 crashes on some of the tests |
+| `scripts/ci/check-default-features.sh` | Clippy (each published crate) | Clippy and rustdoc, private items included, for the three crates with `alloc` and without `std`, and without either, and for `bacnet-objects` and `bacnet-device-core` with `alloc`, on Linux, Windows and macOS. For `bacnet-objects` that is with its capability features off, then clippy on all targets with each off alone (#2215); for `bacnet-device-core`, on all targets with `structured-writes` off (#2210), then with `cov-multiple` alone (#2320) |
 | `cargo clippy -p bacnet-types -p bacnet-encoding -p bacnet-services [-p bacnet-objects -p bacnet-device-core --features alloc,<capabilities>] --no-default-features --all-targets` | Clippy | The tests with `alloc` and without `std` (the three crates, `bacnet-objects` with its capability features on, and `bacnet-device-core` with `structured-writes` and `cov-multiple` on), and the three crates' tests without either, which the Test job runs, are lint-clean too |
-| The `alloc` tests and doctests | Test | The three crates', `bacnet-objects`' and `bacnet-device-core`'s tests and doctests with `alloc` and without `std`: the code a bare-metal build compiles. The tests link `std`; `check-no-std.sh` shows the code needs none. `bacnet-objects`' and `bacnet-device-core`'s tests run twice: with their capability features and `structured-writes` on, then with them all off, as the objects image builds it, in the step "bacnet-objects and bacnet-device-core tests (alloc, capability features and structured-writes off)" (#2215, #2210). The enrollment image's scenario runs once more as that image builds it, with `event-enrollment` on, in the step "firmware-link enrollment scenario (as its image builds it)" (#2319) |
-| The allocation-free tests | Test | The three crates' tests without `alloc` either, including `bacnet-services/tests/no_alloc_subset.rs`, which runs Who-Is, I-Am and ReadProperty through the APDU header under a counting allocator and finds no allocation, and their doctests, whose examples write to sinks (#1779) |
+| The `alloc` tests and doctests | Test (Linux, other feature sets) | The three crates', `bacnet-objects`' and `bacnet-device-core`'s tests and doctests with `alloc` and without `std`: the code a bare-metal build compiles. The tests link `std`; `check-no-std.sh` shows the code needs none. `bacnet-objects`' and `bacnet-device-core`'s tests run twice: with their capability features and `structured-writes` on, then with them all off, as the objects image builds it, in the step "bacnet-objects and bacnet-device-core tests (alloc, capability features and structured-writes off)" (#2215, #2210). The enrollment image's scenario runs once more as that image builds it, with `event-enrollment` on, in the step "firmware-link enrollment scenario (as its image builds it)" (#2319) |
+| The allocation-free tests | Test (Linux, other feature sets) | The three crates' tests without `alloc` either, including `bacnet-services/tests/no_alloc_subset.rs`, which runs Who-Is, I-Am and ReadProperty through the APDU header under a counting allocator and finds no allocation, and their doctests, whose examples write to sinks (#1779) |
 | `scripts/ci/check-msrv.sh` | MSRV | The three crates, `bacnet-objects` and `bacnet-device-core` with `alloc` and without `std` build at the MSRV, in a run of their own, since the hosted crates turn `std` back on in the main run |
 | [Firmware link test](#firmware-link-test) | Clippy, `FIRMWARE_TARGETS` | The MS/TP and B/IP stacks, and an MS/TP device with its application layer, link into bare-metal images with no allocator, and `bacnet-encoding` and `bacnet-services` into one with an allocator, and `bacnet-device-core` over `bacnet-objects` into another, with its COV table into a third, each within its size budget |
 
@@ -260,10 +335,14 @@ test and the harness's target table both generalised.
 rustup target add thumbv6m-none-eabi thumbv7em-none-eabihf riscv32imac-unknown-none-elf
 bash scripts/ci/check-no-std.sh                       # every default target
 bash scripts/ci/check-no-std.sh thumbv6m-none-eabi    # one
-cargo nextest run -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple --locked
-cargo nextest run -p bacnet-objects -p bacnet-device-core -p firmware-link --no-default-features --features alloc,firmware-link/reporting --locked
+rustup target add wasm32-unknown-unknown
+bash scripts/ci/check-wasm.sh                         # wasm32-unknown-unknown
+rustup target add wasm32-wasip1
+bash scripts/ci/test-wasm.sh                          # needs Node 24 and cargo-nextest
+cargo nextest run -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-objects/zone-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple,bacnet-device-core/event-reporting,bacnet-device-core/event-enrollment,bacnet-device-core/zone-writes --locked
+cargo nextest run -p bacnet-objects -p bacnet-device-core -p firmware-link --no-default-features --features alloc,firmware-link/reporting,firmware-link/points --locked
 cargo nextest run -p firmware-link --no-default-features --features alloc,firmware-link/enrollment --locked
-cargo test --doc -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple --locked
+cargo test --doc -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-objects/zone-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple,bacnet-device-core/event-reporting,bacnet-device-core/event-enrollment,bacnet-device-core/zone-writes --locked
 cargo nextest run -p bacnet-types -p bacnet-encoding -p bacnet-services --no-default-features --locked
 cargo test --doc -p bacnet-types -p bacnet-encoding -p bacnet-services --no-default-features --locked   # examples on sinks, no allocator (#1779)
 ```
@@ -328,10 +407,11 @@ credited to a crate reliably within one LTO image:
   analog, binary and multi-state types, in a 28 KiB arena, on the same
   targets. The builder reaches every covered type's constructor whatever
   the list holds, the Integer Value's too (#2456), so its size less the
-  objects image's is the builder's price for all ten: about 50 KB of flash
-  on `thumbv7m-none-eabi`, of which the builder's own code is about 7 KB,
-  the Integer Value about 3.5 KB and the seven more types the rest
-  (`size-budget.toml` has the split);
+  objects image's is the builder's price for all ten: about 41 KB of flash
+  on `thumbv7m-none-eabi` when last measured. It was about 50 KB when the
+  parts were measured, the builder's own code about 7 KB, the Integer Value
+  about 3.5 KB and the seven more types the rest (`size-budget.toml` has
+  the figures);
 - `enrollment` runs the reporting image's scenario with
   `bacnet-device-core`'s `event-enrollment` on, then a device whose
   `Reporter` runs the Event Enrollment pass (#2319): an Event Enrollment
@@ -645,7 +725,7 @@ targets, so a crate that needs one builds only with a backend such as
   event index links by keeping its lists in order with `Vec::insert` and
   `Vec::remove` (#2920); it adds an entry point, not a routine.
   `scripts/ci/test-firmware-size.py` tests the helper on small ELF files
-  it builds itself, in the Lint job. CI runs the check in the Clippy job,
+  it builds itself, in the Lint job. CI runs the check in the Portable crates and firmware job,
   after the `no_std` check, which already sets up bare-metal targets,
   rather than in a job of its own that would install the toolchain again
   for builds that take seconds.
@@ -955,6 +1035,29 @@ CI run; this is the check against a kernel's NAT.
   only, like the emulation check. Its job is named "NAT (manual): ...", so
   it never stands in for CI OK or Native OK.
 
+### Interoperability with the C bacnet-stack (manual)
+
+`scripts/interop/bacnet-stack/run.sh` runs our client, alone and in a node,
+against another BACnet stack (#3263): it fetches the
+[C bacnet-stack](https://github.com/bacnet-stack/bacnet-stack) at a pinned
+commit, builds its example server, starts it on loopback, and checks
+segmented reads, requests in segments and confirmed COV notifications
+datagram by datagram. That server proposes a window of 32 for an answer in
+segments, where our own proposes one, so the check finds faults that the
+tests against our own server can't show (#3256). What it covers, a recorded
+run, and the licences of that stack, of which this repository holds nothing,
+are in [its README](../scripts/interop/bacnet-stack/README.md).
+
+- **Locally:** `bash scripts/interop/bacnet-stack/run.sh` (Linux or macOS,
+  with git, CMake, a C compiler, Python 3 and access to GitHub). It stops the
+  server and removes its folder when it ends.
+- **On GitHub:** `.github/workflows/interop-bacnet-stack.yml`,
+  `workflow_dispatch` only, like the NAT check. Its job is named "Interop
+  (manual): ...", so it never stands in for CI OK or Native OK.
+- **The probe** is an example of `bacnet-integration-tests`, so every CI run
+  still lints and builds it, and `tests/interop_exchange.rs` there tests its
+  check of the datagrams.
+
 ### Perf counts (manual)
 
 `scripts/perf/perf_counts.py` compares two commits by callgrind
@@ -970,7 +1073,9 @@ candidate isn't accepted.
   scripts/perf`.
 - **On GitHub:** `.github/workflows/perf-counts.yml`, `workflow_dispatch`
   only, on the `ubuntu-24.04-arm` runner, with the baseline ref, the
-  candidate ref, the workloads and the aim as inputs (`rp` for an
+  candidate ref, the workloads (`rp,wp,rpm` by default; add `node` for the
+  same requests between two nodes, #2617, which `all` leaves out) and the
+  aim as inputs (`rp` for an
   optimization, `none` for the no-regression check); the same ref twice
   measures the noise floor. It runs the script's tests first, puts the
   verdict table in the run summary, writes per-function changes to
@@ -1042,9 +1147,12 @@ whose soft limit on open files was 1024. On the hosted runner they run as
   provenance across completion and new writes, and power loss cancels it.
   Compact counters expose overflow and cancellation; bounded traces show
   requested availability and FIFO deferral. This local policy changes no
-  physical bus timing. Bus-generated read sequences are replayed through the
-  public transport for Grace, Residual and Probe boundaries, expired and
-  missing copies, and ordered peer payloads. A separate simulator negative
+  physical bus timing. The simulator and the public transport run the same
+  echo filter, `bacnet-mstp-core`'s, whose own tests cover its cases
+  (#2933). Bus-generated read sequences are replayed through the public
+  transport for Grace, Residual and Probe boundaries, expired and missing
+  copies, and ordered peer payloads, so the two adapters around the filter
+  are checked against each other. A separate simulator negative
   test retains parser-error and missed-receipt diagnostics when delayed local
   echo interleaves with peer traffic.
   Opt-in receiver-specific digital contention can capture a contributor,
@@ -1064,6 +1172,10 @@ whose soft limit on open files was 1024. On the hosted runner they run as
   diagnosed failures when a host starts before injected activity becomes
   readable; clean and settled operation must pass the strict checks. These
   simulations do not qualify physical serial hardware or USB timing.
+- The watch hub in `bacnet-ops` is tested against a device that misbehaves at
+  random, for hours of paused time a run (#3188). CI makes only the runs that
+  once found a fault and a few more. To make others locally, run
+  `WATCH_SEEDS=0..200 cargo nextest run -p bacnet-ops -E 'test(silence_tests::random)'`.
 - The BACnet/SC hub capacity test needs about 2,100 descriptors and raises its
   own soft limit to that, which needs no privilege below the hard limit. The
   step above logs both limits.
@@ -1081,17 +1193,20 @@ image.
   components that file lists, makes it the default, and uninstalls the
   image's own toolchains: rust-cache hashes every installed toolchain into its
   key, and the image's `stable` moves with image updates, which would start
-  the jobs cold each time. The Clippy job adds the `x86_64-pc-windows-msvc` and
-  `aarch64-apple-darwin` standard libraries for the per-crate default-features
-  check, and the bare-metal targets in `NO_STD_TARGETS` for the `no_std`
-  check (neither clippy nor rustdoc links, so nothing else is needed) and in
-  `FIRMWARE_TARGETS` for the [firmware link test](#firmware-link-test), which
+  the jobs cold each time. The Clippy (each published crate) job adds the
+  `x86_64-pc-windows-msvc` and `aarch64-apple-darwin` standard libraries for
+  the per-crate default-features check. The Portable crates and firmware job
+  adds the bare-metal targets in `NO_STD_TARGETS` for the `no_std`
+  check and `wasm32-unknown-unknown` in `WASM_TARGETS` for the wasm32 check
+  (neither clippy nor rustdoc links, so nothing else is needed), and the
+  targets in `FIRMWARE_TARGETS` for the [firmware link test](#firmware-link-test), which
   links with the `rust-lld` that rustc ships. The
   MSRV job adds the MSRV toolchain and sets `RUSTUP_TOOLCHAIN` to it.
   [`fuzz.yml`](#fuzzing) installs only the dated nightly in
   `RUST_FUZZ_NIGHTLY` and sets `RUSTUP_TOOLCHAIN` to it the same way.
 - **Tools.** [`.github/ci-pins.env`](../.github/ci-pins.env) pins
-  cargo-nextest, cargo-deny, cargo-audit, maturin and cargo-fuzz, each with the
+  cargo-nextest, cargo-deny, cargo-audit, cargo-machete, maturin and
+  cargo-fuzz, each with the
   SHA-256 of its Linux x86_64 release archive, the MSRV, the fuzz nightly and
   the native tests' Python version. [`scripts/ci/install-tools.sh`](../scripts/ci/install-tools.sh)
   downloads the tools a job names, checks each archive against its digest
@@ -1148,7 +1263,9 @@ The [release](#release) reads the same file for pins of its own for its
 and digests, and libpcap's version and digest. The same format check covers
 them. Its builds install maturin from
 `scripts/release/maturin-requirements.txt`, by sha256, at the
-`MATURIN_VERSION` here.
+`MATURIN_VERSION` here. CI's stub check installs mypy the same way, from
+`crates/rusty-bacnet/stubtest-requirements.txt` (its header says how to move
+it).
 
 ### Caches
 
@@ -1160,8 +1277,7 @@ any entry unused for seven days. On 4 October 2026 the caches had reached
 - **Saves.** Only runs on `dev` save Rust caches: merges, the weekly run and
   manual runs there. PR runs only restore them, and so does the
   [flake hunt](#flake-hunt), which never saves. The
-  [fuzz corpora](#fuzzing) follow the same rule: only scheduled and manual
-  `fuzz.yml` runs on `dev` save one, `fuzz-corpus-<target>-<run id>-<attempt>`.
+  [fuzz corpora](#fuzzing) are artifacts, not cache entries.
 - **Pruning.** After a green run on `dev`, each workflow's **Prune caches**
   job runs [`scripts/ci/prune-caches.sh`](../scripts/ci/prune-caches.sh) with
   `actions: write`. It keeps the two newest rust-cache entries of each family
@@ -1169,42 +1285,48 @@ any entry unused for seven days. On 4 October 2026 the caches had reached
   as `v0-rust-test-Linux-x64`) and every other entry on `dev`, such as
   setup-node's, and deletes the rest: older Rust entries, and every entry on
   another ref. It logs each deletion with its key, ref, size and reason, and
-  the total before and after.
+  the total before and after. The Lint job runs its regressions,
+  [`scripts/ci/test-prune-caches.sh`](../scripts/ci/test-prune-caches.sh),
+  against a stub `gh`, with no network and no real waits.
 - **Out-of-order runs.** Runs on `dev` don't always finish in merge order,
   so the newest entry of a family can come from an older merge. Only the run
   for `dev`'s current head prunes (an older one logs that and stops), and
   keeping two entries per family leaves the current head's in place even then. To see what it would delete, with `gh`
   signed in: `bash scripts/ci/prune-caches.sh --dry-run jscott3201/rusty-bacnet`.
-- **Budget.** One set of Rust caches is about 2.3 GB: the four native jobs'
-  took 1.26 GB on 4 October 2026, and the four Linux jobs' about 1 GB, going
-  by the same jobs' caches on Forgejo (Clippy 320 MB, Test 300 MB, MSRV
-  245 MB, Python 170 MB). setup-node's cache on `dev` adds 110 MB. Keeping
-  two sets makes the steady state about 4.7 GB. A merge that changes
-  `Cargo.lock` or the toolchain saves a third set, which the prune after it
-  removes, so the peak is about 7 GB, plus 110 MB for each PR that changed
-  `website/**` since the last prune. That leaves about 3 GB of headroom.
+- **Budget.** One set of Rust caches was about 4.5 GB in December 2026:
+  native Lint and Python 914 MB on macOS and 850 MB on Windows, native Tests
+  520 and 398 MB, Test (Linux, full features) 772 MB, Clippy 593 MB and Python
+  bindings 582 MB. With two sets and setup-node's 106 MB, the prune left
+  9.2 GB (9,435 MiB) of the 10 GB. So three Linux jobs keep no cache: Clippy
+  (each published crate), Portable crates and firmware, and Test (Linux, other
+  feature sets). From cold they took 7 to 9 minutes, less than Test (Linux,
+  full features) beside them. Before giving another job a cache, make room for
+  two sets of it. For the same reason the two native Tests groups of a
+  platform share one cache, which `apps` saves; `crates` builds the few
+  dependencies it lacks.
 
 ## Native tests (macOS and Windows)
 
 [`.github/workflows/native-tests.yml`](../.github/workflows/native-tests.yml)
 runs the tests, clippy and rustdoc natively on GitHub-hosted macOS
 (`macos-latest`, Apple Silicon) and Windows (`windows-latest`, the MSVC
-toolchain) runners (#950). Each platform has two jobs, which run in parallel:
+toolchain) runners (#950). Each platform has three jobs, which run in parallel:
 
-- **Tests (macOS arm64)** and **Tests (Windows x86_64)**: the workspace tests,
-  the stack guard and the doctests, which share one test build;
+- two **Tests** jobs, such as **Tests (macOS arm64, apps)** and **Tests (macOS
+  arm64, crates)**: the tests, the stack guard and the doctests of half the
+  workspace, which share one test build;
 - **Lint and Python (macOS arm64)** and **Lint and Python (Windows x86_64)**:
   clippy, rustdoc, the CLI's default-feature tests, and the Python bindings
   with their Python and Rust tests.
 
-**Native OK** waits for all four and passes only when every one succeeded. It
+**Native OK** waits for all six and passes only when every one succeeded. It
 runs even when a job failed or was cancelled, so it always reports, like
 `ci.yml`'s `CI OK`. With `CI OK`, it is one of the two checks the merge gate
 reads.
 
 **Trigger.** Every PR to `dev` or `main`, every push to them (merges), and a
 manual dispatch. Tag pushes don't run it. A merge to `dev` that could have
-been a fast-forward to a PR head whose run passed `Native OK` skips the four
+been a fast-forward to a PR head whose run passed `Native OK` skips the six
 jobs as `ci.yml` skips its Lean ones
 ([Skipping identical merge runs](#skipping-identical-merge-runs)).
 
@@ -1213,16 +1335,30 @@ jobs as `ci.yml` skips its Lean ones
 workflow reads: every optional feature except the Linux-only `serial-gpio`
 and `ethernet`, including per-crate ones such as `bacnet-endpoint/sc-tls`, and
 `serial` (#958) among them. Windows also leaves out `bacnet-cli/pcap`, which
-needs the Npcap SDK. The Tests jobs run:
+needs the Npcap SDK. The Tests jobs run, with `$GROUP_ARGS` split into words:
 
 ```bash
-cargo nextest run --workspace --exclude rusty-bacnet --locked --features "$NATIVE_FEATURES" --profile ci
-# stack guard (#953): STACK_GUARD_TESTS again with 1 MiB thread stacks, after
+GROUP_ARGS=$(bash scripts/ci/native-test-group.sh apps "$NATIVE_FEATURES")   # or crates
+cargo nextest run $GROUP_ARGS --locked --profile ci -E "not ($STACK_GUARD_TESTS)"
+# stack guard (#953): STACK_GUARD_TESTS, only here, with 1 MiB thread stacks, after
 # `ulimit -s 1024` on macOS so the CLI tests' `bacnet` processes get a 1 MiB
 # main thread, as on Windows
-RUST_MIN_STACK=1048576 cargo nextest run --workspace --exclude rusty-bacnet --locked --features "$NATIVE_FEATURES" --profile ci -E "$STACK_GUARD_TESTS"
-cargo test --doc --workspace --exclude rusty-bacnet --locked --features "$NATIVE_FEATURES"
+RUST_MIN_STACK=1048576 cargo nextest run $GROUP_ARGS --locked --profile ci -E "$STACK_GUARD_TESTS"
+cargo test --doc $GROUP_ARGS --locked
 ```
+
+[`scripts/ci/native-test-group.sh`](../scripts/ci/native-test-group.sh) picks
+each group's packages: `apps` is a list in the script (the server, the
+endpoint, the CLI, the MCP server, `bacnet-tool` and the integration tests) and
+`crates` is every other workspace member, so a new crate is always tested. Its
+arguments also name every feature each package has in a build of the whole
+workspace, because selecting some packages would drop the features the others
+turn on, and the tests behind them. The script also gives the
+[flake hunt](#flake-hunt) its groups. `ci.yml`'s Lint job checks both sets
+([`scripts/ci/test-native-test-group.sh`](../scripts/ci/test-native-test-group.sh)).
+When one group's jobs become much the longer, move a package between them.
+Both need the crates below them, so a half builds in about two thirds of the
+time of the whole, not half.
 
 The Lint and Python jobs run:
 
@@ -1237,9 +1373,18 @@ cargo nextest run -p bacnet-cli --locked --profile ci   # the CLI's feature-off 
 # versions come from .github/ci-pins.env
 python -m pip install "maturin==$MATURIN_VERSION"
 maturin develop -m crates/rusty-bacnet/Cargo.toml --locked
-python -m unittest discover -s crates/rusty-bacnet/tests
+python scripts/ci/run-python-tests.py crates/rusty-bacnet/tests
 cargo nextest run -p rusty-bacnet --locked --profile ci
+# Linux only (ci.yml's Python bindings job): the hand-written stub against
+# the extension just built (#2930)
+python -m pip install --require-hashes --only-binary :all: -r crates/rusty-bacnet/stubtest-requirements.txt
+python -m mypy.stubtest rusty_bacnet --allowlist crates/rusty-bacnet/stubtest-allowlist.txt
 ```
+
+When stubtest reports a difference, fix the stub (`rusty_bacnet.pyi`) to match
+the module first. Add an entry to `stubtest-allowlist.txt` only for what the
+stub can't express, under a group whose comment says why; stubtest also fails
+on an entry that no longer matches anything, so a fixed one leaves the list.
 
 The CLI's default-feature tests build `bacnet-cli` with its default features,
 which the Tests job's build can't reuse, so they run in the shorter job.
@@ -1248,9 +1393,11 @@ Within a job every step runs even when an earlier one failed, so one run
 reports each failure. `STACK_GUARD_TESTS` (in the workflow's `env`)
 selects every server, client, endpoint, integration, CLI and MCP server
 test, the benchmark SC mTLS tests and bacnet-transport's BACnet/SC tests; the guard step
-runs `--no-run` first because rustc reads `RUST_MIN_STACK` too, and adds about
-two minutes to each Tests job. The per-crate default-feature checks
-(`scripts/ci/check-default-features.sh`) aren't here: `ci.yml`'s Clippy job
+runs `--no-run` first because rustc reads `RUST_MIN_STACK` too. The step before
+it leaves those tests out: one that passes with a 1 MiB stack passes with a
+larger one, and running them twice took five to six minutes of each Tests job
+in December 2026. The per-crate default-feature checks
+(`scripts/ci/check-default-features.sh`) aren't here: `ci.yml`'s Clippy (each published crate) job
 runs them for Windows and macOS too, cross-checked (see
 [Local checks](#local-checks)).
 
@@ -1378,7 +1525,8 @@ or `Native OK`, and the release's [CI gate](#ci-gate) reads only `ci.yml` and
 
 **When.** Nightly at 07:37 UTC, on the default branch (`dev`); by hand (see
 below); and on a PR to `dev` or `main` that changes the workflow or its
-script, [`scripts/ci/flake-hunt.py`](../scripts/ci/flake-hunt.py), with small
+scripts, [`scripts/ci/flake-hunt.py`](../scripts/ci/flake-hunt.py) and
+[`scripts/ci/native-test-group.sh`](../scripts/ci/native-test-group.sh), with small
 values (2 Python rounds, 2 minutes of stress), so that PR exercises the hunt
 in about 15 minutes. A newer push to the PR cancels its older run; nightly and
 manual runs are never cancelled, and a manual run waits for the one before it.
@@ -1399,15 +1547,21 @@ macOS arm64 (`macos-latest`):
   every thread's Python stack, then the round's processes are killed. Rounds
   stop early, with a warning, when the next could overrun the job's timeout.
 - **Hunt: nextest stress** runs `cargo nextest run --stress-duration 20m`
-  over `bacnet-server`, `bacnet-client`, `bacnet-endpoint` and
-  `bacnet-network`, about 3,500 tests an iteration, with the `ci` profile and
-  CI's features for those crates: `LINUX_FEATURES` from `ci.yml` on Linux and
-  `local-macos.sh`'s list on macOS, less the features of crates outside the
-  build, which cargo refuses. The profile's `fail-fast = false` keeps the run
-  going through failures, and its 2-minute limit per test turns a hang into a
-  `TIMEOUT`. nextest finishes the iteration that is running when the time is
-  up. Each failing test is recorded with its iteration, and
-  `--status-level slow` keeps passing tests out of the log.
+  over a quarter of the workspace, a different one each night, so four nights
+  cover every crate. `native-test-group.sh`'s `hunt-` groups name the
+  quarters: `requests` (the client, server, endpoint and network layer),
+  `links` (the transport, `bacnet-ops`, `bacnet-tool`, the MCP server and the
+  integration tests), `commands` (the CLI and the benchmarks) and `rest`,
+  every other crate. It uses the `ci` profile and the features each crate has
+  in CI's whole-workspace build: `LINUX_FEATURES` from `ci.yml` on Linux and
+  `local-macos.sh`'s list on macOS. The profile's `fail-fast = false` keeps
+  the run going through failures, and its 2-minute limit per test turns a
+  hang into a `TIMEOUT`. nextest finishes the iteration that is running when
+  the time is up. Each failing test is recorded with its iteration, and
+  `--status-level slow` keeps passing tests out of the log. The job fails on
+  any recorded failure, whatever nextest exits with: before 0.9.148 a stress
+  run exited 0 unless its last iteration failed, and six nights from October
+  to November 2026 passed with failing tests in their logs.
 
 With the defaults each hunt job has a 60-minute timeout. Each job restores the
 Rust cache of the CI job that builds the same way (Python bindings, Test,
@@ -1417,18 +1571,21 @@ Lint and Python, Tests) by naming that job in rust-cache's `key`, with
 into its key, so the workflow's `env` must keep matching `ci.yml`'s and
 `native-tests.yml`'s; if it drifts, the jobs only build from cold.
 
-**Bigger runs.** Dispatch it with any of three inputs:
+**Bigger runs.** Dispatch it with any of four inputs:
 
 ```bash
 gh workflow run flake-hunt.yml -R jscott3201/rusty-bacnet --ref dev \
   -f python_rounds=100 -f stress_duration=2h
-gh workflow run flake-hunt.yml -R jscott3201/rusty-bacnet --ref dev -f stress_count=50
+gh workflow run flake-hunt.yml -R jscott3201/rusty-bacnet --ref dev \
+  -f stress_count=50 -f stress_group=links
 ```
 
 - `python_rounds`: 1 to 300 (default 20).
 - `stress_duration`: `<n>s`, `<n>m` or `<n>h`, up to 5 hours (default `20m`).
 - `stress_count`: 1 to 1,000 iterations, which replaces the duration
   (default empty).
+- `stress_group`: `requests`, `links`, `commands` or `rest` (default
+  `tonight`, the one a scheduled run would take that day).
 
 The settings job sizes the timeouts, up to GitHub's 6-hour limit: 20 minutes
 plus 2 a round for the Python jobs, and for the stress jobs 40 minutes plus
@@ -1464,8 +1621,9 @@ one.
 MS/TP and B/IP codecs (#1610), the MS/TP master core (#1640), the APDU,
 application value, constructed value and service codecs, the restores
 of the object crate's saved state (#2180), the NPDU decoder, the router
-core's network-message payloads and its engine, and the transport's
-BACnet/SC messages and Ethernet LLC frames (#2851) with
+core's network-message payloads and its engine, the transport's
+BACnet/SC messages and Ethernet LLC frames, and the frame decode of
+`bacnet-ops-core` (#2851) with
 [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz), which drives libFuzzer.
 No check here is required for merging: every job's name starts with `Fuzz:`,
 so none can pass for `CI OK` or `Native OK`, and the release's
@@ -1484,21 +1642,43 @@ codecs of `bacnet-services`, which read their fields with the encoding
 crate's tag and value readers. The object crate's fuzz crate,
 `crates/bacnet-objects/fuzz`, shares its restore check with the crate's
 own corruption test: both build `crates/bacnet-objects/tests/support/restore.rs`.
-Its main targets run the file backends in their in-memory mode (the hidden
+Its main targets run the file backends in their in-memory mode (the
 `test-support` feature of `bacnet-objects`, not a stable API): the same
 load, slot selection, decode, encode and save code, with the octets in
 memory, so no input touches the file system (#2233). Each has a `*_file`
 twin that restores the same input from real files, for the file system
 calls themselves, and fails unless both come to the same outcome.
+Its `log_journal_restore` target (#2921) is apart from those: it replays a
+log journal from the input's octets with no backend, and holds the replay
+to its own consistency (`src/journal.rs`). Its `sc_port_restore` target
+(#2852) decodes a BACnet/SC port's stored certificates and settings from
+the input's octets the same way (`src/sc_port.rs`).
 The NPDU, router core and transport fuzz crates (#2851) each hold a
 reference reading of their wire layouts, written without the crate's code,
 and compare the decoders against it. The transport's builds the crate
-without `sc-tls`, so none of the TLS stack, and reaches the BACnet/SC
-receive-admission checks through its hidden `test-support` feature
-(`bacnet_transport::sc_frame::admission`, not a stable API).
+without `sc-tls`, so none of the TLS stack, and takes the BACnet/SC message
+codec and its receive-admission checks from `bacnet-sc-codec`
+(`bacnet_sc_codec::admission`, hidden and not a stable API).
+The ops-core fuzz crate, `crates/bacnet-ops-core/fuzz`, feeds the frame
+decode that the CLI, the TUI, the MCP server and Python read captures and
+pasted hex through (`bacnet_ops_core::decode`): the summary, the field tree
+with its octet ranges, and the bare NPDU and APDU readers. The codecs under
+it have targets of their own, so it holds the decode to its own
+consistency instead of a reference reading. A frame of up to 65,535
+octets, or a pasted NPDU or APDU of any length, can hold more than the
+10,000 elements the tag walk reads, more than libFuzzer's length bound
+lets one input hold, so a selector with all three of its repeat bits set
+(one input in eight) makes the rest a prefix, a chunk repeated up to
+10,500 times and a tail, up to 16,384 octets in all: room for 10,500
+one-octet elements beside the longest prefix and tail an input holds. A
+repeat's checks read far more octets than a plain input's, which is why
+it is rare and short: at one input in two and up to 65,535 octets, a
+two-minute run from the seeds made about a third fewer executions a
+second (#2851).
 The oracle of each target is in the doc comment at the top of its file (for
-the object crate's targets, of its `src/lib.rs`; for the NPDU, router core
-and transport targets, of the module in `src/` that the target calls).
+the object and ops-core crates' targets, of their `src/lib.rs`; for the
+NPDU, router core and transport targets, of the module in `src/` that the
+target calls).
 
 | Target | Input | Oracle |
 | --- | --- | --- |
@@ -1512,14 +1692,17 @@ and transport targets, of the module in `src/` that the target calls).
 | `tag_tree_decode` | any octets | `TagReader` yields items end to end from the input's start, each with the input's octets and a depth within `MAX_TAG_TREE_DEPTH`, and nothing after its first fault; `decode_tag_tree` accepts what the reader accepts and refuses with the reader's fault, unless it first reaches an element past `MAX_TAG_TREE_NODES`; an accepted tree covers the input and encodes back to it through the tag encoders; a refusal's `valid_up_to` prefix reads again and encodes back to itself |
 | `constructed_decode` | a selector octet, then any octets | the constructed-value codec it picks (65 of them: recipients and destinations, schedules and calendars, event and fault parameters, log and audit records, network port tables and the rest of `bacnet_encoding::constructed`) round trips; the value-only readers, which have no encoder of their own, only decode, and the tolerant event notification decoder agrees with the strict one (the same request, or one without the message text the strict one refused) |
 | `service_decode` | a selector octet, then service parameters | the service codec it picks round trips: every confirmed request at its own service choice (0 to 33), then the unconfirmed requests, the ACKs and the formal error productions; the forwarded event notification only decodes, and the borrowed ReadProperty-ACK agrees with the owned one |
-| `log_restore`, `log_restore_file` | a selector octet (Trend Log, Trend Log Multiple or Event Log), then two snapshot slots, each present or not, and sealed or not: a sealed slot gets the length field and CRC-32 of what it holds, so mutations reach the payload decoders | through `FileLogPersistence` (in memory, or on disk for the `_file` twin): no panic; a loaded snapshot names the object and commits to fresh storage and loads back equal; a load that fails fails `with_persistence` too; a refused `with_persistence` leaves both slots as they were; a log built from a snapshot reports it `reopened()` and serves its Total_Record_Count |
-| `audit_restore`, `audit_restore_file` | an Audit Log's two slots, laid out as for `log_restore`; the seeds hold schema versions 1, 2 and 3 | the same through `FileAuditLogPersistence` and `AuditLogObject::new`, which serves the snapshot's records, Total_Record_Count, Buffer_Size, Enable and generation |
+| `log_restore`, `log_restore_file` | a selector octet (Trend Log, Trend Log Multiple or Event Log), then two snapshot slots, each present or not, and sealed or not: a sealed slot gets the length field and CRC-32 of what it holds, so mutations reach the payload decoders | through `MemoryLogStorage` (or `FileLogStorage` on disk for the `_file` twin), with no journal beside the slots: no panic; a recovered snapshot (`snapshot::log::recover`) names the object, encodes and decodes back equal; a recovery that fails fails `with_storage` too; a refused `with_storage` leaves what both slots held; a log built from a snapshot reports it `reopened()` and serves its Total_Record_Count |
+| `audit_restore`, `audit_restore_file` | an Audit Log's two slots, laid out as for `log_restore`; the seeds hold schema versions 1, 2 and 3 | the same through `AuditLogObject::new` on that storage, which serves the snapshot's records, Total_Record_Count, Buffer_Size and Enable; a refused build leaves both slots as they were |
 | `object_file_restore`, `object_file_restore_file` | a selector octet (Notification Forwarder, Notification Class, Tags, Color, Color Temperature, Access Rights, or the Timer's or Channel's write configuration), then the file | through each one-file backend: no panic; a loaded snapshot that saves loads back equal, and saving it again writes the same octets; one that doesn't save is refused by the object; a load that fails fails the object's build; a refused build leaves the file as it was |
+| `log_journal_restore` | six octets of setup (the record numbers' cycle, the image a journal follows, which checksums to write over the journal's own, and a transaction to refuse), then a log journal (`snapshot::journal`, #2921) | no panic; a journal is refused outright only as another object's or version's; the consumed length a lenient replay reports is inside the input; each transaction handed out follows the one before and builds again to the octets it was read from; a journal built from them replays to the same transactions and count and ends clean; the highest transaction number reported is no further above the last replayed, the image's or a verified mark's than the journal's octets could hold transactions; no replay allocates (the crate's allocator counts); a journal cut at a torn tail replays the same and ends clean; the strict replay accepts exactly what the lenient replay took whole, under the image's own mark (one walk in the codec, so this checks where the two part, not the framing they share); a refused transaction ends the walk before it, as damage, and finishing before it is asked for comes to the same |
+| `sc_port_restore` | one octet of setup (whether to write the file's CRC-32 over its last four octets), then a BACnet/SC port's stored state (`snapshot::sc_port`, #2852) | no panic; a file that decodes is within the format's size and its certificates within their cap, encodes again to the very octets it was read from (one spelling per snapshot, nothing unread), and is refused for any other object; a decode that succeeds allocates only the three certificates (the crate's allocator counts); what encodes decodes back equal |
 | `npdu_decode` | any octets, up to 1,497 | `Npdu::decode` and `decode_inline` agree with each other and with the harness's own walk over the NPCI layout: every field and the payload's offset, or the first fault in field order, with what a reject needs for an over-long DLEN or SLEN; an accepted NPDU encodes back to the input but for the reserved control bits, at the length `encoded_len` gives, and decodes to an equal view; one octet less room is refused with nothing written; addresses fit a `Mac`; `RejectMessageToNetwork` reads exactly three octets and writes them back |
 | `router_message_decode` | any octets, up to 1,497, as every network-message payload at once | each fixed-length view accepts exactly its length, with its fields at their offsets, and refuses any other with `DataError::Length`; a network list accepts an even length only and writes back the same octets, refusing a buffer one octet short without writing; a routing table reads as the harness's own walk of the count and entries, and with no Port Info writes back the input |
 | `router_engine` | up to 8,192 octets: a router of one to four ports (networks, MACs, limits, options, the classes the host refuses), then up to 512 timed steps: frames of any octets on any port, sweeps, egress backlogs, new port limits, the router's own requests, startup, and sends refused at once or later; time may step back | every send goes to a port the router has, decodes, carries the priority it reports, fits the port's unicast or broadcast limit, goes to a MAC of 1 to 18 octets when unicast, and has a hop count left when it has a DNET; polling ends; the router's own request to a DADR over 18 octets is refused; after each step the table holds at most its size and the route cap, ascending, without network 0 or 0xFFFF, each port keeping its direct route; searches stay within their size; nothing is dropped undrained; only a sweep moves the next deadline, past the latest time seen |
 | `sc_bvlc_decode` | any octets, up to 5,705 (the default maximum BVLC length: the 16-octet envelope, 4,192 octets of options and a 1,497-octet NPDU) | `decode_sc_message` agrees with the harness's own walk of the envelope (VMACs, both option lists, payload); an accepted message encodes back to the input, two octets shorter for each option whose data flag carries no data, and decodes to an equal message; the octet scan for the first Must-Understand destination option finds the option the decoded message has first; `decode_sc_bvlc_result` reads a Result as the harness does; each receive-admission check (Connect, the control messages, Advertisement and its solicitation, Address-Resolution and its ACK's URI list, Proprietary, a missing NPDU) gives the error a table of each function's shape gives, in their documented order, and a Must-Understand refusal finds its marker in the octets; a connecting `ScConnection` takes a Connect-Accept exactly when it carries the request's message ID and the Connect check passes it, and a connected one hands up an NPDU, and changes state, only as its docs say |
 | `ethernet_llc_decode` | any octets, up to 1,514 | `decode_ethernet_frame` takes exactly the frames the harness's own reading of Clause 7 takes (length field 3 to 1,500 and covered, BACnet's access points, the UI control); a taken frame encodes back to the same octets up to its length, padded with zeros to 60, and decodes back; `check_llc_control` agrees with it and with the harness (length covered too); the receive loop's decision (`classify_frame`) answers an XID or TEST command from a station only when that check gives its control, and a TEST echoes only its information field, without the padding (#2851); the responses swap the addresses and set the response bit; any NPDU of up to 1,497 octets encodes and decodes back |
+| `ops_decode` | a selector octet (B/IP, B/IPv6, BACnet/SC or MS/TP, by its value modulo 4), then up to 5,705 octets (the default maximum BVLC length, which covers the longest extended MS/TP frame too), read as a frame of that link and on their own as an NPDU and an APDU; that bound leaves out longer B/IP frames and pasted NPDUs and APDUs, which can hold more elements than the tag walk reads, so with all three of the selector's repeat bits (`0x1C`) set the rest is a prefix, a chunk and its count, and a tail, which stand for up to 16,384 octets | no panic in the frame summary, the field tree or the bare NPDU and APDU readers, which reach the named service decoders and the tag walk; every field's range runs forwards inside its input and its parent field's; the NPDU the link finds lies inside the frame; the summary's parse error is set exactly when the link reports the frame malformed or the NPDU layer refuses its NPDU (for a bare NPDU, exactly when the NPDU layer refuses it); the tree's link header names the summary's link message |
 | `mstp_core` | one `MasterCore`, its address, Max_Master, Max_Info_Frames, timers, extended frames and storage from the input, then up to 2,048 steps with injected time: octets, receive errors and silences; whole frames of every type for it, another station or broadcast, on the line or from a host assembler, some damaged or cut off part way; deadlines on time or late; the adapter's starts (some refused or deferred), completions with or without echo, and aborts; queued NPDUs, oversize ones included; request decisions; calls stamped in the past | after every step, by a checker that reads only the line and the adapter's side, never the core's state: no panic; data, Tokens and polls only while the station holds the token, as the frames on the line show it, or as a token retry, a successor search or token generation when Clause 9.5.6 allows them, and otherwise only answers to what was asked, once and in time; at most Max_Info_Frames data frames per token use; poll sweeps one address at a time within Max_Master; T_turnaround before every frame; owed answers sent on a quiet line in time; Tokens to NS and a use's first poll to PS + 1 or TS + 1; queues and delivery slots within their sizes; the adapter contract on every action (one frame at a time, starts only for polled frames, completion only after a start, echo ignored, payloads in the action buffers); deliveries matching frames heard; a call stamped earlier than the last doing what it would at the last |
 
 The encoding crate's round trip: when a decoder accepts its input, ending
@@ -1570,13 +1753,18 @@ Postponed handled as an abandoned request within five.
 `crates/bacnet-time/**`, `crates/bacnet-npdu/**`,
 `crates/bacnet-router-core/**`,
 `crates/bacnet-encoding/**`, `crates/bacnet-services/**`,
-`crates/bacnet-types/**`, the transport's BACnet/SC and Ethernet code (its
-fuzz crate, `src/sc_frame.rs` and `src/sc_frame/**`,
+`crates/bacnet-types/**`, `crates/bacnet-sc-codec/**`,
+the ops-core decode and what its tree formats values with (its fuzz
+crate, `src/*.rs`, `src/decode/**`, `src/format/**` and its `Cargo.toml`;
+the value grammar and write commands wait for the scheduled run), the transport's
+BACnet/SC and Ethernet code (its fuzz crate, `src/sc_frame.rs`,
 `src/sc/connection.rs`, `src/sc/source_admission.rs`, `src/sc_limits.rs`,
-`src/ethernet/**`, and its `Cargo.toml`, which holds the `test-support`
-feature), the object crate's persistence code (its fuzz
+`src/ethernet/**`, and its `Cargo.toml`, which holds the features the fuzz
+crate builds with), the object crate's persistence code (its fuzz
 crate, `tests/support/restore*.rs`, `src/**/*persistence*.rs`,
-`src/log_persistence/**`, `src/audit/persistence/**`, the durable file
+`src/log_persistence/**`, `src/audit/persistence/**`, the log journal in
+`src/snapshot/journal.rs` and `src/snapshot/journal/**`, the BACnet/SC
+port's stored state in `src/snapshot/sc_port.rs`, the durable file
 plumbing in `src/durable.rs` and `src/durable/**`, and its `Cargo.toml`,
 which holds the `test-support` feature), the workflow,
 `.github/ci-pins.env`, `scripts/ci/fuzz.sh` or
@@ -1601,8 +1789,8 @@ can't work.
   (`cargo fetch --locked`), rustfmt and clippy with warnings denied, runs
   its tests (for `mstp_core`, the checker's own and a replay of the inputs
   saved in `crates/bacnet-mstp-core/fuzz/regressions/mstp_core/`; for the
-  encoding, object, NPDU, router core and transport crates' targets, a
-  replay of their seeds), and
+  encoding, object, NPDU, router core, transport and ops-core crates'
+  targets, a replay of their seeds), and
   builds every target.
 - **Fuzz: `<target>`**, one job per target from that list, so a new
   `[[bin]]` runs without a workflow change, builds its target and runs it.
@@ -1612,7 +1800,8 @@ can't work.
   them with no sanitizer (`-s none`); any other target keeps it. They check
   for a panic and a broken round trip, which need no sanitizer, and the
   workspace crates they link (bacnet-objects, bacnet-types, bacnet-encoding,
-  bacnet-npdu) forbid unsafe code. AddressSanitizer would only add checks
+  bacnet-npdu) build no unsafe code there: bacnet-types allows it only in a
+  module built for Windows alone (#3078), and the others forbid it. AddressSanitizer would only add checks
   for memory errors in the unsafe code of their other dependencies (std,
   bytes, smallvec, tracing, once_cell, libc and libfuzzer-sys), which are
   fuzzed upstream. They run about 2.7 times faster without it, and the
@@ -1626,14 +1815,16 @@ can't work.
   up the fuzzing.
 
 **Corpora.** Each job restores the newest corpus its target has, saved as
-`fuzz-corpus-<target>-<run id>-<attempt>` by a scheduled or manual run on
-`dev` (failed runs included: the failing input isn't in the corpus), and
-minimized before it is saved, so it doesn't grow from run to run. A PR run
-replays it before fuzzing, so an input that once found new code paths runs
-again on every change. GitHub evicts an entry that goes unused for seven
-days; two scheduled runs a week keep the newest one in use even when one
-starts late. The [prune](#caches) keeps such entries on `dev`, but nothing
-restores an older one, so that eviction removes them. No corpus is checked
+the artifact `fuzz-corpus-<target>` by a scheduled or manual run on this
+repository's `dev` (failed runs included: the failing input isn't in the
+corpus), and minimized before it is saved, so it doesn't grow from run to
+run. A PR run replays it before fuzzing, so an input that once found new code
+paths runs again on every change. An artifact lasts 90 days and doesn't count
+toward GitHub's 10 GB cache limit. The corpora were cache entries until the
+Rust caches filled that limit and evicted them between two scheduled runs,
+in December 2026. A target with no corpus to restore starts from its seeds,
+and its job says so in a warning: expected of a new target, and otherwise a
+sign that the corpora are being lost again. No corpus is checked
 in, only seeds: `crates/<crate>/fuzz/seeds/<target>/`, where a fuzz crate
 has them, holds short raw-octet inputs (for `service_decode` and
 `constructed_decode`, a codec's selector octet, then its input). A seed
@@ -1650,7 +1841,12 @@ format's sample, written through its backend by `src/seeds.rs` and laid out
 as its target's input (for the two-slot formats also unsealed, in both
 slots at one generation, and for the Audit Log as schema versions 1 and 2),
 and `cargo test` checks that each one restores. A `*_file` twin's seeds
-are the same files as its in-memory target's. `fuzz.sh run` passes the
+are the same files as its in-memory target's. The `log_journal_restore`
+seeds are journals built with the codec by `src/journal/seeds.rs`: sound
+ones, one for each way a journal ends or is damaged, and one whose record
+holds a forged transaction behind a damaged header. The `sc_port_restore`
+seeds are files built with the codec by `src/sc_port.rs`: sound ones in
+each slot layout, and one for each way a file is refused. `fuzz.sh run` passes the
 seeds directory after the corpus, so libFuzzer reads the seeds on every run
 and writes new inputs only to the corpus; `cmin` minimizes the corpus alone. `cargo test` replays
 every seed file through its target's check, so a minimized failing input
@@ -1699,8 +1895,11 @@ bash scripts/ci/fuzz.sh run log_restore 60            # the log snapshot restore
 bash scripts/ci/fuzz.sh run audit_restore 60          # the Audit Log snapshot restores, in memory
 bash scripts/ci/fuzz.sh run object_file_restore 60    # the one-file formats' restores, in memory
 bash scripts/ci/fuzz.sh run log_restore_file 60       # the log snapshot restores from files
+bash scripts/ci/fuzz.sh run log_journal_restore 60    # the log journal's replay
+bash scripts/ci/fuzz.sh run sc_port_restore 60        # a BACnet/SC port's stored certificates
 bash scripts/ci/fuzz.sh run router_engine 120         # the router engine, from its seeds
 bash scripts/ci/fuzz.sh run sc_bvlc_decode 60         # BACnet/SC messages and their admission checks
+bash scripts/ci/fuzz.sh run ops_decode 60             # the ops-core frame decode, summary and tree
 FUZZ_WORK=/tmp/fuzz bash scripts/ci/fuzz.sh run bip_encode 600 -max_len=16384
 ```
 
@@ -1775,8 +1974,8 @@ repository scripts and the workflows. Its `paths-ignore` leaves out:
   tests), in-crate test files (`tests.rs`, `*_tests.rs`, `test_*.rs`,
   `*_test_*.rs`), `bacnet-ops`'s decode fixtures, and the scripts' own tests;
 - code that never ships: `benchmarks/`, every `examples/` directory, the fuzz
-  crates, `bacnet-integration-tests`, `bacnet-mstp-sim` and `bacnet-test-pki`,
-  and the website's test server and TUI screenshot lab.
+  crates, `bacnet-integration-tests`, `bacnet-mstp-sim`, `bacnet-test-pki` and
+  `bacnet-test-support`, and the website's test server and TUI screenshot lab.
 
 With build mode `none`, `paths-ignore` decides which files CodeQL extracts at
 all. It can't see `#[cfg(test)]`, so a test module written inline in a library
@@ -1820,21 +2019,21 @@ the shared library.
 
 Clippy and rustdoc deny warnings (#902). Every public item must be documented:
 `missing_docs` is `deny`, and only the unpublished `bacnet-benchmarks` opts out.
-Clippy runs six ways:
+Clippy runs seven ways:
 
 - the workspace with every feature;
 - the PyO3 crate on its own;
 - `bacnet-cli` with no default features (without the TUI), on Linux, macOS and Windows;
 - the `no_std` crates (`bacnet-time`, `bacnet-npdu`, `bacnet-mstp-codec`,
   `bacnet-mstp-core`, `bacnet-bip-codec`, `bacnet-bip-core`,
-  `bacnet-router-core`, and `bacnet-types`,
+  `bacnet-router-core`, `bacnet-sc-codec`, and `bacnet-types`,
   `bacnet-encoding` and `bacnet-services` with `alloc` in place of their
   default `std`, and with neither, and `bacnet-objects` with `alloc`,
   except on `thumbv6m-none-eabi`) on
   bare-metal targets, once per feature set
   (`scripts/ci/check-no-std.sh`). A host build always has `std` and an
   allocator, so only a target without them shows that a crate needs neither.
-  CI's Clippy job passes `NO_STD_TARGETS`: `thumbv6m-none-eabi`,
+  CI's Portable crates and firmware job passes `NO_STD_TARGETS`: `thumbv6m-none-eabi`,
   `thumbv7em-none-eabihf` and `riscv32imac-unknown-none-elf`. On
   `thumbv6m-none-eabi`, the builds that use `bytes` bring in
   `firmware/nostd-harness` for `portable-atomic`'s backend (see
@@ -1842,6 +2041,15 @@ Clippy runs six ways:
   and fails if any package in it has a `std` feature on, or is `tracing`,
   `tokio` or `socket2`: a dependency whose std leaks in through feature
   unification is caught even where it would still compile;
+- the same crates and feature sets on `wasm32-unknown-unknown`, and the
+  `std` builds of `bacnet-time`, `bacnet-types`, `bacnet-encoding`,
+  `bacnet-services`, `bacnet-objects` and `bacnet-device-core` there,
+  `bacnet-ops-core`, which has no build without `std`, and
+  `bacnet-mstp-sim` (`scripts/ci/check-wasm.sh`; CI passes
+  `WASM_TARGETS`). It fails a build whose graph chooses a `getrandom`
+  backend, a JavaScript host or an atomics backend, which only the program
+  that links the crates may choose, and names the crates that don't build
+  there yet (see [`no_std` checks](#no_std-checks));
 - `bacnet-types`, `bacnet-encoding` and `bacnet-services` with `alloc` in
   place of `std`, and with neither, and `bacnet-objects` with `alloc`, with
   `--all-targets`, on the host, so the
@@ -1857,7 +2065,7 @@ Clippy runs six ways:
 
 The last catches code that compiles only when another crate's feature unifies
 in. With no arguments it checks the host; given target triples, it checks
-those, side by side in one cargo run per crate. CI's Clippy job passes
+those, side by side in one cargo run per crate. CI's Clippy (each published crate) job passes
 `DEFAULT_FEATURES_TARGETS`: Linux, `x86_64-pc-windows-msvc` and
 `aarch64-apple-darwin`, whose platform `cfg`s compile different code (#981).
 Neither clippy nor rustdoc links, and no C code builds with default features,
@@ -1887,32 +2095,42 @@ cargo clippy --workspace --exclude rusty-bacnet --all-targets --locked --feature
 cargo clippy -p rusty-bacnet --all-targets --locked -- -D warnings
 cargo clippy -p bacnet-cli --no-default-features --all-targets --locked -- -D warnings
 bash scripts/ci/check-default-features.sh   # the host; or pass target triples, as CI does
-cargo clippy -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple --all-targets --locked -- -D warnings
+cargo clippy -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-objects/zone-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple,bacnet-device-core/event-reporting,bacnet-device-core/event-enrollment,bacnet-device-core/zone-writes --all-targets --locked -- -D warnings
 cargo clippy -p bacnet-types -p bacnet-encoding -p bacnet-services --no-default-features --all-targets --locked -- -D warnings
 bash scripts/ci/check-no-std.sh             # needs the bare-metal targets (rustup target add)
+bash scripts/ci/check-wasm.sh               # needs wasm32-unknown-unknown (rustup target add)
+bash scripts/ci/test-wasm.sh                # needs wasm32-wasip1, Node 24 and cargo-nextest
 bash scripts/ci/check-firmware-link.sh      # likewise; see "Firmware link test"
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --exclude rusty-bacnet --no-deps --locked --document-private-items --features "$FEATURES"
 RUSTDOCFLAGS="-D warnings" cargo doc -p rusty-bacnet --no-deps --locked --document-private-items
 cargo nextest run -p bacnet-cli --locked   # the CLI's feature-off tests
 cargo nextest run -p bacnet-cli --no-default-features --locked   # without the TUI
-cargo nextest run -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple --locked   # no_std code, alloc
-cargo nextest run -p bacnet-objects -p bacnet-device-core -p firmware-link --no-default-features --features alloc,firmware-link/reporting --locked   # no_std code, capability features and structured-writes off
+cargo nextest run -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-objects/zone-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple,bacnet-device-core/event-reporting,bacnet-device-core/event-enrollment,bacnet-device-core/zone-writes --locked   # no_std code, alloc
+cargo nextest run -p bacnet-objects -p bacnet-device-core -p firmware-link --no-default-features --features alloc,firmware-link/reporting,firmware-link/points --locked   # no_std code, capability features and structured-writes off
 cargo nextest run -p firmware-link --no-default-features --features alloc,firmware-link/enrollment --locked   # the enrollment image's scenario, as it builds (#2319)
-cargo test --doc -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple --locked
+cargo test --doc -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-objects/zone-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple,bacnet-device-core/event-reporting,bacnet-device-core/event-enrollment,bacnet-device-core/zone-writes --locked
 cargo nextest run -p bacnet-types -p bacnet-encoding -p bacnet-services --no-default-features --locked   # no_std code, no allocator
 cargo test --doc -p bacnet-types -p bacnet-encoding -p bacnet-services --no-default-features --locked
 cargo nextest run -p rusty-bacnet --locked # the PyO3 crate's Rust tests
 bash scripts/ci/check-file-size.sh
+python3 scripts/ci/check-test-modules.py    # every integration test file is in its binary
 bash scripts/ci/test-check-no-secrets.sh && bash scripts/ci/check-no-secrets.sh
 bash scripts/ci/test-plan-skip.sh          # the merge-run skip (#1466)
+bash scripts/ci/test-prune-caches.sh       # the cache pruning (#1471), against a stub gh
+cargo machete                              # unused dependencies; see "Unused dependencies"
 python3 scripts/ci/test-check-msrv.py
 python3 scripts/ci/test-firmware-size.py
+python3 scripts/ci/test-run-python-tests.py
+python3 scripts/ci/test-flake-hunt.py
 python3 scripts/ci/check-named-codes.py     # the named_codes! copies match
 python3 scripts/ci/check-lock-poison.py --self-test && python3 scripts/ci/check-lock-poison.py   # std locks taken poisoned or not
 python3 -m unittest discover -s scripts/release
 python3 -m unittest discover -s scripts -p 'test_changelog.py'
+python3 -m unittest discover -s scripts -p 'test_xd_strip.py'
+bash scripts/ci/test-native-test-group.sh   # the native tests' two groups cover the workspace
 python3 scripts/changelog.py check
 bash scripts/ci/fuzz.sh lock --check        # the fuzz crates' lockfiles; see "Fuzzing"
+cargo metadata --manifest-path benchmarks/counts/Cargo.toml --locked --format-version 1 > /dev/null   # the counts harness's lockfile; refresh with: cargo update --manifest-path benchmarks/counts/Cargo.toml --workspace
 actionlint .github/workflows/*.yml          # after editing a workflow
 ```
 
@@ -1990,6 +2208,9 @@ Before merging a PR:
 
 - `CI OK` and `Native OK`, the two required checks, are green on the PR for
   the exact head SHA being merged;
+- `Docs validation` is green on that SHA too when the PR starts
+  `docs-pages.yml` (its paths are under [Pipeline](#pipeline)): it isn't one of
+  the two required checks, so GitHub doesn't hold the merge for it;
 - existing review and merge-authorization rules are met.
 
 A `local-macos.sh` pass is optional and isn't needed to merge.
@@ -2008,7 +2229,8 @@ them.
 Cargo Audit checks the whole workspace lockfile, fails on vulnerabilities and
 reports the one accepted maintenance warning. Cargo Deny is the gate; any
 exception it takes is scoped to named parents and expires.
-Review the exception by **2026-12-19 UTC**.
+Review the exception by **2027-01-31 UTC**. Last reviewed on 2026-12-31, before
+the 0.17.0 release: `console-subscriber` 0.5.0 is still the newest release.
 
 - **humantime (RUSTSEC-2026-0542)**. The stress-test benchmark uses
   `console-subscriber` 0.5.0 for its optional Tokio Console support.
@@ -2047,10 +2269,17 @@ Pages publication remains the manual
 - **Pull request.** A PR to `dev` or `main` that changes what the release
   builds with runs a dry run, so a release change is tested before it merges:
   the workflow itself, `.github/ci-pins.env`, `scripts/release/**`,
-  `Cargo.toml`, `Cargo.lock`, `crates/*/Cargo.toml`, `rust-toolchain.toml`,
-  `crates/rusty-bacnet/pyproject.toml` and `scripts/changelog*.py`. Not
-  `changelog.d/`, which nearly every PR changes. A newer push to the PR
-  cancels the older dry run. The check isn't required for merging.
+  `rust-toolchain.toml`, `crates/rusty-bacnet/pyproject.toml` and
+  `scripts/changelog*.py`; or `CHANGELOG.md`, which only a release's own PR
+  changes. Not `changelog.d/`, which nearly every PR changes, and not the
+  Cargo manifests or `Cargo.lock`: until December 2026 those started a dry run
+  on 40 of 200 PRs, each over an hour long and holding up to three of the
+  account's five macOS runners. For a manifest change that could break a
+  release build (a new native dependency, the `dist` profile, a new published
+  crate), dispatch a dry run on the branch. A newer push to the PR cancels
+  the older dry run. The check isn't required for merging.
+- **Weekly.** A scheduled dry run on `dev`, every Wednesday, covers the
+  manifest and lockfile changes merged since the last one.
 
 A dry run's notes come from the workspace version's `CHANGELOG.md` section if
 it has one, otherwise from the section the waiting `changelog.d/` fragments
@@ -2061,10 +2290,11 @@ it too.
 
 To release:
 
-0. Once, before the first release from this workflow: on pypi.org, under
-   rusty-bacnet's Publishing settings, add a GitHub trusted publisher with
+0. Nothing to do while the publisher stands: PyPI's trusted publisher for
+   rusty-bacnet has named this workflow since 0.12.0. If it is ever lost, add
+   it on pypi.org, under the project's Publishing settings, with
    owner `jscott3201`, repository `rusty-bacnet`, workflow `release.yml` and
-   environment `release`, then remove the one that names `ci.yml`. The
+   environment `release`. The
    [PyPI trusted publishing](#secrets-and-environment) job stops a release
    before crates.io if this isn't done.
 1. Set the workspace version, and bump `bacnet-time` (its own `version` and
@@ -2078,10 +2308,10 @@ To release:
    ```bash
    bash scripts/ci/fuzz.sh lock                # the fuzz crates' Cargo.lock files
    python3 scripts/changelog.py preview        # what the section will hold
-   python3 scripts/changelog.py assemble --version 0.16.0 [--date 2026-12-05]
+   python3 scripts/changelog.py assemble --version 0.17.0 [--date 2027-01-01]
    ```
 
-   `assemble` adds `## [0.16.0] - <date>` below `[Unreleased]`, with the
+   `assemble` adds `## [0.17.0] - <date>` below `[Unreleased]`, with the
    entries grouped by heading and ordered by issue number, and deletes the
    fragments it used. Each entry ends with a link to the GitHub commit that
    brought its fragment into dev, found along the first-parent history, so run
@@ -2127,7 +2357,7 @@ To release:
    ```
 
    Unlike the references, both files are checked on every PR: the workspace
-   test `bacnet-integration-tests::support_tables` regenerates them and
+   test module `support_tables` in `bacnet-integration-tests` regenerates them and
    fails when a committed copy differs. A PR that adds an object type, a
    service to one of the lists the tables read, a Python client method named
    after a service, or a `bacnet-transport` feature runs the command above
@@ -2139,7 +2369,7 @@ To release:
 
    **Guide prose audit (#2798).** A PR that changes behaviour updates the
    guide pages with it, so between releases their text follows `dev` while
-   their version claims (a page that "describes v0.16.0", links at the
+   their version claims (a page that "describes v0.17.0", links at the
    release tag) stay on the last release. The audit is split between two
    PRs.
 
@@ -2224,7 +2454,7 @@ To release:
    (a test ties it to the script's state):
 
    ```bash
-   python3 scripts/release/website_samples.py --pin 0.16.0
+   python3 scripts/release/website_samples.py --pin 0.17.0
    ```
 2. Optionally, dispatch a dry run on the release branch first: it runs
    everything the release does short of publishing.
@@ -2232,8 +2462,8 @@ To release:
    not one inside a merged branch), once its CI has passed:
 
    ```bash
-   git tag -a v0.16.0 -m "Rusty BACnet 0.16.0"
-   git push origin v0.16.0
+   git tag -a v0.17.0 -m "Rusty BACnet 0.17.0"
+   git push origin v0.17.0
    ```
 
    The tag push also starts CI's heavy jobs on the tagged commit, and the
@@ -2249,8 +2479,8 @@ To release:
    can't use, to fix forward:
 
    ```bash
-   git checkout --detach v0.16.0
-   python3 scripts/release/website_samples.py --build --build-python 0.16.0   # --build needs CMake for BACnet/SC's aws-lc
+   git checkout --detach v0.17.0
+   python3 scripts/release/website_samples.py --build --build-python 0.17.0   # --build needs CMake for BACnet/SC's aws-lc
    ```
 
    Dispatch Pages (`docs-pages.yml`, publish) only after both pass, so the
@@ -2272,9 +2502,9 @@ To release:
 | Validate | Runs the release script tests (`scripts/release/test_*.py`, `scripts/test_changelog.py`). Checks, with `release_version.py`, that every publishable crate has the workspace version, except `bacnet-time`, which versions on its own, and, for a tag, that the tag is `v<version>` and the commit is on `dev`'s or `main`'s first-parent history (`git rev-list --first-parent`), so a commit inside a merged PR's branch doesn't qualify. For a tag, checks that no `changelog.d/` fragment is left unassembled. Extracts the notes with `changelog_notes.py` and writes `THIRD-PARTY-NOTICES`. |
 | CI gate | `ci_gate.py` on the release commit (a PR's head on a PR's dry run). On a tag it waits for the CI run the tag's push started; a dry run checks once and only warns. See [CI gate](#ci-gate). |
 | Crates and sdist | `cargo publish --workspace --dry-run --locked`, which packages every publishable crate and builds each against the others as published. Then `cargo package` for the `crates` artifact, and `maturin sdist`. |
-| Build (linux-x86_64, linux-aarch64, macos-x86_64, macos-arm64, windows-x86_64) | The wheels for CPython 3.11 to 3.14 (`PYTHONS`) and the CLI, on each platform's own runner, then the CLI's MCP bundle from that binary (`mcpb.py pack`, no second build). See [Builds](#builds) and [MCP bundles](#mcp-bundles). |
+| Build (linux-x86_64, linux-aarch64, macos-x86_64, macos-arm64, windows-x86_64) | The [abi3 wheel](#one-wheel-per-platform) and the CLI, on each platform's own runner, then the CLI's MCP bundle from that binary (`mcpb.py pack`, no second build). See [Builds](#builds) and [MCP bundles](#mcp-bundles). |
 | Check the artifacts | `check_artifacts.py` over every file, then the `release-assets` artifact: what the publish jobs upload. See below. |
-| Smoke test (Linux x86_64, Linux aarch64, macOS arm64, macOS x86_64, Windows x86_64) | Each platform's wheels and CLI, run on that platform. See [Smoke tests](#smoke-tests). |
+| Smoke test (Linux x86_64, Linux aarch64, macOS arm64, macOS x86_64, Windows x86_64) | Each platform's wheel, on CPython 3.11 to 3.14 (`PYTHONS`), and CLI, run on that platform. See [Smoke tests](#smoke-tests). |
 | Publish plan (dry run) | Dry runs only, read only: `release_api.py plan`, `publish_crates.sh --dry-run`, the draft's bundle check (`mcpb.py adopt` on the unsigned bundles), and, for information, each MCP bundle's signature state and `mcpb verify`'s answer. See [Publish plan](#publish-plan-dry-run). |
 | PyPI trusted publishing | Releases only, in the `release` environment, as soon as Validate passes: exchanges the job's OIDC token for a PyPI upload token, which proves PyPI's trusted publisher matches this workflow. The minted token is masked at once, never printed and discarded. See [Secrets and environment](#secrets-and-environment). |
 | Sign the MCP bundles | Releases only, in the `release` environment, on macOS: when the environment holds a signing certificate, `mcpb sign` on a copy of each bundle; then the `mcpb-bundles` artifact, only the bundles, signed or not. A signing failure publishes the bundle unsigned; the job's time limit or a failed checkout, download or upload fails the job, which holds the release until it is re-run. See [Signing the MCP bundles](#signing-the-mcp-bundles). |
@@ -2284,7 +2514,7 @@ To release:
 | GitHub release | `release_api.py publish`: publishes the staged draft, unchanged. |
 
 **Check the artifacts.** `check_artifacts.py` checks that there is one wheel
-per Python and platform with the right tags, version (the workspace version
+per platform with the right tags, version (the workspace version
 in PEP 440 form) and extension module, and `THIRD-PARTY-NOTICES` in each wheel
 and the sdist. For every binary it checks the architecture and linkage: ELF
 with nothing above glibc 2.17 (`objdump -T`) and no dynamic libpcap; Mach-O
@@ -2318,11 +2548,11 @@ build.
 
 | Artifacts | Runner | Toolchain |
 | --- | --- | --- |
-| Linux x86_64 wheels and `bacnet-linux-amd64` | `ubuntu-24.04` | the manylinux2014 image: CentOS 7, glibc 2.17, GCC 10 |
-| Linux aarch64 wheels and `bacnet-linux-arm64` | `ubuntu-24.04-arm` | the manylinux2014 image for aarch64 |
-| macOS x86_64 wheels and `bacnet-macos-amd64` | `macos-26-intel` | Xcode's clang and linker |
-| macOS arm64 wheels and `bacnet-macos-arm64` | `macos-26` | Xcode's clang and linker |
-| Windows x86_64 wheels and `bacnet-windows-amd64.exe` | `windows-2025` | MSVC, with the image's NASM for AWS-LC |
+| Linux x86_64 wheel and `bacnet-linux-amd64` | `ubuntu-24.04` | the manylinux2014 image: CentOS 7, glibc 2.17, GCC 10 |
+| Linux aarch64 wheel and `bacnet-linux-arm64` | `ubuntu-24.04-arm` | the manylinux2014 image for aarch64 |
+| macOS x86_64 wheel and `bacnet-macos-amd64` | `macos-26-intel` | Xcode's clang and linker |
+| macOS arm64 wheel and `bacnet-macos-arm64` | `macos-26` | Xcode's clang and linker |
+| Windows x86_64 wheel and `bacnet-windows-amd64.exe` | `windows-2025` | MSVC, with the image's NASM for AWS-LC |
 
 Nothing is cross-compiled or emulated. The labels name an image version, not
 `-latest`, so a move to a newer image is a reviewed change. `macos-26-intel`
@@ -2336,7 +2566,7 @@ but its smoke test would then have no runner.
 Every file gets the static checks above, and the smoke tests run every wheel
 and CLI on its own platform: Linux on both architectures, on Ubuntu 24.04 and
 in CentOS 7 (glibc 2.17), macOS on Apple Silicon and Intel, and Windows. The
-Python suite runs against the installed cp312 wheel on both Linux
+Python suite runs against the wheel, installed in CPython 3.12, on both Linux
 architectures; on macOS and Windows, native tests run it against each PR's
 own build. These tests show that the files load and work on those hosts.
 They say nothing about hardware, or about older macOS and Windows versions
@@ -2395,8 +2625,8 @@ Each Smoke test job downloads its platform's `wheels-<platform>` and
 CPython 3.11 to 3.14 with `actions/setup-python`. The jobs are independent:
 one failing doesn't cancel the others.
 
-- **Wheels.** Each wheel, installed with `pip --no-index --no-deps` into a
-  fresh venv of its own CPython, runs
+- **Wheel.** The wheel, installed with `pip --no-index --no-deps` into a
+  fresh venv of each CPython, runs
   [`wheel_smoke.py`](../scripts/release/wheel_smoke.py): the installed version
   is the release's; `list_serial_ports()` returns a list of port names, which
   on macOS goes through IOKit and CoreFoundation, both of which must then be
@@ -2409,7 +2639,7 @@ one failing doesn't cancel the others.
   print `bacnet <version>`, `--help` runs, `mcp serve --stdio` without a
   profile must give the MCP server's own refusal (a build without `mcp`
   gives the rebuild advice instead; `mcp --help` parses either way), and the README quickstart `read` and
-  `--json readm` run against the README server on the cp312 wheel (the website sample tests check that its copy of that server matches the README). On Linux,
+  `--json readm` run against the README server in the CPython 3.12 venv (the website sample tests check that its copy of that server matches the README). On Linux,
   `capture --read` also decodes a one-packet pcap file, through the static
   libpcap and its filter compiler, without needing capture privileges. The
   macOS and Windows builds have no packet capture.
@@ -2421,18 +2651,23 @@ one failing doesn't cancel the others.
   authorize`; the authorized read-only profile
   [`mcpb/smoke-profile.toml`](../scripts/release/mcpb/smoke-profile.toml)
   must answer `initialize` with a read-only title and `tools/list` with
-  exactly the manifest's tools, each annotated read-only.
-- **Python suite** (Linux): `python -m unittest discover -s
-  crates/rusty-bacnet/tests` against the installed cp312 wheel.
+  exactly the manifest's tools, each annotated read-only, then exit 0 once
+  its stdin closes. A server is ended by closing its stdin and waiting,
+  never by a kill first: on Windows a kill that reaches a server already
+  exiting returns before the process is gone, and its executable is then
+  still in use (#3123). A file in the scratch directory still in use when
+  it is removed fails the test, beside the failure before it, if any.
+- **Python suite** (Linux): `python scripts/ci/run-python-tests.py
+  crates/rusty-bacnet/tests` against the wheel installed in CPython 3.12.
 - **glibc 2.17** (Linux):
-  [`smoke_glibc217.sh`](../scripts/release/smoke_glibc217.sh) runs the cp312
-  wheel's `wheel_smoke.py` and the CLI's `cli_smoke.sh`, capture included, in
+  [`smoke_glibc217.sh`](../scripts/release/smoke_glibc217.sh) runs the
+  wheel's `wheel_smoke.py` on the image's CPython 3.12 and the CLI's `cli_smoke.sh`, capture included, in
   the manylinux2014 image the artifacts were built in, whose CentOS 7 has
   glibc 2.17: the oldest system the Linux artifacts support.
 
-**Reading a failed smoke test.** Each job is one platform. In **Wheels, each
-CPython**, each wheel's output is a log group named after the wheel, and the
-last one shows which wheel and which check failed: the install, the import,
+**Reading a failed smoke test.** Each job is one platform. In **Wheel, each
+CPython**, each interpreter's output is a log group named after it, and the
+last one shows which CPython and which check failed: the install, the import,
 the version, the serial port listing or the round trip. On macOS, an abort
 with "symbol not found" or "Library not loaded" points at the links that the
 artifact check lists. **CLI** shows `cli_smoke.sh`'s output, with the Python
@@ -2531,15 +2766,16 @@ a malformed signature block fails the job.
     binary's asset name with `.mcpb` for `.exe` (see
     [MCP bundles](#mcp-bundles));
   - `rusty_bacnet-<version>.tar.gz`, the sdist;
-  - twenty wheels, `rusty_bacnet-<version>-cp3XY-cp3XY-<platform>.whl` for
-    CPython 3.11 to 3.14 on five platforms:
+  - five wheels, `rusty_bacnet-<version>-cp311-abi3-<platform>.whl`, each for
+    CPython 3.11 and later, on five platforms:
     `manylinux_2_17_x86_64.manylinux2014_x86_64`,
     `manylinux_2_17_aarch64.manylinux2014_aarch64`, `macosx_10_12_x86_64`,
     `macosx_11_0_arm64` and `win_amd64`;
   - `THIRD-PARTY-NOTICES`.
 
-  That is 0.11.0's asset names (the five CLI binaries on GitHub, the wheels
-  and sdist on PyPI) plus the CPython 3.14 wheels and `THIRD-PARTY-NOTICES`.
+  The CLI binaries keep 0.11.0's names. Until 0.17.0 there was a wheel for
+  each CPython on each platform (see
+  [One wheel per platform](#one-wheel-per-platform)).
 - `mcpb-bundles`: only the MCP bundles, each signed when a signing
   certificate is configured, from a release's signing job. The GitHub draft
   and release jobs take `release-assets` with these bundles in place of its
@@ -2605,7 +2841,10 @@ was written; run it again by hand after a format change. The smoke profile
 records an authorization, because a host can't run `bacnet mcp authorize`;
 `crates/bacnet-cli/tests/mcp_stdio.rs` serves it on every CI run and compares
 its tools with the manifest's, so a change to the profile format or the
-tool list fails there before a release.
+tool list fails there before a release. It also checks that each server
+exits 0 within 5 seconds of its stdin closing, and on Windows serves the
+profile from a store made private as Python makes the smoke test's
+scratch directory (#3123).
 
 ### Builds
 
@@ -2632,8 +2871,8 @@ mounted. In the image it:
   `libpcap.a` in `LIBPCAP_LIBDIR` the linker takes the archive. `LIBPCAP_VER`
   tells the crate's build script the version, which it would otherwise load a
   shared libpcap to ask;
-- builds the wheels with the pinned maturin (see below):
-  `--compatibility manylinux2014` tags them `manylinux_2_17`, and
+- builds the wheel with the pinned maturin (see below):
+  `--compatibility manylinux2014` tags it `manylinux_2_17`, and
   `--auditwheel check` fails the build on a symbol or library outside that
   policy instead of copying a library into the wheel;
 - builds the CLI with `--features sc-tls,pcap,serial,mcp`. MS/TP (`serial`) is
@@ -2645,8 +2884,8 @@ its default builder, which needs no CMake. Its build checks the compiler for
 GCC's `memcmp` bug, which GCC 10.2 doesn't have.
 
 **macOS and Windows** ([`build_native.sh`](../scripts/release/build_native.sh)).
-The job installs the pinned toolchain and the four CPythons, and the script
-builds the wheels with the pinned maturin, in a venv, then the CLI with
+The job installs the pinned toolchain and CPython 3.12, and the script
+builds the wheel with the pinned maturin, in a venv, then the CLI with
 `--features sc-tls,mcp`.
 
 Both scripts install maturin with `pip install --require-hashes --only-binary
@@ -2675,7 +2914,7 @@ x86_64), from `https://pypi.org/pypi/maturin/<version>/json`.
 - **Windows C runtime.** The CLI links it statically
   (`-C target-feature=+crt-static`), so it imports only Windows system DLLs
   and needs no Visual C++ Redistributable, which 0.11.0's did
-  (`VCRUNTIME140.dll`). The wheels link it dynamically, like other extension
+  (`VCRUNTIME140.dll`). The wheel links it dynamically, like other extension
   modules: Python for Windows ships `VCRUNTIME140.dll`, and the Universal CRT
   (`api-ms-win-crt-*`) is part of Windows 10 and later. The artifact check
   enforces both.
@@ -2684,17 +2923,39 @@ x86_64), from `https://pypi.org/pypi/maturin/<version>/json`.
   them for paths and convert them): the release ships no PDB, whose path and
   build ID change with every build, and `-Brepro` puts a hash of the output
   where the timestamps go. PyO3 links
-  each extension module to its `pythonXY.dll` with raw-dylib, so no import
-  library is needed; the artifact check makes sure each `.pyd` imports its
-  own Python's DLL and no other. AWS-LC assembles its x86_64 assembly with the
+  the extension module to the stable ABI's `python3.dll` with raw-dylib, so no
+  import library is needed; the artifact check makes sure the `.pyd` imports
+  that DLL and no CPython version's own. AWS-LC assembles its x86_64 assembly with the
   runner image's NASM.
 
 `SOURCE_DATE_EPOCH`, the commit time, pins the sdist's and the wheels'
 timestamps.
 
+#### One wheel per platform
+
+`crates/rusty-bacnet` turns on pyo3's `abi3-py311` feature, so the extension
+module uses only CPython's stable ABI as of 3.11, the oldest version the
+package supports, and one wheel per platform runs on that version and every
+later one, a new CPython included. Every build of the bindings has the
+feature, so CI tests what the release ships. Until 0.17.0 the release built a
+wheel for each of four CPythons: in December 2026 the three after the first
+took about 28 of the 67 minutes of the Intel macOS build.
+
+- **Limits.** The stable ABI leaves out some of what a class can ask for.
+  `immutable_type`, which stops Python code from setting attributes on a
+  class, needs 3.14 there, so `WritePolicy` doesn't have it; its instances
+  are still frozen. pyo3 refuses such an option when it compiles.
+- **Not covered.** Free-threaded CPython has no abi3 and never had a wheel
+  here.
+- **Raising the minimum.** Change the feature, `requires-python` and the
+  classifiers in `crates/rusty-bacnet/pyproject.toml`, and the first version in
+  `release.yml`'s `PYTHONS`, which the artifact check reads, together.
+- **A new CPython.** The published wheel already installs on it. Add it to
+  `PYTHONS` and to the smoke job's setup steps to test it.
+
 #### Release profile
 
-Both build scripts build the wheels and the CLI with `--profile dist`
+Both build scripts build the wheel and the CLI with `--profile dist`
 (#973), which the root `Cargo.toml` defines as `release` plus
 whole-program LTO (`lto = "fat"`) and one codegen unit. It keeps the
 symbol table (`strip = "debuginfo"`, which is also what `release` does by
@@ -2983,16 +3244,15 @@ permissions it declares (the workflow's default is none):
   `bacnet-bip-core` and `bacnet-router-core`, which a token scoped to
   existing crates couldn't publish, as 0.12.0 was for `bacnet-endpoint` and
   `bacnet-cli`. 0.15.0 is the first release of `bacnet-ops` and
-  `bacnet-mcp`, so its token must be able to publish new crates too.
+  `bacnet-mcp`, so its token must be able to publish new crates too, as
+  must 0.17.0's for `bacnet-sc-codec` and `bacnet-ops-core`.
   crates.io trusted publishing may replace it later.
 - **PyPI trusted publishing.** PyPI accepts the PyPI job's OIDC token for
   `rusty-bacnet` when the project's trusted publisher names owner
   `jscott3201`, repository `rusty-bacnet`, workflow `release.yml` and
-  environment `release`. No PyPI token is stored anywhere. 0.11.0 was
-  published from `ci.yml` (environment `release`), so PyPI's publisher still
-  names `ci.yml`, whose release jobs moved out in #943. Before the first
-  release, the owner adds the `release.yml` publisher on pypi.org and removes
-  the `ci.yml` one (step 0 of [To release](#trigger-and-dry-run)). The PyPI
+  environment `release`, as it has since 0.12.0 (step 0 of
+  [To release](#trigger-and-dry-run) says how to add it again). No PyPI token
+  is stored anywhere. The PyPI
   trusted publishing job checks this before crates.io: it requests the job's
   OIDC token for PyPI's audience (`https://pypi.org/_/oidc/audience`),
   exchanges it at `https://pypi.org/_/oidc/mint-token`, masks the minted

@@ -15,7 +15,7 @@ local lab. It targets ASHRAE Standard 135-2020 and isn't BTL certified.
 **[Python API](docs/python-api.md)**
 
 > [!IMPORTANT]
-> The packages, the website and docs.rs describe release **0.16.0**; this README
+> The packages, the website and docs.rs describe release **0.17.0**; this README
 > and [`docs/`](docs/) follow `dev`. It is pre-1.0, so APIs change between minor
 > releases. Use it only on networks you are authorized to access: discovery
 > sends traffic, writes change real equipment, and it makes no physical-safety
@@ -50,7 +50,7 @@ from rusty_bacnet import BACnetServer
 
 
 async def main():
-    server = BACnetServer(
+    server = BACnetServer.bip(
         device_instance=1234,
         device_name="Local BACnet lab",
         interface="127.0.0.1",
@@ -85,7 +85,7 @@ from rusty_bacnet import BACnetClient
 
 
 async def main():
-    async with BACnetClient(
+    async with BACnetClient.bip(
         interface="127.0.0.1", port=0, broadcast_address="127.0.0.1"
     ) as client:
         device = await client.device("127.0.0.1:47808")
@@ -109,7 +109,7 @@ use std::net::Ipv4Addr;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let oid = ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1)?;
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .broadcast_address(Ipv4Addr::LOCALHOST)
@@ -199,7 +199,7 @@ from rusty_bacnet import BACnetClient, ObjectIdentifier, ObjectType
 
 async def main():
     sensor = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
-    async with BACnetClient(
+    async with BACnetClient.bip(
         interface="127.0.0.1", port=0, broadcast_address="127.0.0.1"
     ) as client:
         notifications = await client.cov_notifications()
@@ -214,7 +214,7 @@ async def main():
             if notification.kind != "object":
                 continue  # a CovNotificationMultiple (a notification about several objects)
             for change in notification.values:
-                print(change["property_id"], change["value"].value)
+                print(repr(change["property_id"]), change["value"].value)
             break
 
 
@@ -285,15 +285,15 @@ Add only the crates you need. These cover the examples above:
 
 ```toml
 [dependencies]
-bacnet-client = "0.16"
-bacnet-encoding = "0.16"
-bacnet-objects = "0.16"
-bacnet-server = "0.16"
-bacnet-types = "0.16"
+bacnet-client = "0.17"
+bacnet-encoding = "0.17"
+bacnet-objects = "0.17"
+bacnet-server = "0.17"
+bacnet-types = "0.17"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
 ```
 
-The 0.16 release uses edition 2024 and needs Rust 1.95 or newer
+The 0.17 release uses edition 2024 and needs Rust 1.95 or newer
 ([building from source](https://jscott3201.github.io/rusty-bacnet/development/build-from-source/)).
 
 ## Transports
@@ -314,7 +314,7 @@ More: the [transport matrix](https://jscott3201.github.io/rusty-bacnet/reference
 
 ## Cryptography on BACnet/SC
 
-As of release 0.16.0, December 2026. Release 0.15.0, built with the
+As of release 0.17.0, January 2027. Release 0.15.0, built with the
 project's default features, lists its one hybrid group last, so two 0.15.0
 peers settle on a classical key exchange; it has no policy setting or
 session report.
@@ -423,17 +423,19 @@ Depend on the highest layer that covers your task; the
 
 - **Codecs and cores** (`no_std`, no allocator): `bacnet-time`, `bacnet-npdu`, `bacnet-mstp-codec`, `bacnet-bip-codec`, `bacnet-mstp-core`, `bacnet-bip-core`, `bacnet-router-core`
 - **Protocol** (`no_std`, allocator optional): `bacnet-types`, `bacnet-encoding`, `bacnet-services`
+- **BACnet/SC messages** (`no_std` with an allocator): `bacnet-sc-codec`, new in 0.17.0
 - **Transports and network:** `bacnet-transport`, `bacnet-network`
-- **Roles:** `bacnet-objects` and, new in 0.16.0, `bacnet-device-core` (also `no_std` with an allocator), `bacnet-client`, `bacnet-server`, `bacnet-endpoint-core`, `bacnet-endpoint`
-- **Tools:** `bacnet-cli`, `bacnet-ops` (the high-level client the CLI, TUI and MCP server share), `bacnet-mcp` and, new in 0.16.0, `bacnet-tool` (the tool's own layer over `bacnet-ops`: write safety, command classes and the BBMD survey)
+- **Roles:** `bacnet-objects` and `bacnet-device-core` (also `no_std` with an allocator), `bacnet-client`, `bacnet-server`, `bacnet-endpoint-core`, `bacnet-endpoint`
+- **Decode, format and grammar** (no I/O; builds for WebAssembly): `bacnet-ops-core`, new in 0.17.0, which `bacnet-ops` re-exports
+- **Tools:** `bacnet-cli`, `bacnet-ops` (the high-level client the CLI, TUI and MCP server share), `bacnet-mcp` and `bacnet-tool` (the tool's own layer over `bacnet-ops`: write safety, command classes and the BBMD survey)
 - **Python:** [`crates/rusty-bacnet`](crates/rusty-bacnet), built with [maturin](https://www.maturin.rs/)
 
 ## Find it in the docs
 
-The website covers 0.16.0, as do the
-[Python](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/python-api.md)
-and [CLI](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/CLI.md)
-references at the `v0.16.0` tag; [`docs/`](docs/) tracks `dev`.
+The website covers 0.17.0, as do the
+[Python](https://github.com/jscott3201/rusty-bacnet/blob/v0.17.0/docs/python-api.md)
+and [CLI](https://github.com/jscott3201/rusty-bacnet/blob/v0.17.0/docs/CLI.md)
+references at the `v0.17.0` tag; [`docs/`](docs/) tracks `dev`.
 
 | Topic | Where to look |
 |---|---|
@@ -452,9 +454,9 @@ lists what it implements. From 0.16.0, BACnet/SC key
 exchange is hybrid post-quantum first by default; authentication stays
 classical by default, with ML-DSA certificates as an opt-in policy
 ([#2872](https://github.com/jscott3201/rusty-bacnet/issues/2872); see
-[cryptography on BACnet/SC](#cryptography-on-bacnetsc)). Planned work is on the
-**[roadmap board](https://github.com/users/jscott3201/projects/4)**; releases
-have no dates and ship when their milestone is done.
+[cryptography on BACnet/SC](#cryptography-on-bacnetsc)). Planned work is in the
+**[open issues](https://github.com/jscott3201/rusty-bacnet/issues)**; releases
+have no dates and ship when their planned work is done.
 
 ## Contributing
 
@@ -471,7 +473,7 @@ cargo nextest run --workspace --exclude rusty-bacnet --locked
 cargo test --doc --workspace --exclude rusty-bacnet --locked
 ```
 
-nextest (0.9.145 or newer) skips doctests. Report vulnerabilities privately
+nextest (0.9.151 or newer) skips doctests. Report vulnerabilities privately
 under the [security policy](.github/SECURITY.md).
 
 ## License

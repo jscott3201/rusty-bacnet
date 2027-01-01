@@ -9,7 +9,7 @@ use bacnet_types::enums::ConfirmedServiceChoice;
 const INVOKE_ID_COUNT: usize = 256;
 
 /// The invoke IDs a node's pool keeps for its client role (#2617), the
-/// `requester` reserve an endpoint session with a client role passes to
+/// `requester` reserve an endpoint node with a client role passes to
 /// [`with_reserves`](OutboundTransactionCoordinator::with_reserves):
 /// [`LeaseOwner::Requester`] leases can always reach this many, whatever the
 /// server role holds. Half the pool, since a request refused an ID fails at
@@ -17,7 +17,7 @@ const INVOKE_ID_COUNT: usize = 256;
 pub const REQUESTER_RESERVE: usize = 128;
 
 /// The invoke IDs a node's pool keeps for its server role (#2617), the
-/// `notification` reserve an endpoint session with a server role passes to
+/// `notification` reserve an endpoint node with a server role passes to
 /// [`with_reserves`](OutboundTransactionCoordinator::with_reserves):
 /// [`LeaseOwner::Notification`] leases (confirmed notifications, Audit
 /// records and the requests a server's runs make) can always reach this
@@ -536,6 +536,11 @@ pub struct OutboundTransactionCoordinator {
     /// [`ReserveError::StatePoisoned`], or sees no lease (#2559).
     state: Mutex<CoordinatorState>,
     released: tokio::sync::Notify,
+    /// Leases held past their transactions' end (#3024), under a lock of
+    /// their own that no lease, admission or release takes.
+    holds: Mutex<holds::Holds>,
+    /// Wakes the holds' timers when the node's link has stopped.
+    link_stop: tokio::sync::Notify,
 }
 
 impl Default for OutboundTransactionCoordinator {
@@ -595,6 +600,8 @@ impl OutboundTransactionCoordinator {
         Self {
             state: Mutex::new(CoordinatorState::new(ceiling)),
             released: tokio::sync::Notify::new(),
+            holds: Mutex::default(),
+            link_stop: tokio::sync::Notify::new(),
         }
     }
 
@@ -761,8 +768,7 @@ impl OutboundTransactionCoordinator {
     /// [`Self::holder_of_source`], with the service the lease asked for, so
     /// a caller can match an answer's service choice as
     /// [`Self::admit_from_source`] does (#2617). Claims nothing.
-    #[doc(hidden)]
-    pub fn lease_of_source(
+    pub(crate) fn lease_of_source(
         &self,
         immediate_mac: &[u8],
         routed_source: Option<&NpduAddress>,
@@ -960,6 +966,9 @@ fn validate_service(
 
 #[path = "coordinator_paths.rs"]
 mod paths;
+
+#[path = "coordinator_holds.rs"]
+mod holds;
 
 #[cfg(test)]
 #[path = "coordinator_tests.rs"]

@@ -13,7 +13,7 @@
 //! [`Error::LimitReached`], #1833) are there too, with a static
 //! [`Refusal`] whose owned text needs `std`, and so is persisted state
 //! ([`Error::Persistence`]), whose [`PersistenceError`] owns context text
-//! only with `std`. A
+//! only with `std`. [`Error::Together`] owns nothing either. A
 //! structured error's detail needs `alloc`; the variants for I/O and a
 //! client's lookups need `std`. There is no variant for text alone.
 
@@ -39,6 +39,7 @@ mod network_reject;
 mod persistence;
 mod refusal;
 mod remote;
+mod together;
 pub use decode::{DecodeError, DecodingKind, RangeError};
 pub use encode::{EncodeError, SegmentationError};
 #[cfg(feature = "std")]
@@ -48,6 +49,7 @@ pub use refusal::{Lifecycle, Refusal};
 #[cfg(feature = "alloc")]
 use remote::ProtocolText;
 pub use remote::RemoteError;
+pub use together::TogetherError;
 
 /// [`Error::LogNotAdvancing`]'s text.
 struct NotAdvancing {
@@ -141,44 +143,53 @@ impl fmt::Display for CutOff {
     }
 }
 
+/// [`Error::ReceiveEnded`]'s text, which says what to do and whether the
+/// device may have carried the request out.
+struct ReceiveEnd {
+    sent: bool,
+}
+
+impl fmt::Display for ReceiveEnd {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(
+            "the client's receive side ended without a stop, so no answer can arrive; open the \
+             link again with a new client: ",
+        )?;
+        if self.sent {
+            f.write_str("the request was open, and the device may have carried it out")
+        } else {
+            f.write_str("the request was not sent")
+        }
+    }
+}
+
 /// [`Error::AmbiguousDevice`]'s addresses, in the CLI's target grammar where
-/// it has a form for one: a routed station as `2:0x05`; on the local
-/// network, by the MAC's length, which names its link among this stack's
-/// transports: `mstp:5` (MS/TP), `bip6:0x0004D2` (a B/IPv6 VMAC), and
-/// six octets as `10.0.0.1:47808`, the same six octets for an SC VMAC or an
-/// Ethernet MAC too. Those read back as the same station. A local MAC of any
-/// other length, which none of this stack's transports uses, is written as
-/// `0x` and hex, which the grammar refuses.
+/// it has a form for one: a routed station as `2:0x05`
+/// ([`StationText`](crate::mac_text::StationText)); on the local network,
+/// as the form the MAC's length names among this stack's transports
+/// ([`MacText::guessed`](crate::mac_text::MacText::guessed)), since the
+/// error doesn't carry the link: `mstp:5` (MS/TP), `bip6:0x0004D2` (a
+/// B/IPv6 VMAC), and six octets as `10.0.0.1:47808`, the same six octets
+/// for an SC VMAC or an Ethernet MAC too. Those read back as the same
+/// station. A local MAC of any other length, which none of this stack's
+/// transports uses, is written as `0x` and hex, which the grammar refuses;
+/// an empty one, which names no station, as a bare `0x`.
 #[cfg(feature = "std")]
 struct Candidates<'a>(&'a [BACnetAddress]);
 
 #[cfg(feature = "std")]
 impl fmt::Display for Candidates<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let hex = |f: &mut fmt::Formatter<'_>, mac: &[u8]| {
-            f.write_str("0x")?;
-            mac.iter().try_for_each(|octet| write!(f, "{octet:02X}"))
-        };
+        use crate::mac_text::{MacText, StationText};
         for (i, address) in self.0.iter().enumerate() {
             if i > 0 {
                 f.write_str(", ")?;
             }
             let mac = address.mac_address.as_slice();
             match (address.network_number, mac) {
-                (0, [station]) => write!(f, "mstp:{station}")?,
-                (0, [_, _, _]) => {
-                    f.write_str("bip6:")?;
-                    hex(f, mac)?;
-                }
-                (0, [a, b, c, d, hi, lo]) => {
-                    let ip = std::net::Ipv4Addr::new(*a, *b, *c, *d);
-                    write!(f, "{ip}:{}", u16::from_be_bytes([*hi, *lo]))?;
-                }
-                (0, _) => hex(f, mac)?,
-                (network, _) => {
-                    write!(f, "{network}:")?;
-                    hex(f, mac)?;
-                }
+                (0, []) => f.write_str("0x")?,
+                (0, mac) => write!(f, "{}", MacText::guessed(mac))?,
+                (network, mac) => write!(f, "{}", StationText::new(network, mac))?,
             }
         }
         Ok(())
@@ -210,13 +221,15 @@ impl fmt::Display for Candidates<'_> {
 ///   acknowledgement of the wrong kind ([`Error::UnexpectedAck`]).
 /// - No answer: [`Error::Timeout`] and `Error::RouterBusyTimeout`; a
 ///   request its client or link stopped under, [`Error::RequestCutOff`];
-///   one DeviceCommunicationControl held back, [`Error::InitiationDisabled`].
-///   The last two say whether the request may have gone out.
+///   one made while, or after, the client's receive side ended by itself,
+///   [`Error::ReceiveEnded`]; one DeviceCommunicationControl held back,
+///   [`Error::InitiationDisabled`]. The last three say whether the request
+///   may have gone out.
 /// - This side's refusal, with nothing sent: [`Error::State`] with its
 ///   [`Lifecycle`], [`Error::InvalidConfig`], [`Error::InvalidArgument`],
 ///   [`Error::Unsupported`] and [`Error::LimitReached`], each with a
 ///   [`Refusal`]; and the ones that carry what a caller acts on:
-///   [`Error::SendTooLong`], [`Error::UnsupportedTransport`],
+///   [`Error::Together`], [`Error::SendTooLong`], [`Error::UnsupportedTransport`],
 ///   [`Error::RoutedPathCapacityExceeded`], `Error::AmbiguousDevice` and
 ///   `Error::UnknownDevice`.
 /// - A codec's refusal: [`Error::Encode`], [`Error::Decoding`] (with its
@@ -296,8 +309,8 @@ pub enum Error {
     /// [`Error::RoutedPathTooLong`]. Whether the device can have received
     /// the request is [`NetworkReject::single_frame`]. Only with `std`,
     /// which the client needs; the reject is boxed so the rare refusal
-    /// widens no `Result<_, Error>` (on a 32-bit target the error stays 48
-    /// octets).
+    /// widens no `Result<_, Error>` (64 octets on a 64-bit host, 56 on
+    /// wasm32).
     #[cfg(feature = "std")]
     #[error("{0}")]
     NetworkRejected(Box<NetworkReject>),
@@ -398,6 +411,14 @@ pub enum Error {
     /// resource one holder takes at a time is held by another.
     #[error("{0}")]
     LimitReached(Refusal),
+
+    /// A request held back from the ones its caller keeps together at one
+    /// device (#3231): nothing of it was sent, for a write too, and it is no
+    /// sign that the device doesn't answer. The [`TogetherError`] says why.
+    /// It speaks of the one request that was refused: in a call that sends
+    /// several, an earlier one may have gone.
+    #[error("{0}")]
+    Together(TogetherError),
 
     /// A claimed Protocol_Revision that was refused, or an object, a
     /// property or a port refused because the device's claim is older than
@@ -558,6 +579,39 @@ pub enum Error {
         /// write is not to be sent again blindly.
         sent: bool,
     },
+
+    /// The client's receive side ended while nobody asked it to (#3160):
+    /// its link's receive queue closed, as when the transport's receive
+    /// task ends after an error or a panic, or the node it runs on lost its
+    /// link that way, or the client's own dispatch task ended. No answer,
+    /// I-Am or notification can arrive from then on, though sends may
+    /// still go out, so the client fails its open requests at once rather
+    /// than at their timeouts, and refuses every later one before it is
+    /// sent. The client does not recover: open the link again with a new
+    /// client (or node). The client says how its receive side ended, and
+    /// can be waited on for it, which a host watching for this uses in
+    /// place of a request's failure. An end an owner asked for (a stop of
+    /// the client, of its node, or of its link) never ends a request with
+    /// this: that is [`Error::RequestCutOff`] or [`Error::State`].
+    #[error("{}", ReceiveEnd { sent: *.sent })]
+    ReceiveEnded {
+        /// `false`: the request was refused before anything was sent.
+        /// `true`: it was open when the receive side ended, so it, or some
+        /// of its segments, may have gone out and the device may have
+        /// carried it out: the outcome of a write is unknown, so read it
+        /// back rather than send it again blindly or take it as not
+        /// applied. A request is open from the moment it is registered,
+        /// whatever of it has left: `true` covers a segmented request whose
+        /// first segment went out and whose later ones did not, and one
+        /// whose first frame was still being sent.
+        sent: bool,
+    },
+}
+
+impl From<TogetherError> for Error {
+    fn from(error: TogetherError) -> Self {
+        Self::Together(error)
+    }
 }
 
 impl From<RevisionError> for Error {

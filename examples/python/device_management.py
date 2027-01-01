@@ -24,7 +24,7 @@ from rusty_bacnet import (
 
 async def main():
     # The server refuses DeviceCommunicationControl unless a policy allows it.
-    server = BACnetServer(
+    server = BACnetServer.bip(
         device_instance=3000,
         device_name="Managed Device",
         port=0,
@@ -35,7 +35,7 @@ async def main():
     await server.start()
     addr = await server.local_address()
 
-    async with BACnetClient(port=0) as client:
+    async with BACnetClient.bip(port=0) as client:
         ai1 = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
 
         # --- Error handling ---

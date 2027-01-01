@@ -50,7 +50,7 @@ pub async fn step(
     let built = server(object_count, policy(max_confirmed_in_flight)).await;
     let (mut report, stopped) = run_on(built, index, count, load).await;
     report.diagnostics.confirmed_peak =
-        stopped.map(|server| server.request_admission_confirmed_peak());
+        stopped.map(|server| server.request_admission_counters().confirmed_peak_active);
     report
 }
 

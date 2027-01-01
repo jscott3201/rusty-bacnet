@@ -196,6 +196,128 @@ async fn the_default_scope_is_a_local_broadcast_on_the_wire() {
     lab.stop().await;
 }
 
+/// On B/IP a directed Who-Is goes to one device's own address, by the rule
+/// a BBMD survey's addresses pass (#2969): a broadcast, multicast,
+/// unspecified or own address is refused, a range given or not, though a
+/// device was discovered there, with nothing sent or charged and the
+/// minute's broad Who-Is still to be had. Another address is asked.
+#[tokio::test]
+async fn a_directed_who_is_goes_to_one_devices_address() {
+    use super::bbmd::serve;
+    use bacnet_client::client::BACnetClient;
+    use bacnet_tool::bbmd::{address_of, mac};
+    use bacnet_transport::tap::{TapDirection, TapPeer};
+    use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+    use std::sync::Arc;
+
+    let client = Arc::new(
+        BACnetClient::bip_builder()
+            .interface(Ipv4Addr::LOCALHOST)
+            .port(0)
+            .broadcast_address(Ipv4Addr::new(127, 0, 0, 255))
+            .build()
+            .await
+            .unwrap(),
+    );
+    let mut tap = client.transport().frame_tap().subscribe();
+    // Where each APDU since the last look went. The client's own question
+    // for its network's number is a network message.
+    let mut asked = || {
+        std::iter::from_fn(|| tap.try_recv())
+            .filter(|frame| frame.direction == TapDirection::Outbound)
+            .filter(|frame| {
+                let npdu = bacnet_encoding::npdu::decode_npdu(frame.bytes.slice(4..)).unwrap();
+                !npdu.is_network_message()
+            })
+            .map(|frame| frame.peer)
+            .collect::<Vec<_>>()
+    };
+    let policy = Policy {
+        broad_discovery: true,
+        ..Policy::default()
+    };
+    let mut agent = serve(&client, policy);
+    agent.initialize().await;
+    let own = address_of(client.local_mac()).unwrap();
+    // A device that claims the subnet's broadcast address is known there.
+    let subnet = SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 255), 47808);
+    client.add_device(77, &mac(subnet)).await.unwrap();
+
+    for (address, why) in [
+        (subnet.to_string(), "directed-broadcast"),
+        ("127.0.0.255:47809".into(), "directed-broadcast"),
+        ("255.255.255.255:47808".into(), "(broadcast)"),
+        ("224.0.0.1:47808".into(), "multicast"),
+        ("0.0.0.0:47808".into(), "unspecified"),
+        (own.to_string(), "own-address"),
+    ] {
+        for range in [None, Some("70-80")] {
+            let mut args = json!({ "scope": "directed", "address": address, "wait_s": 1 });
+            if let Some(range) = range {
+                args["range"] = json!(range);
+            }
+            let result = agent.call("bacnet_discover", args).await;
+            let body = &result["structuredContent"];
+            assert_eq!(body["error"], json!("invalid-argument"), "{result}");
+            assert_eq!(body["field"], json!("address"), "{result}");
+            assert!(body["message"].as_str().unwrap().contains(why), "{result}");
+            assert_eq!(body["cost"]["requests"], json!(0), "{result}");
+        }
+    }
+    assert_eq!(asked(), [], "every refusal sends nothing");
+
+    // One address, and unknown: broad without a range, and the minute's one
+    // is still there to take.
+    let peer = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let peer: SocketAddr = peer.local_addr().unwrap();
+    let args = json!({ "scope": "directed", "address": peer.to_string(), "wait_s": 1 });
+    let result = agent.call("bacnet_discover", args).await;
+    assert_eq!(result["isError"], json!(false), "{result}");
+    assert_eq!(asked(), [TapPeer::Udp(peer)]);
+}
+
+/// Another link's addresses are no IP addresses, so that rule leaves them
+/// alone: an MS/TP station is asked, and so is a BACnet/SC VMAC that would
+/// read as a multicast address and port.
+#[tokio::test(start_paused = true)]
+async fn a_directed_who_is_on_another_link_takes_any_station() {
+    use bacnet_client::client::BACnetClient;
+    use bacnet_transport::test_transport::TestTransport;
+    use bacnet_types::data_link::DataLink;
+
+    let vmac = [0xE0, 0, 0, 1, 0xBA, 0xC0];
+    for (link, own, address, station) in [
+        (DataLink::Mstp, &[3][..], "mstp:5", &[5][..]),
+        (
+            DataLink::Sc,
+            &[2, 0, 0, 0, 0, 1],
+            "E0:00:00:01:BA:C0",
+            &vmac,
+        ),
+    ] {
+        let transport = TestTransport::builder()
+            .data_link(link)
+            .local_mac(own)
+            .build();
+        let log = transport.sent();
+        let client = BACnetClient::generic_builder()
+            .transport(transport)
+            .build()
+            .await
+            .unwrap();
+        let mut agent = super::bbmd::serve(&std::sync::Arc::new(client), Policy::default());
+        agent.initialize().await;
+        let args = json!({ "scope": "directed", "address": address, "range": "1-5", "wait_s": 1 });
+        let result = agent.call("bacnet_discover", args).await;
+        assert_eq!(reason(&result), None, "{address}: {result}");
+        let asked = log.unicasts();
+        assert_eq!(asked.len(), 1, "{address}");
+        assert_eq!(&asked[0].mac[..], station, "{address}");
+    }
+}
+
 /// A network outside 1 to 65534 is refused before anything is charged.
 #[tokio::test(start_paused = true)]
 async fn a_network_number_is_checked_first() {

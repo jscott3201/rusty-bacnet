@@ -146,6 +146,8 @@ pub(crate) struct DestinationReceiver {
     version: IpVersion,
     #[cfg(windows)]
     recv_msg: crate::sys::winsock::RecvMsg,
+    #[cfg(test)]
+    script: std::sync::Arc<read_script::ReadScript>,
 }
 
 impl DestinationReceiver {
@@ -157,6 +159,8 @@ impl DestinationReceiver {
             recv_msg: crate::sys::winsock::RecvMsg::lookup(
                 std::os::windows::io::AsSocket::as_socket(socket),
             )?,
+            #[cfg(test)]
+            script: read_script::ReadScript::open(),
         })
     }
 
@@ -190,6 +194,10 @@ impl DestinationReceiver {
         udp_socket: &UdpSocket,
         buf: &mut [u8],
     ) -> io::Result<ReceivedDatagram> {
+        #[cfg(test)]
+        if let Some(error) = self.script.next_error() {
+            return Err(error);
+        }
         let (len, peer, info) = unix::recv(udp_socket, buf, self.version)?;
         Ok(ReceivedDatagram {
             len,
@@ -211,16 +219,14 @@ impl DestinationReceiver {
         use std::os::windows::io::AsSocket;
         use windows_sys::Win32::Networking::WinSock::*;
 
+        #[cfg(test)]
+        if let Some(error) = self.script.next_error() {
+            return Err(error);
+        }
         let mut control = ControlBuffer::new();
         let received = self
             .recv_msg
-            .recv(udp_socket.as_socket(), buf, &mut control)
-            .map_err(|error| match error.raw_os_error() {
-                Some(code) => {
-                    classify_recv_error(code, &[WSAEMSGSIZE, WSAECONNRESET, WSAENETRESET])
-                }
-                None => error,
-            })?;
+            .recv(udp_socket.as_socket(), buf, &mut control)?;
         if received.flags & (MSG_TRUNC | MSG_CTRUNC) != 0 {
             return Err(invalid_metadata("truncated UDP payload or packet metadata"));
         }
@@ -259,15 +265,6 @@ impl DestinationReceiver {
 
 pub(crate) fn invalid_metadata(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
-}
-
-#[cfg_attr(not(windows), allow(dead_code))]
-fn classify_recv_error(code: i32, droppable_codes: &[i32]) -> io::Error {
-    if droppable_codes.contains(&code) {
-        invalid_metadata("droppable UDP receive error")
-    } else {
-        io::Error::from_raw_os_error(code)
-    }
 }
 
 supported_unix_item! {
@@ -316,6 +313,10 @@ fn octets_at<const N: usize>(bytes: &[u8], offset: usize) -> Option<[u8; N]> {
 mod winsock;
 #[cfg(windows)]
 use winsock::windows_destination;
+
+#[cfg(test)]
+#[path = "udp_read_script.rs"]
+pub(crate) mod read_script;
 
 #[cfg(test)]
 #[path = "udp_metadata_tests.rs"]

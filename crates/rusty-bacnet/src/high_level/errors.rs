@@ -18,7 +18,8 @@
 //!
 //! The last two carry the acknowledged write as `written`, so a caller
 //! tells "sent" from "not sent" without parsing text, and never sends a
-//! relinquish twice.
+//! relinquish twice. A BACnet/SC port's certificate steps raise their own
+//! (`sc_port_errors`).
 
 use bacnet_ops::device::Answer;
 use bacnet_ops::error::PagingFault;
@@ -62,6 +63,13 @@ const DENIED_ATTRIBUTES: [&str; 5] = [
 /// device's address in `style`, the client's link's. Futures call this on
 /// binding threads, so attributes are set through the exit gate.
 pub(crate) fn ops_err(error: OpsError, style: AddressStyle) -> PyErr {
+    // A BACnet/SC port step's fault before the timeout below: what the
+    // step did (a File emptied, or perhaps emptied) is the fact a caller
+    // needs, and a timeout underneath is its `__cause__` (#2852).
+    let error = match error {
+        OpsError::ScPort(fault) => return super::sc_port_errors::fault_err(fault, style),
+        error => error,
+    };
     let message = error.to_string();
     let not_confirmed = error.not_confirmed_text(&|address| address.styled(style));
     // A request that timed out, however the client reported it (the
@@ -143,6 +151,12 @@ pub(crate) fn ops_err(error: OpsError, style: AddressStyle) -> PyErr {
         // device may be unheard, so it is a lookup that failed.
         OpsError::TableFull { instance } => {
             lookup_error(message, Lookup::unknown(instance.to_string()))
+        }
+        // A station behind a router the full table has no row for (#3248):
+        // a lookup that failed too. Only this variant says so: a send that
+        // ran into a limit is the link's own error, as above.
+        OpsError::NoRoomForRoute { address } => {
+            lookup_error(message, Lookup::unknown(address.to_string()))
         }
         OpsError::UnknownDevice { target, asked } => lookup_error(
             match asked {
@@ -243,7 +257,7 @@ pub(super) fn write_denied(denied: &WriteDenied) -> PyErr {
     let error = BacnetWriteDeniedError::new_err(format!(
         "not sent: the client's write policy refuses priority {priority} ({}) for the \
          {what} of {} {}{index}; allow it with \
-         BACnetClient(write_policy=WritePolicy().allow_priorities([{priority}]))",
+         the client's write_policy=WritePolicy().allow_priorities([{priority}])",
         priority.purpose(),
         object_label(target.object),
         kebab(target.property),
@@ -332,10 +346,13 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
 /// What a device did, asked which device it is (#2824), as
 /// `BacnetLookupError.answer` and `answer_instance` say it: `None` when it
-/// wasn't asked (no route to it is known).
+/// wasn't asked (no route to it is known). One that announced itself as
+/// another device while a write waited says so too (#3268).
 fn answered(answer: Option<Answer>) -> (Option<&'static str>, Option<u32>) {
     match answer {
-        Some(Answer::Is(found) | Answer::Has(found)) => (Some("another-device"), Some(found)),
+        Some(Answer::Is(found) | Answer::Has(found) | Answer::Announced(found)) => {
+            (Some("another-device"), Some(found))
+        }
         Some(Answer::Not) => (Some("no-device-object"), None),
         Some(Answer::Unclear) => (Some("refused"), None),
         Some(Answer::Silent) => (Some("silent"), None),

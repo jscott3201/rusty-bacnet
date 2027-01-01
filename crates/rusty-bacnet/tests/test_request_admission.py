@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import rusty_bacnet
+from link_fixture import on_link
 from rusty_bacnet import BACnetServer
 
 
@@ -18,7 +19,8 @@ FIELDS = {
     "recovery_active", "recovery_admitted_total", "recovery_overloaded_total",
     "confirmed_global_overloaded_total", "confirmed_peer_overloaded_total",
     "unconfirmed_global_overloaded_total", "unconfirmed_peer_overloaded_total",
-    "confirmed_active", "confirmed_admitted_total", "confirmed_overloaded_total",
+    "confirmed_active", "confirmed_peak_active", "confirmed_admitted_total",
+    "confirmed_overloaded_total",
     "confirmed_shutdown_rejected_total", "unconfirmed_active",
     "unconfirmed_admitted_total", "unconfirmed_overloaded_total",
     "unconfirmed_shutdown_rejected_total", "abort_active", "abort_admitted_total",
@@ -33,9 +35,9 @@ class AdmissionSignatureTests(unittest.TestCase):
         tree = ast.parse(stub.read_text())
         classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
         server = classes["BACnetServer"]
-        constructor = next(n for n in server.body if isinstance(n, ast.FunctionDef) and n.name == "__init__")
+        constructor = next(n for n in server.body if isinstance(n, ast.FunctionDef) and n.name == "bip")
         defaults = dict(zip((a.arg for a in constructor.args.kwonlyargs), constructor.args.kw_defaults))
-        signature = inspect.signature(BACnetServer)
+        signature = inspect.signature(BACnetServer.bip)
         for name, value in [("max_confirmed_in_flight", 64), ("max_unconfirmed_in_flight", 32),
                             ("max_confirmed_in_flight_per_peer", 16), ("max_unconfirmed_in_flight_per_peer", 8),
                             ("confirmed_recovery_reserve", 4), ("max_recovery_in_flight_per_peer", 1),
@@ -60,16 +62,14 @@ class AdmissionSignatureTests(unittest.TestCase):
                     with self.subTest(transport=transport, name=name, value=value):
                         with self.assertRaises(error):
                             invalid: dict[str, Any] = {name: value}
-                            BACnetServer(123, transport=transport, **invalid)
+                            on_link(BACnetServer, transport)(123, **invalid)
                 with self.assertRaises(TypeError):
                     invalid = {name: 1.5}
-                    BACnetServer(123, transport=transport, **invalid)
+                    on_link(BACnetServer, transport)(123, **invalid)
                 valid: dict[str, Any] = {name: 2}
                 if name == "max_confirmed_in_flight":
                     valid["confirmed_recovery_reserve"] = 0
-                BACnetServer(123, transport=transport, **valid,
-                             sc_device_uuid=bytes.fromhex("8e62ac46d7084226913776a32b619315"),
-                             sc_ca_cert="ca.pem", sc_client_cert="cert.pem", sc_client_key="key.pem")
+                on_link(BACnetServer, transport)(123, **valid)
 
 
 def packet(apdu: bytes) -> bytes:
@@ -93,10 +93,10 @@ PROBE = 250
 
 class AdmissionRuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.server = BACnetServer(123, interface="127.0.0.1", port=0,
-                                  broadcast_address="127.0.0.1",
-                                  max_confirmed_in_flight=1, max_unconfirmed_in_flight=2,
-                                  confirmed_recovery_reserve=0)
+        self.server = BACnetServer.bip(123, interface="127.0.0.1", port=0,
+                                       broadcast_address="127.0.0.1",
+                                       max_confirmed_in_flight=1, max_unconfirmed_in_flight=2,
+                                       confirmed_recovery_reserve=0)
         self.server.add_analog_value(1, "Admission AV")
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(("127.0.0.1", 0))

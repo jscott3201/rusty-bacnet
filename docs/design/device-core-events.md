@@ -253,7 +253,9 @@ impl Reporter {
         out: &mut BytesMut) -> Option<Outgoing>;
     pub fn delivered(&mut self, token: Token, outcome: Delivery, now: Instant);
     pub fn overlay(&self, now: Instant) -> ActiveCovOverlay<'_>;   // §5.7
-    pub fn counters(&self) -> ReporterCounters;
+    /// The counts since the last take, each a `u32` that saturates (#2999).
+    pub fn take_counters(&mut self) -> ReporterCounters;
+    pub fn counters(&self) -> ReporterCounters;   // a look; takes nothing
 }
 ```
 
@@ -279,7 +281,7 @@ pub struct CovSubscriptionTable {
     core: bacnet_device_core::cov::CovTable,  // all table state, flights and tickets included
     wakes: BTreeMap<Token, Arc<Notify>>,      // wake-ups for workers to fence; no state
     revisits: Arc<CovRevisits>,               // the revisit task's wake-up
-    counters: Arc<AtomicCovCounters>,         // lock-free metrics, fed from the core's counts
+    counters: Arc<AtomicCovCounters>,         // lock-free `u64` totals of the core's drained counts
     timed: HistoryStore,                      // the server's lock, wake-up and guards around
                                               // the core's TimedHistories (#2320, §5.6)
 }
@@ -464,7 +466,7 @@ explicit:
 | `tokio::time::Instant`, read where needed | every call that stores or compares an instant takes `now`, a `bacnet_time::Instant` | passes `runtime_clock::core_now()` |
 | the `TimedStore` mutex | none: plain state the host guards | `cov/timed_store.rs` keeps the mutex |
 | the `select!` of `next_due` over a sleep and a `Notify` | `take_due(now)` gives the next deadline, `next_deadline()` asks for it, and `take_moved()` says one may have moved earlier | keeps the `select!`, which holds no lock; the store's guard fires the `Notify` as it drops |
-| the server's atomics, `warn!` and `debug!` | plain counts (`take_counts`) and `Dropped` reports (`take_drops`), each saying whether it is its context's first for that cause | the guard adds the counts to the atomics and logs the reports |
+| the server's atomics, `warn!` and `debug!` | plain `u32` counts, drained (`take_counts`), and `Dropped` reports (`take_drops`), each saying whether it is its context's first for that cause | the guard adds the counts to the atomics and logs the reports |
 | a claim requeued by `Drop` | a claim is data: its holder calls `commit` or `give_back(claim, now)`; or lodges it (`lodge(claim, deadline)`) and settles it by `ClaimId`, and an unsettled one is given back by `take_due` at its deadline | guards that settle on drop (below) |
 | the send turn's RAII | `begin_send`, `end_send` | `SendTurn` keeps its `Drop` |
 | std hash maps | B-tree maps, keyed by monitored object first | due references come out in key order |
@@ -2023,7 +2025,7 @@ Code read at dev `c308eda25`. Sizes (§8): the `objects` image built with
 | `CovSubscription`, the table (as `CovTable`), removal, purge, lookups | `cov.rs:51-422` | ~370 |
 | `SubscriberEndpoint`, `CovRecipient`, keys, snapshot | `cov/identity.rs` | 221 |
 | Admission, Multiple contexts included | `cov/admission.rs` | 463 |
-| `CovPolicy`, validation, counts (atomics stay hosted) | `cov/policy.rs:1-304` | ~290 |
+| `CovPolicy`, validation, counts (atomics stay hosted, and so does the totals' type since #2999) | `cov/policy.rs:1-304` | ~290 |
 | `CovTimeRemaining`, `remaining_lifetime` | `cov/lifetime.rs:1-61` | 61 |
 | Flight decisions as plain state (§5.5); the worker's `select!` stays | `cov/confirmed.rs:1-446` | ~300 |
 | Ticket and completion order as a plain counter | `cov/observation_order.rs:1-109` | ~110 |

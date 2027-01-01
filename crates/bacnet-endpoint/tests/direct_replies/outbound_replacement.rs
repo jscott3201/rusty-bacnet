@@ -1,6 +1,8 @@
 //! Hold genuine outbound admission before network dispatch, then replace it.
 use super::*;
+use bacnet_endpoint::{Node, read_only_server};
 use bacnet_services::write_property::WritePropertyRequest;
+use bacnet_transport::link::Prebuilt;
 use bacnet_types::primitives::PropertyValue;
 use std::sync::{Arc, Mutex};
 
@@ -74,20 +76,22 @@ async fn outbound_admitted_write_keeps_identity_after_replacement_without_reply_
         data.freeze(),
     ))
     .await;
-    let a = bounded(observations.recv()).await.unwrap();
+    let a = bounded_for(STEP, observations.recv()).await.unwrap();
+    // B is the dialled peer connecting back with its own certificate: only
+    // the holder of the dialled connection can replace it (#2954).
     let b = bacnet_transport::sc_tls::TlsWebSocket::connect_direct(
         &format!(
             "wss://localhost:{}/.bacnet/sc",
             peer.local.local_addr().port()
         ),
-        ca.tls("replacement"),
+        peer.tls.clone(),
     )
     .await
     .unwrap();
     let mut connection = bacnet_transport::sc::ScConnection::new(REMOTE, [2; 16]);
     let mut bytes = BytesMut::new();
     encode_sc_message(&mut bytes, &connection.build_connect_request());
-    b.send(&bytes).await.unwrap();
+    b.send(Bytes::copy_from_slice(&bytes)).await.unwrap();
     assert_eq!(
         decode_sc_message(&b.recv().await.unwrap())
             .unwrap()
@@ -101,28 +105,22 @@ async fn outbound_admitted_write_keeps_identity_after_replacement_without_reply_
             .build_direct_encapsulated_npdu(&wire(&read_name(91)), &[])
             .unwrap(),
     );
-    b.send(&bytes).await.unwrap();
-    let identity_b = bounded(observations.recv()).await.unwrap();
-    assert_ne!(a.leaf_sha256(), identity_b.leaf_sha256());
+    b.send(bytes.freeze()).await.unwrap();
+    let identity_b = bounded_for(STEP, observations.recv()).await.unwrap();
+    assert_eq!(a.leaf_sha256(), identity_b.leaf_sha256());
     assert_ne!(a.incarnation(), identity_b.incarnation());
     release_a.send(()).unwrap();
-    bounded(async {
-        loop {
-            if server
-                .read_local(&csv_oid(), PropertyIdentifier::DESCRIPTION, None)
-                .await
-                .unwrap()
-                == PropertyValue::CharacterString("A".into())
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
+    spin_until_for(STEP, "the write to land", async || {
+        server
+            .read_local(&csv_oid(), PropertyIdentifier::DESCRIPTION, None)
+            .await
+            .unwrap()
+            == PropertyValue::CharacterString("A".into())
     })
     .await;
     assert_eq!(*authorized.lock().unwrap(), vec![a]);
     release_b.send(()).unwrap();
-    let reply = bounded(async {
+    let reply = bounded_for(STEP, async {
         tokio::select! {
             direct=b.recv()=>direct.unwrap(),
             hub=peer.hub.recv()=>panic!("retired request escaped through Hub: {hub:?}"),
@@ -243,40 +241,64 @@ async fn outbound_endpoint_refusal_after_replacement(refusal: Refusal, same_leaf
             }
         }
     });
-    let mut session = EndpointSession::new(port, SessionRole::Both, SessionConfig::default())
-        .unwrap().device(node())
+    let mut node = Node::builder(Prebuilt::new(port))
+        .device(node())
         // A 50-octet requester cannot receive this name without segmentation.
-        .with_database(database(&"x".repeat(200)));
-    session.start().await.unwrap();
+        .database(database(&"x".repeat(200)))
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
+    node.start().await.unwrap();
     let ordinary_before = ordinary_sends.len();
     peer.send(&refusal.request(80)).await;
-    let live_identity = bounded(observations.recv()).await.unwrap();
+    let live_identity = bounded_for(STEP, observations.recv()).await.unwrap();
     refusal.assert_response(peer.receive().await, 80);
     assert_eq!(ordinary_sends.len(), ordinary_before);
 
     peer.send(&refusal.request(81)).await;
-    let identity_a = bounded(observations.recv()).await.unwrap();
+    let identity_a = bounded_for(STEP, observations.recv()).await.unwrap();
     assert_eq!(identity_a, live_identity);
+    // Only the dialled peer's own certificate replaces the dialled
+    // connection (#2954). Another leaf takes its VMAC and UUID once that
+    // connection has ended, which stopping the peer's listener brings
+    // about; it is refused until the local side has let the claims go.
     let b_tls = if same_leaf {
         peer.tls.clone()
     } else {
+        peer.listener.stop().await;
         ca.tls("replacement")
     };
-    let b = bounded(bacnet_transport::sc_tls::TlsWebSocket::connect_direct(
-        &format!(
-            "wss://localhost:{}/.bacnet/sc",
-            peer.local.local_addr().port()
-        ),
-        b_tls,
-    ))
-    .await
-    .unwrap();
     let mut connection = bacnet_transport::sc::ScConnection::new(REMOTE, [2; 16]);
     let mut bytes = BytesMut::new();
-    encode_sc_message(&mut bytes, &connection.build_connect_request());
-    b.send(&bytes).await.unwrap();
-    let accept = decode_sc_message(&bounded(b.recv()).await.unwrap()).unwrap();
-    assert!(connection.handle_connect_accept(&accept));
+    // Real sockets: a wall-clock bound, so a slow runner cannot fail it.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let b = loop {
+        let b = bounded_for(
+            STEP,
+            bacnet_transport::sc_tls::TlsWebSocket::connect_direct(
+                &format!(
+                    "wss://localhost:{}/.bacnet/sc",
+                    peer.local.local_addr().port()
+                ),
+                b_tls.clone(),
+            ),
+        )
+        .await
+        .unwrap();
+        bytes.clear();
+        encode_sc_message(&mut bytes, &connection.build_connect_request());
+        b.send(Bytes::copy_from_slice(&bytes)).await.unwrap();
+        let accept = decode_sc_message(&bounded_for(STEP, b.recv()).await.unwrap()).unwrap();
+        if connection.handle_connect_accept(&accept) {
+            break b;
+        }
+        assert!(
+            !same_leaf && std::time::Instant::now() < deadline,
+            "the claims were never let go"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    };
     bytes.clear();
     encode_sc_message(
         &mut bytes,
@@ -284,8 +306,8 @@ async fn outbound_endpoint_refusal_after_replacement(refusal: Refusal, same_leaf
             .build_direct_encapsulated_npdu(&wire(&read_name(82)), &[])
             .unwrap(),
     );
-    b.send(&bytes).await.unwrap();
-    let identity_b = bounded(observations.recv()).await.unwrap();
+    b.send(bytes.freeze()).await.unwrap();
+    let identity_b = bounded_for(STEP, observations.recv()).await.unwrap();
     assert_eq!(
         identity_a.leaf_sha256() == identity_b.leaf_sha256(),
         same_leaf
@@ -296,24 +318,23 @@ async fn outbound_endpoint_refusal_after_replacement(refusal: Refusal, same_leaf
     // B's request is let in: the server's handler for A ends (its request
     // admitted, none active), and its answer went neither through the Hub
     // nor by the ordinary path.
-    let server = session.server().unwrap();
+    let server = node.server().unwrap();
     let admitted = server.request_admission_counters().confirmed_admitted_total;
     release_a.send(()).unwrap();
-    bounded(async {
-        loop {
+    spin_until_for(
+        STEP,
+        "the request to be admitted and finished",
+        async || {
             let counters = server.request_admission_counters();
-            if counters.confirmed_admitted_total > admitted && counters.confirmed_active == 0 {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
+            counters.confirmed_admitted_total > admitted && counters.confirmed_active == 0
+        },
+    )
     .await;
     assert_eq!(ordinary_sends.len(), ordinary_before);
     assert!(futures_util::poll!(Box::pin(peer.hub.recv()).as_mut()).is_pending());
 
     release_b.send(()).unwrap();
-    let reply = bounded(async {
+    let reply = bounded_for(STEP, async {
         tokio::select! {
             direct = b.recv() => direct.unwrap(),
             hub = peer.hub.recv() => panic!("retired response escaped through Hub: {hub:?}"),
@@ -335,7 +356,7 @@ async fn outbound_endpoint_refusal_after_replacement(refusal: Refusal, same_leaf
     assert_eq!(ack.property_identifier, PropertyIdentifier::OBJECT_NAME);
     assert_eq!(ordinary_sends.len(), ordinary_before);
     assert!(futures_util::poll!(Box::pin(peer.hub.recv()).as_mut()).is_pending());
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     bridge.abort();
     if let Err(error) = bridge.await {
         assert!(error.is_cancelled(), "intake bridge failed: {error}");

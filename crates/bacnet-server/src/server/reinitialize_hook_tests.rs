@@ -37,6 +37,10 @@ async fn answer(handler: &ReinitializeHandler) -> (Apdu, AfterReply) {
         |_, _| Ok(()),
         Some(handler),
         requester,
+        ScPorts {
+            gate: &Default::default(),
+            config: &ServerConfig::default(),
+        },
         |_, _| {},
     )
     .await

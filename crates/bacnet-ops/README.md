@@ -15,8 +15,9 @@ targets, values and devices the same way and obey the same request limits.
 - `format` and `label`: property values as display text, and how objects,
   properties and command priorities are named.
 - `limits`: a global request-rate cap, one outstanding confirmed request
-  per device, optional rates per network, and per-caller accounts with
-  their own token buckets.
+  per device and per network behind a router, optional rates per network,
+  per-caller accounts with their own token buckets, and requests to one
+  device kept together (`Device::together`).
 - `client`: `Client`, the read operations over a `BACnetClient`:
   properties (by ReadPropertyMultiple, falling back to ReadProperty),
   the object list, a device summary, trend log pages, alarms and the
@@ -44,6 +45,13 @@ targets, values and devices the same way and obey the same request limits.
   every 10 s or slower when the device refuses COV, however many listeners
   share it; it keeps the latest values, so reading a watched point sends
   nothing, and folds bursts of notifications, counting what it folds.
+
+The modules with no I/O in them (`decode`, `format`, `label`, `parse`,
+`quoted`, and of `write` the command `Priority` and what a write at one does)
+are the
+[`bacnet-ops-core`](https://crates.io/crates/bacnet-ops-core) crate,
+re-exported here at these paths; it builds without Tokio and for
+WebAssembly.
 
 The parts only the tool uses (the write-safety core, command classes
 and the BBMD survey) are the

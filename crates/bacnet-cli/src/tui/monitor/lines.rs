@@ -21,7 +21,7 @@ pub(crate) type MonitorReader = Box<dyn MonitorRead>;
 pub(crate) enum CliSerial {
     /// A system serial port.
     #[cfg(feature = "serial")]
-    System(crate::mstp::Serial),
+    System(crate::mstp::serial::Serial),
     /// One end of an in-memory line.
     #[cfg(test)]
     Test(bacnet_transport::mstp::LoopbackSerial),
@@ -161,7 +161,7 @@ fn system_monitor(_port: &str, _baud: u32) -> Result<MonitorReader, MonitorAdmis
 
 #[cfg(feature = "serial")]
 fn system_serial(mstp: &crate::mstp::MstpArgs) -> Result<CliSerial, Error> {
-    crate::mstp::open_serial(mstp).map(CliSerial::System)
+    crate::mstp::serial::open_serial(mstp).map(CliSerial::System)
 }
 
 #[cfg(not(feature = "serial"))]

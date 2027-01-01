@@ -17,7 +17,7 @@ use bacnet_types::enums::PropertyIdentifier as P;
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{Date, PropertyValue, Time};
 
-use crate::clock::{UNSPECIFIED_DATETIME, local_moment};
+use crate::clock::{UNSPECIFIED_DATE_TIME, local_moment};
 use crate::common;
 use crate::property_metadata::{
     PropertyConformance::Optional, PropertyMetadata, PropertyWriteCapability::Always,
@@ -40,7 +40,7 @@ impl End {
     /// The end `value` names, or `None` for a value that is neither wholly
     /// unspecified nor an actual moment ([`local_moment`]'s rules).
     fn of(value: (Date, Time)) -> Option<Self> {
-        if value == UNSPECIFIED_DATETIME {
+        if value == UNSPECIFIED_DATE_TIME {
             return Some(Self::Open);
         }
         local_moment(value).map(Self::At)
@@ -61,8 +61,8 @@ impl Default for LogWindow {
     /// Both ends unspecified: a span that is always open.
     fn default() -> Self {
         Self {
-            start: UNSPECIFIED_DATETIME,
-            stop: UNSPECIFIED_DATETIME,
+            start: UNSPECIFIED_DATE_TIME,
+            stop: UNSPECIFIED_DATE_TIME,
             open: Some(true),
         }
     }
@@ -136,7 +136,7 @@ impl LogWindow {
     /// Whether both ends are open, so the span admits every moment and a look
     /// needs no clock.
     pub(crate) fn is_unbounded(&self) -> bool {
-        self.start == UNSPECIFIED_DATETIME && self.stop == UNSPECIFIED_DATETIME
+        self.start == UNSPECIFIED_DATE_TIME && self.stop == UNSPECIFIED_DATE_TIME
     }
 
     /// Whether `value` names an actual moment, by the rules a window end
@@ -212,8 +212,8 @@ mod tests {
         assert!(span.admits(at(3, 11)));
         assert!(!span.admits(at(3, 12)));
         // An unspecified end is open on its side.
-        assert!(window(UNSPECIFIED_DATETIME, at(3, 12)).admits(at(1, 0)));
-        assert!(window(at(3, 10), UNSPECIFIED_DATETIME).admits(at(30, 23)));
+        assert!(window(UNSPECIFIED_DATE_TIME, at(3, 12)).admits(at(1, 0)));
+        assert!(window(at(3, 10), UNSPECIFIED_DATE_TIME).admits(at(30, 23)));
         assert!(LogWindow::default().admits(at(1, 0)));
         assert!(LogWindow::default().is_unbounded());
         // A stop at or before the start admits nothing.
@@ -222,7 +222,7 @@ mod tests {
             assert!((0..24).all(|hour| !empty.admits(at(3, hour))));
         }
         // A moment that isn't actual is never inside.
-        assert!(!LogWindow::default().admits(UNSPECIFIED_DATETIME));
+        assert!(!LogWindow::default().admits(UNSPECIFIED_DATE_TIME));
     }
 
     #[test]
@@ -236,7 +236,7 @@ mod tests {
                 ..time
             },
         );
-        let mut span = window(loose, UNSPECIFIED_DATETIME);
+        let mut span = window(loose, UNSPECIFIED_DATE_TIME);
         let just_before = Time {
             hour: 9,
             minute: 59,
@@ -290,7 +290,7 @@ mod tests {
         assert_eq!(span.read(P::START_TIME).unwrap(), value(at(3, 10)));
         assert_eq!(
             span.read(P::STOP_TIME).unwrap(),
-            value(UNSPECIFIED_DATETIME)
+            value(UNSPECIFIED_DATE_TIME)
         );
         assert!(span.write(P::LOG_INTERVAL, &value(at(3, 10))).is_none());
 
@@ -338,8 +338,8 @@ mod tests {
                     ..time
                 },
             ),
-            (date, UNSPECIFIED_DATETIME.1),
-            (UNSPECIFIED_DATETIME.0, time),
+            (date, UNSPECIFIED_DATE_TIME.1),
+            (UNSPECIFIED_DATE_TIME.0, time),
         ] {
             refused(value(partly), ErrorCode::VALUE_OUT_OF_RANGE);
         }

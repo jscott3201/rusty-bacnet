@@ -9,10 +9,8 @@ fn life_safety_outcome_and_error_forward_without_losing_deltas() {
     let mut point = LifeSafetyPointObject::new(1, "wrapped point").unwrap();
     point.set_operation_expected(LifeSafetyOperation::SILENCE);
     let mut object: Box<dyn BACnetObject> = Box::new(point);
-    let owner = bacnet_objects::database::AuditOwnership::for_source(
-        oid(ObjectType::DEVICE, 123),
-        selected(),
-    );
+    let owner =
+        bacnet_objects::host::AuditOwnership::for_source(oid(ObjectType::DEVICE, 123), selected());
     source_reporter::install(
         &mut object,
         &owner,
@@ -54,10 +52,8 @@ fn absent_life_safety_capability_remains_explicitly_unsupported() {
         bacnet_objects::analog::AnalogInputObject::new(1, "input", EngineeringUnits::SQUARE_METERS)
             .unwrap(),
     );
-    let owner = bacnet_objects::database::AuditOwnership::for_source(
-        oid(ObjectType::DEVICE, 123),
-        selected(),
-    );
+    let owner =
+        bacnet_objects::host::AuditOwnership::for_source(oid(ObjectType::DEVICE, 123), selected());
     source_reporter::install(
         &mut object,
         &owner,
@@ -72,10 +68,8 @@ fn absent_life_safety_capability_remains_explicitly_unsupported() {
 fn life_safety_application_values_forward_through_the_wrapper() {
     let mut object: Box<dyn BACnetObject> =
         Box::new(LifeSafetyPointObject::new(1, "wrapped point").unwrap());
-    let owner = bacnet_objects::database::AuditOwnership::for_source(
-        oid(ObjectType::DEVICE, 123),
-        selected(),
-    );
+    let owner =
+        bacnet_objects::host::AuditOwnership::for_source(oid(ObjectType::DEVICE, 123), selected());
     source_reporter::install(
         &mut object,
         &owner,

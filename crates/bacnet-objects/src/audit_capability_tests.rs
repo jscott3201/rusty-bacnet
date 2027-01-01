@@ -7,7 +7,8 @@
 
 use crate::audit::AuditReporterObject;
 use crate::catalogue::representatives;
-use crate::database::{AuditOwnership, ObjectDatabase};
+use crate::database::ObjectDatabase;
+use crate::host::{AuditOwnership, AuditReporterRuntime, AuditReporterState};
 use crate::traits::BACnetObject;
 use alloc::boxed::Box;
 use alloc::collections::BTreeSet;
@@ -131,27 +132,14 @@ fn an_active_source_owner_refuses_monitored_objects_only_while_active() {
         configure(&mut reporter, Some(&lease), selected()),
         Err(Error::Unsupported(_))
     ));
-    assert!(
-        reporter
-            .configuration_internal()
-            .monitored_objects
-            .is_none()
-    );
+    assert!(reporter.configuration().monitored_objects.is_none());
     // Without monitored objects the owner has nothing to refuse.
     configure(&mut reporter, Some(&lease), None).unwrap();
-    assert_eq!(
-        reporter.configuration_internal().audit_level,
-        AuditLevel::AUDIT_ALL
-    );
+    assert_eq!(reporter.configuration().audit_level, AuditLevel::AUDIT_ALL);
     // A sealed owner, or none at all, leaves the Reporter's own checks.
     owner.seal();
     configure(&mut reporter, Some(&lease), selected()).unwrap();
-    assert!(
-        reporter
-            .configuration_internal()
-            .monitored_objects
-            .is_some()
-    );
+    assert!(reporter.configuration().monitored_objects.is_some());
     configure(&mut reporter, None, None).unwrap();
 }
 
@@ -166,12 +154,7 @@ fn a_dead_source_owner_refuses_nothing() {
     drop(owner);
     assert!(lease.upgrade().is_none());
     configure(&mut reporter, Some(&lease), Some(alloc::vec![])).unwrap();
-    assert!(
-        reporter
-            .configuration_internal()
-            .monitored_objects
-            .is_some()
-    );
+    assert!(reporter.configuration().monitored_objects.is_some());
 }
 
 /// A custom object of any type: none of the built-in state.

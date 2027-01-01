@@ -23,8 +23,8 @@ use bacnet_transport::port::ReceivedNpdu;
 use bacnet_transport::test_transport::{SendLog, TestTransport, TestTransportBuilder};
 use bacnet_types::MacAddr;
 use bacnet_types::enums::{
-    ConfirmedServiceChoice, EngineeringUnits, ObjectType, PropertyIdentifier, Segmentation,
-    UnconfirmedServiceChoice,
+    ConfirmedServiceChoice, EngineeringUnits, ObjectType, PropertyIdentifier, RejectReason,
+    Segmentation, UnconfirmedServiceChoice,
 };
 use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
@@ -36,14 +36,19 @@ use crate::device::{Device, DeviceAddress};
 use crate::error::OpsError;
 use crate::limits::RequestLimits;
 
+pub(crate) mod failure;
+
+use failure::{Failure, asks_name};
+
 /// The instance the tests' devices share.
 pub(crate) const N: u32 = 1001;
 
 /// A client that times out in one second, with no retries.
 pub(crate) fn config() -> ClientConfig {
     ClientConfig {
-        apdu_timeout_ms: 1_000,
-        apdu_retries: 0,
+        requests: bacnet_types::request_settings::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_secs(1))
+            .with_apdu_retries(0),
         ..ClientConfig::default()
     }
 }
@@ -76,9 +81,9 @@ pub(crate) async fn settle() {
     tokio::time::sleep(Duration::from_millis(100)).await;
 }
 
-/// Wait out the provisional window of a handle placed on a lone claim
-/// (#2824), the resolve wait: a claim elsewhere after it is judged by the
-/// handles' own rules (#2795) rather than clearing the placement.
+/// Wait out the window of a handle's placement (#2824), the resolve wait: a
+/// claim elsewhere after it is judged by the handles' own rules (#2795)
+/// rather than contesting the place.
 pub(crate) async fn past_provisional() {
     tokio::time::sleep(crate::client::RESOLVE_WAIT + Duration::from_millis(100)).await;
 }
@@ -119,6 +124,19 @@ pub(crate) fn at(n: u8) -> DeviceAddress {
     DeviceAddress::local(&mac(n)).unwrap()
 }
 
+/// A frame sent on the link, as [`Bus::log`] keeps it.
+#[derive(Clone, Debug)]
+pub(super) struct Logged {
+    /// When it was sent.
+    pub(super) at: tokio::time::Instant,
+    pub(super) from: MacAddr,
+    /// `None` for a broadcast.
+    pub(super) to: Option<MacAddr>,
+    /// It never arrives.
+    pub(super) lost: bool,
+    pub(super) npdu: Bytes,
+}
+
 struct Port {
     mac: MacAddr,
     inbox: mpsc::Sender<ReceivedNpdu>,
@@ -133,13 +151,21 @@ pub(crate) struct Bus {
     broken: Mutex<HashSet<u8>>,
     /// Unicasts to each station still to be lost on the way, as one lost
     /// datagram is.
-    losing: Mutex<std::collections::HashMap<u8, usize>>,
+    /// Per station: the unicasts to let through first, then how many to
+    /// lose.
+    losing: Mutex<std::collections::HashMap<u8, (usize, usize)>>,
     /// The Time_Of_Device_Restart each station answers a ReadProperty of
     /// with, in place of its server, which has none.
     restart_times: Mutex<std::collections::HashMap<u8, Vec<u8>>>,
-    /// Confirmed requests to each station still to draw a Reject or an
-    /// Abort from it in place of its server's answer.
-    turning: Mutex<std::collections::HashMap<u8, (usize, TurnAway)>>,
+    /// Per station: the confirmed requests to let through first, then how
+    /// many draw a Reject or an Abort from it in place of its server's
+    /// answer, and which.
+    turning: Mutex<std::collections::HashMap<u8, (usize, usize, TurnAway)>>,
+    /// How each station fails a request that asks which instance it is, by
+    /// the wildcard instance (#2833).
+    unnamed: Mutex<std::collections::HashMap<u8, Failure>>,
+    /// The frames sent, once a test has them kept.
+    log: Mutex<Option<Vec<Logged>>>,
 }
 
 /// How a station turns a confirmed request away: it says nothing of which
@@ -155,6 +181,29 @@ pub(crate) enum TurnAway {
 impl Bus {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    /// Keep every frame the stations' ports send from now on, and every
+    /// I-Am a test sends for one: what an observer on the link would see.
+    pub(super) fn keep_log(&self) {
+        *self.log.lock().unwrap() = Some(Vec::new());
+    }
+
+    /// The frames kept since [`Self::keep_log`].
+    pub(super) fn log(&self) -> Vec<Logged> {
+        self.log.lock().unwrap().clone().unwrap_or_default()
+    }
+
+    fn keep(&self, from: &MacAddr, npdu: &[u8], to: Option<&[u8]>, lost: bool) {
+        if let Some(log) = self.log.lock().unwrap().as_mut() {
+            log.push(Logged {
+                at: tokio::time::Instant::now(),
+                from: from.clone(),
+                to: to.map(MacAddr::from_slice),
+                lost,
+                npdu: Bytes::copy_from_slice(npdu),
+            });
+        }
     }
 
     /// A port at station `n`.
@@ -190,8 +239,9 @@ impl Bus {
                     let broken = bus.broken.lock().unwrap();
                     broken.iter().any(|n| mac(*n) == to)
                 });
-                if !broken
-                    && !bus.lost(to)
+                let lost = broken || bus.lost(to);
+                bus.keep(&source, &frame.npdu, to, lost);
+                if !lost
                     && !bus.restart_time_answered(&source, &frame.npdu, to)
                     && !bus.turned_away(&source, &frame.npdu, to)
                 {
@@ -208,12 +258,12 @@ impl Bus {
     }
 
     /// Station `n` answers a ReadProperty of its Device object's
-    /// Time_Of_Device_Restart with `time` (an Unsigned, which tests compare),
-    /// or as its server does, which has none, for `None`.
+    /// Time_Of_Device_Restart with `time`, a sequence number, or as its server
+    /// does, which has none, for `None`.
     pub(crate) fn restart_time(&self, n: u8, time: Option<u8>) {
         let mut times = self.restart_times.lock().unwrap();
         match time {
-            Some(time) => times.insert(n, vec![0x21, time]),
+            Some(time) => times.insert(n, vec![0x19, time]),
             None => times.remove(&n),
         };
     }
@@ -254,18 +304,39 @@ impl Bus {
         true
     }
 
+    /// Station `n` fails each request that asks which instance it is, by the
+    /// wildcard instance, so; `None` for its server's answer.
+    pub(crate) fn unnamed(&self, n: u8, how: Option<Failure>) {
+        let mut unnamed = self.unnamed.lock().unwrap();
+        match how {
+            Some(how) => unnamed.insert(n, how),
+            None => unnamed.remove(&n),
+        };
+    }
+
     /// The next `count` confirmed requests to station `n` draw `how` from
     /// it in place of its server's answer, while it answers the rest.
     pub(crate) fn turn_away(&self, n: u8, count: usize, how: TurnAway) {
-        self.turning.lock().unwrap().insert(n, (count, how));
+        self.turn_away_after(n, 0, count, how);
+    }
+
+    /// [`Self::turn_away`], once `skip` confirmed requests to station `n`
+    /// have gone to its server.
+    pub(crate) fn turn_away_after(&self, n: u8, skip: usize, count: usize, how: TurnAway) {
+        self.turning.lock().unwrap().insert(n, (skip, count, how));
     }
 
     /// Answer `npdu` from `from` to `to` here when it is a confirmed request
-    /// to a station turning requests away: whether it did.
+    /// to a station turning requests away, unless that hears nothing: whether
+    /// it did.
     fn turned_away(&self, from: &MacAddr, npdu: &[u8], to: Option<&[u8]>) -> bool {
         let Some(n) = to.and_then(|to| (0..=u8::MAX).find(|n| mac(*n) == to)) else {
             return false;
         };
+        let deaf = |port: &Port| port.silent && port.mac.as_slice() == mac(n);
+        if self.ports.lock().unwrap().iter().any(deaf) {
+            return false;
+        }
         let Ok(decoded) = decode_npdu(Bytes::copy_from_slice(npdu)) else {
             return false;
         };
@@ -273,20 +344,26 @@ impl Bus {
         if apdu.len() < 4 || apdu[0] >> 4 != 0 {
             return false;
         }
+        let unnamed = self.unnamed.lock().unwrap().get(&n).copied();
         let how = {
             let mut turning = self.turning.lock().unwrap();
-            match turning.get_mut(&n) {
-                Some((left, how)) if *left > 0 => {
+            match (unnamed.filter(|_| asks_name(apdu)), turning.get_mut(&n)) {
+                (Some(how), _) => how,
+                (None, Some((skip, _, _))) if *skip > 0 => {
+                    *skip -= 1;
+                    return false;
+                }
+                (None, Some((_, left, how))) if *left > 0 => {
                     *left -= 1;
-                    *how
+                    match how {
+                        TurnAway::Reject => Failure::Reject(RejectReason::OTHER),
+                        TurnAway::Abort => Failure::BUSY,
+                    }
                 }
                 _ => return false,
             }
         };
-        let answer = match how {
-            TurnAway::Reject => [1u8, 0, 0x60, apdu[2], 0],
-            TurnAway::Abort => [1u8, 0, 0x71, apdu[2], 9],
-        };
+        let answer = [vec![1u8, 0], how.apdu(apdu[2], apdu[3])].concat();
         self.deliver(
             &MacAddr::from_slice(&mac(n)),
             &answer,
@@ -321,7 +398,13 @@ impl Bus {
     /// The next `count` unicasts to station `n` are lost on the way: one
     /// request it misses, as a lost datagram, while it answers the rest.
     pub(crate) fn lose(&self, n: u8, count: usize) {
-        self.losing.lock().unwrap().insert(n, count);
+        self.lose_after(n, 0, count);
+    }
+
+    /// [`Self::lose`], once `skip` unicasts to station `n` have gone
+    /// through: a later request of several it misses.
+    pub(crate) fn lose_after(&self, n: u8, skip: usize, count: usize) {
+        self.losing.lock().unwrap().insert(n, (skip, count));
     }
 
     /// Whether a unicast to `to` is lost, counting it.
@@ -331,7 +414,11 @@ impl Bus {
         };
         let mut losing = self.losing.lock().unwrap();
         match losing.get_mut(&n) {
-            Some(left) if *left > 0 => {
+            Some((skip, _)) if *skip > 0 => {
+                *skip -= 1;
+                false
+            }
+            Some((_, left)) if *left > 0 => {
                 *left -= 1;
                 true
             }
@@ -406,6 +493,7 @@ impl Bus {
             ..Npdu::default()
         };
         encode_npdu(&mut npdu, &frame).unwrap();
+        self.keep(&MacAddr::from_slice(&mac(n)), &npdu, None, false);
         self.deliver(&MacAddr::from_slice(&mac(n)), &npdu, None);
     }
 
@@ -482,9 +570,26 @@ pub(crate) async fn server(
     instance: u32,
     name: &str,
 ) -> BACnetServer<TestTransport> {
-    let identity = DeviceIdentity::new(instance, 42).unwrap();
     let ai = AnalogInputObject::new(1, name, EngineeringUnits::DEGREES_CELSIUS).unwrap();
-    let objects: Vec<Box<dyn BACnetObject>> = vec![Box::new(ai)];
+    server_of(port, instance, Box::new(ai)).await
+}
+
+/// A device `instance` with `object`, on `port`.
+pub(crate) async fn server_of(
+    port: TestTransport,
+    instance: u32,
+    object: Box<dyn BACnetObject>,
+) -> BACnetServer<TestTransport> {
+    server_with(port, instance, vec![object]).await
+}
+
+/// A device `instance` with `objects`, on `port`.
+pub(crate) async fn server_with(
+    port: TestTransport,
+    instance: u32,
+    objects: Vec<Box<dyn BACnetObject>>,
+) -> BACnetServer<TestTransport> {
+    let identity = DeviceIdentity::new(instance, 42).unwrap();
     let database = build_database_with_extra(&identity, objects).unwrap();
     BACnetServer::generic_builder()
         .device(identity)

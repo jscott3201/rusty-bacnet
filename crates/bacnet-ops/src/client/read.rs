@@ -11,10 +11,13 @@
 //!   lacks, say), read element 0, which holds the length, and then each
 //!   element in turn (Clause 12.11.16).
 
+use std::collections::HashSet;
+use std::future::Future;
+use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bacnet_client::client::{BACnetClient, Station};
-use bacnet_services::rpm::ReadPropertyMultipleACK;
+use bacnet_services::rpm::{ReadPropertyMultipleACK, ReadResultElement};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::constructed::{PropertyReference, ReadAccessSpecification};
 use bacnet_types::enums::{AbortReason, ErrorClass, ObjectType, PropertyIdentifier, RejectReason};
@@ -22,6 +25,7 @@ use bacnet_types::error::{Error, RangeError, RemoteError, SegmentationError};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use bytes::Bytes;
 
+use super::contact::{in_turns, of_a_hub};
 use crate::device::{DeviceAddress, path_to};
 use crate::format::{PropertyError, RawRow, decode_all};
 use crate::limits::{RequestLimits, Turn};
@@ -171,10 +175,18 @@ pub fn unreachable(error: &Error) -> bool {
 ///   [`Error::LimitReached`] (a client out of invoke IDs). Each is the
 ///   client's or the link's own refusal: a stopped local link is not a
 ///   device that stopped answering, so [`unreachable()`] doesn't count it.
+/// - [`Error::Together`]: the request was held back from the ones kept
+///   [`together`](crate::Device::together) (#3231). Nothing of it was sent.
 /// - [`Error::RequestCutOff`]: the client or its link stopped under the
 ///   request before an answer came (the client's own stop, its node's, or
 ///   the link's after the request went out). With `sent: true` it **may
 ///   already have left**, and the device may have carried it out.
+/// - [`Error::ReceiveEnded`]: the client's receive side ended while nobody
+///   asked (#3160): its link failed, rather than being stopped or closed by
+///   its owner, which ends requests as a stop does. No answer can come, and
+///   every later request fails the same way until the link is opened again
+///   with a new client. With `sent: true` it **may already have left**, a
+///   segmented one in part, as a cut-off one may.
 /// - [`Error::Persistence`]: this side's own stored state failed to load or
 ///   save (#1833). No answer of the device's.
 ///
@@ -195,12 +207,14 @@ pub fn failed_locally(error: &Error) -> bool {
             | Error::InvalidArgument(_)
             | Error::Unsupported(_)
             | Error::LimitReached(_)
+            | Error::Together(_)
             | Error::Encode(_)
             | Error::UnknownDevice { .. }
             | Error::UnsupportedTransport { .. }
             | Error::RoutedPathCapacityExceeded { .. }
             | Error::InitiationDisabled { .. }
             | Error::RequestCutOff { .. }
+            | Error::ReceiveEnded { .. }
             | Error::Persistence(_)
     )
 }
@@ -221,6 +235,7 @@ pub fn timed_out(error: &Error) -> bool {
 
 /// How an Object_List read went.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct ListRead {
     /// The entries read, in device order.
     pub objects: Vec<ObjectIdentifier>,
@@ -229,6 +244,12 @@ pub struct ListRead {
     /// An element-by-element read stopped early, and why: `objects` holds
     /// the elements before it.
     pub stopped: Option<String>,
+    /// All that was read decoded as object identifiers, and, read by index,
+    /// no element was one read before. When false, `objects` may miss some
+    /// the device has: a value that doesn't decode gives none, one of
+    /// another datatype is left out, and an object given for two indexes
+    /// stands where another belongs.
+    pub decoded: bool,
 }
 
 /// Reads one device, one request at a time, each with its turn at the
@@ -258,10 +279,13 @@ pub struct Reader<'a, T: TransportPort + 'static> {
 
 impl<T: TransportPort + 'static> Reader<'_, T> {
     /// Wait for this request's turn at the device, unless the job was
-    /// stopped. Hold it for the one request (see [`RequestLimits::turn`]).
+    /// stopped. Hold it for the one request: a job that holds it and takes
+    /// another, for this device or for one on the same network behind a
+    /// router, waits for ever (see [`RequestLimits::turn`]). Send it with
+    /// [`rpm_in`](Self::rpm_in) or [`Turn::send`].
     /// A scheduling hook for the TUI's own request loops; the read methods
     /// take their turns themselves. A device with no path, a routed one the
-    /// discovery table has no row for, fails first, taking no turn, slot or
+    /// discovery table has no row for, fails first, taking no turn, place or
     /// charge.
     pub async fn turn(&self) -> Result<Turn, Halt> {
         self.path().await?;
@@ -273,7 +297,11 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
         if self.cancel.load(Ordering::Relaxed) {
             return Err(Halt::Cancelled);
         }
-        let turn = self.rate.turn(&self.gate()).await;
+        let turn = self
+            .rate
+            .turn(&self.gate())
+            .await
+            .map_err(|refused| Halt::Device(refused.into()))?;
         if self.cancel.load(Ordering::Relaxed) {
             return Err(Halt::Cancelled);
         }
@@ -287,7 +315,7 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
     }
 
     /// Wait until a request could go at once, without taking the device's
-    /// gate or a slot, unless the job was stopped (see
+    /// gate or a place, unless the job was stopped (see
     /// [`RequestLimits::wait_free`]). Another worker can take the gate
     /// before [`Self::turn`]; the TUI's name reads, the hook's one caller,
     /// check again then which names are still wanted.
@@ -347,9 +375,13 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
     /// The path to the device, from the client's discovery table for one
     /// behind a router.
     async fn path(&self) -> Result<Station, Halt> {
-        path_to(self.client, &self.device)
-            .await
-            .map_err(Halt::Device)
+        self.path_now().await.map_err(Halt::Device)
+    }
+
+    /// The same for a hub's request whose turn has come: that may have taken
+    /// minutes, and another way be known since.
+    async fn path_now(&self) -> Result<Station, Error> {
+        path_to(self.client, &self.device).await
     }
 
     /// ReadProperty, routed if the device is. The path comes first, so a
@@ -361,12 +393,51 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
         index: Option<u32>,
     ) -> Result<Vec<u8>, Halt> {
         let path = self.path().await?;
-        let _turn = self.take_turn().await?;
-        self.client
-            .read_property(&path, object, property, index)
+        if of_a_hub() {
+            let request = move || async move {
+                let path = self.path_now().await?;
+                let read = self.client.read_property(&path, object, property, index);
+                read.await
+            };
+            return self.in_turns(request).await.map(|ack| ack.property_value);
+        }
+        let turn = self.take_turn().await?;
+        let read = self.client.read_property(&path, object, property, index);
+        turn.send(pin!(read))
             .await
             .map(|ack| ack.property_value)
             .map_err(Halt::Device)
+    }
+
+    /// Send a hub's `request` ([`in_turns`]), unless the job was stopped
+    /// before it goes. On the heap, as the application's own reads would have
+    /// its size too.
+    fn in_turns<'a, R, F>(
+        &'a self,
+        request: impl Fn() -> F + 'a,
+    ) -> Pin<Box<impl Future<Output = Result<R, Halt>> + 'a>>
+    where
+        R: 'a,
+        F: Future<Output = Result<R, Error>> + 'a,
+    {
+        Box::pin(async move {
+            let stopped = &|| self.cancel.load(Ordering::Relaxed);
+            if stopped() {
+                return Err(Halt::Cancelled);
+            }
+            let gate = self.gate();
+            // Made where it is awaited: one the block was given, it would
+            // hold twice.
+            let request = &request;
+            let sent = in_turns(self.rate, &gate, || async move {
+                match stopped() {
+                    true => Ok(None),
+                    false => request().await.map(Some),
+                }
+            });
+            let answer = sent.await.map_err(Halt::Device)?;
+            answer.ok_or(Halt::Cancelled)
+        })
     }
 
     /// ReadPropertyMultiple of `specs`, in the turn the caller holds
@@ -374,12 +445,11 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
     /// once its turn has come, as the TUI's name reads do.
     pub async fn rpm_in(
         &self,
-        _turn: &Turn,
+        turn: &Turn,
         specs: Vec<ReadAccessSpecification>,
     ) -> Result<ReadPropertyMultipleACK, Halt> {
         let path = self.path().await?;
-        self.client
-            .read_property_multiple(&path, specs)
+        turn.send(pin!(self.client.read_property_multiple(&path, specs)))
             .await
             .map_err(Halt::Device)
     }
@@ -404,12 +474,17 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
                 .collect(),
         };
         let path = self.path().await?;
-        let _turn = self.take_turn().await?;
-        let ack = self
-            .client
-            .read_property_multiple(&path, vec![spec])
-            .await
-            .map_err(Halt::Device)?;
+        if of_a_hub() {
+            let request = || async {
+                let path = self.path_now().await?;
+                let specs = vec![spec.clone()];
+                self.client.read_property_multiple(&path, specs).await
+            };
+            return self.in_turns(request).await.map(rpm_rows);
+        }
+        let turn = self.take_turn().await?;
+        let read = self.client.read_property_multiple(&path, vec![spec]);
+        let ack = turn.send(pin!(read)).await.map_err(Halt::Device)?;
         Ok(rpm_rows(ack))
     }
 
@@ -459,6 +534,38 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
             rows.push((property, value));
         }
         Ok((rows, ReadVia::Rp))
+    }
+
+    /// [`properties`](Self::properties), read again by ReadProperty each
+    /// when the device fails the RPM as a whole, as a device that doesn't
+    /// know one of the properties may: not when it refused the service or
+    /// for its size (which `properties` handles), nor when it can't be
+    /// reached or the client's own link failed it (#1833), since
+    /// ReadProperty would fail the same way. That RPM failure isn't
+    /// remembered: the next read tries RPM again. What
+    /// [`Device`](crate::Device)'s reads do.
+    pub async fn properties_or_each(
+        &mut self,
+        object: ObjectIdentifier,
+        wanted: Wanted<'_>,
+    ) -> Result<(Vec<RawRow>, ReadVia), Halt> {
+        match self.properties(object, wanted).await {
+            Err(Halt::Device(error))
+                if self.rpm
+                    && !unreachable(&error)
+                    && !failed_locally(&error)
+                    && rpm_failure(&error) == RpmFailure::Other =>
+            {
+                tracing::debug!(
+                    "{object}: the RPM failed as a whole ({error}); reading one property at a time"
+                );
+                self.rpm = false;
+                let read = self.properties(object, wanted).await;
+                self.rpm = true;
+                read
+            }
+            read => read,
+        }
     }
 
     /// The properties to read one by one for ALL.
@@ -521,15 +628,21 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
         let list = PropertyIdentifier::OBJECT_LIST;
         let whole = match self.rp(device, list, None).await {
             Ok(data) => {
+                let (objects, decoded) = identifiers(&data);
                 let read = ListRead {
-                    objects: identifiers(&data),
+                    objects,
                     indexed: false,
                     stopped: None,
+                    decoded,
                 };
                 return Ok((read, None));
             }
-            // Element 0 would only time out too.
-            Err(Halt::Device(error)) if unreachable(&error) => return Err(Halt::Device(error)),
+            // Element 0 would only fail the same way.
+            Err(Halt::Device(error))
+                if unreachable(&error) || matches!(error, Error::Together(_)) =>
+            {
+                return Err(Halt::Device(error));
+            }
             Err(Halt::Device(error)) => error,
             Err(Halt::Cancelled) => return Err(Halt::Cancelled),
         };
@@ -542,6 +655,8 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
                 Some([PropertyValue::Unsigned(n)]) => u32::try_from(*n).unwrap_or(u32::MAX),
                 _ => return Err(Halt::Device(whole)),
             },
+            // Held back here (#3231), not the device's word on its list.
+            Err(Halt::Device(held @ Error::Together(_))) => return Err(Halt::Device(held)),
             Err(Halt::Device(_)) => return Err(Halt::Device(whole)),
             Err(Halt::Cancelled) => return Err(Halt::Cancelled),
         };
@@ -549,10 +664,15 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
             return Err(Halt::Device(too_many(total)));
         }
         let mut objects = Vec::with_capacity(total as usize);
-        let mut stopped = None;
+        let (mut stopped, mut decoded, mut seen) = (None, true, HashSet::new());
         for index in 1..=total {
             match self.rp(device, list, Some(index)).await {
-                Ok(data) => objects.extend(identifiers(&data)),
+                Ok(data) => {
+                    let (element, whole) = identifiers(&data);
+                    // An element is one identifier, and no other's.
+                    decoded &= whole && matches!(element[..], [object] if seen.insert(object));
+                    objects.extend(element);
+                }
                 // Keep what was read rather than lose the whole list.
                 Err(Halt::Device(error)) => {
                     stopped = Some(ListStop {
@@ -570,6 +690,7 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
             objects,
             indexed: true,
             stopped: None,
+            decoded,
         };
         Ok((read, stopped))
     }
@@ -600,8 +721,10 @@ impl std::fmt::Display for ListStop {
 
 /// The properties an RPM answer holds, each its value or the device's
 /// error for it, as the rows every read here returns. For a caller that
-/// sends ReadPropertyMultiple itself through the client, such as the CLI's
-/// one-shot reads.
+/// asks for whole properties by ReadPropertyMultiple itself through the
+/// client, such as the CLI's one-shot reads: a row says nothing of an array
+/// index, so an element the device sent with one is no answer to such a
+/// read and is left out (#3158).
 ///
 /// Each value is a slice of `ack`'s buffer, not a copy: keeping one keeps
 /// the whole answer's buffer alive. Copy a value out
@@ -611,18 +734,21 @@ pub fn rpm_rows(ack: ReadPropertyMultipleACK) -> Vec<RawRow> {
     ack.list_of_read_access_results
         .into_iter()
         .flat_map(|result| result.list_of_results)
-        .map(|element| {
-            let value = match (element.property_value, element.error) {
-                // A slice of the received answer, kept without a copy.
-                (Some(value), _) => Ok(value),
-                (None, Some((class, code))) => {
-                    Err(PropertyError::Remote(RemoteError::Error { class, code }))
-                }
-                (None, None) => Err(PropertyError::NoValue),
-            };
-            (element.property_identifier, value)
-        })
+        .filter(|element| element.property_array_index.is_none())
+        .map(|element| (element.property_identifier, element_value(element)))
         .collect()
+}
+
+/// What an RPM answer's `element` holds: its value, a slice of the received
+/// answer kept without a copy, or the device's error.
+pub(crate) fn element_value(element: ReadResultElement) -> Result<Bytes, PropertyError> {
+    match (element.property_value, element.error) {
+        (Some(value), _) => Ok(value),
+        (None, Some((class, code))) => {
+            Err(PropertyError::Remote(RemoteError::Error { class, code }))
+        }
+        (None, None) => Err(PropertyError::NoValue),
+    }
 }
 
 /// The error for an Object_List that claims `total` elements, more than
@@ -636,14 +762,21 @@ fn too_many(total: u32) -> Error {
     )
 }
 
-/// The object identifiers in an application-tagged value.
-fn identifiers(data: &[u8]) -> Vec<ObjectIdentifier> {
-    decode_all(data)
-        .unwrap_or_default()
+/// The object identifiers in an application-tagged value, and whether they
+/// are all it holds: false when it doesn't decode, which gives none, or
+/// holds a value of another datatype, which is left out.
+fn identifiers(data: &[u8]) -> (Vec<ObjectIdentifier>, bool) {
+    let Some(values) = decode_all(data) else {
+        return (Vec::new(), false);
+    };
+    let held = values.len();
+    let objects: Vec<_> = values
         .into_iter()
         .filter_map(|value| match value {
             PropertyValue::ObjectIdentifier(object) => Some(object),
             _ => None,
         })
-        .collect()
+        .collect();
+    let whole = objects.len() == held;
+    (objects, whole)
 }

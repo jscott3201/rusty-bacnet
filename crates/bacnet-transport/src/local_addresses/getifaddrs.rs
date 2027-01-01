@@ -27,7 +27,7 @@ fn entries() -> io::Result<Vec<Entry>> {
                 flags: entry.flags,
                 index: entry.index.unwrap_or(0),
             }),
-            Address::V6(_) => None,
+            Address::V6 { .. } => None,
         })
         .collect())
 }

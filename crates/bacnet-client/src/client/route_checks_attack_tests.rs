@@ -165,6 +165,7 @@ async fn lost_router_answers_keep_the_path() {
     let mut decode = lab.start().await.unwrap();
     let checks = RouteChecks::new(
         Arc::clone(&site.client.network),
+        Arc::clone(&site.client.routed_path_limits),
         site.client.network_report_tx.clone(),
         Some(drops),
         WAIT,
@@ -204,6 +205,7 @@ async fn a_seated_client_takes_router_answers_as_possibly_lost() {
     .await;
     let seated = RouteChecks::new(
         Arc::clone(&site.client.network),
+        Arc::clone(&site.client.routed_path_limits),
         site.client.network_report_tx.clone(),
         None,
         WAIT,

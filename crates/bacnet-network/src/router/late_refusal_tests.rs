@@ -32,15 +32,19 @@ async fn counts(router: &BACnetRouter, expected: (u64, u64, u64)) {
 
 #[tokio::test]
 async fn late_refusal_returns_to_local_routed_and_attached_origins_after_limit_changes_again() {
-    for (source, return_port, to, expected) in [
-        (None, 0, vec![7], vec![1, 0x80, 3, 4, 7, 0xd0]),
+    // An origin on network 2000 comes in through port 1, the only port an
+    // SNET of 2000 passes through (#2837), and is relayed back out of it.
+    for (arrival, source, return_port, to, expected) in [
+        (0, None, 0, vec![7], vec![1, 0x80, 3, 4, 7, 0xd0]),
         (
+            0,
             Some((3000, &[0x42, 0x43][..])),
             0,
             vec![7],
             vec![1, 0xa0, 0x0b, 0xb8, 2, 0x42, 0x43, 255, 3, 4, 7, 0xd0],
         ),
         (
+            1,
             Some((2000, &[8][..])),
             1,
             vec![8],
@@ -50,7 +54,7 @@ async fn late_refusal_returns_to_local_routed_and_attached_origins_after_limit_c
         let (mut router, _apdus, mut peers) = start(2).await;
         let mut request = packet(2000, source, 3, 0xa0);
         request.resize(601, 0);
-        receive(&peers[0], request, 0xa0).await;
+        receive(&peers[arrival], request, 0xa0).await;
         let send = sending(&mut peers[1]).await;
         assert!(send.npdu.len() > 480);
         // An actual refusal is already decided at the smaller limit. The

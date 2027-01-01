@@ -37,15 +37,15 @@ async def main() -> int:
     async with BACnetRouter([router_port(NEAR), router_port(FAR)]) as router:
         near, far = await router.ports()
         print(f"Router started: networks {NEAR} and {FAR}")
-        server = BACnetServer(DEVICE_INSTANCE, "Rooftop unit",
-                              interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1",
-                              foreign_device=ForeignDevice(far.address, ttl=60))
+        server = BACnetServer.bip(DEVICE_INSTANCE, device_name="Rooftop unit",
+                                  interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1",
+                                  foreign_device=ForeignDevice(far.address, ttl=60))
         server.add_analog_input(1, "Outdoor air temperature", units=62,
                                 present_value=8.5)
         await server.start()
         try:
-            async with BACnetClient(
+            async with BACnetClient.bip(
                     interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
                     foreign_device=ForeignDevice(near.address, ttl=60)) as client:
                 await registered(server, client)

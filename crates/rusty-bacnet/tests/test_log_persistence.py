@@ -1,8 +1,9 @@
 """Logs kept across a restart with ``storage_path`` (#1541).
 
 ``add_trend_log``, ``add_trend_log_multiple`` and ``add_event_log`` take a
-keyword-only ``storage_path``. The log commits to ``<path>.slot0`` and
-``.slot1`` on a cadence and once more at ``stop()``; a server started on the
+keyword-only ``storage_path``. The log keeps two images (``<path>.slot0`` and
+``.slot1``) and a journal of what changed since (``<path>.journal``, #2921),
+synchronized on a cadence and once more at ``stop()``; a server started on the
 same files serves the saved records, numbering and settings, plus one
 LOG_INTERRUPTED record that marks the restart. A reporting setting a write
 set is saved before it is served and wins over ``add_trend_log``'s keywords
@@ -86,7 +87,7 @@ class StoragePathSignatureTests(unittest.TestCase):
                 )
 
     def test_an_empty_or_unreadable_storage_path_is_refused(self) -> None:
-        server = BACnetServer(1_541_000, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(1_541_000, interface="127.0.0.1", port=0)
         for name in METHODS:
             with self.subTest(name=name):
                 with self.assertRaisesRegex(BacnetError, "must not be empty"):
@@ -113,7 +114,7 @@ class LogRestartTests(unittest.IsolatedAsyncioTestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.state = Path(directory.name)
-        self.client = BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
+        self.client = BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
         await self.client.__aenter__()
 
         async def stop_client() -> None:
@@ -122,7 +123,7 @@ class LogRestartTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(stop_client)
 
     async def start(self, buffer_size: int, log_interval: int) -> BACnetServer:
-        server = BACnetServer(1_541_001, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(1_541_001, interface="127.0.0.1", port=0)
         server.add_analog_input(1, "AI-1", present_value=21.5)
         server.add_trend_log_multiple(
             1,
@@ -187,7 +188,7 @@ class LogRestartTests(unittest.IsolatedAsyncioTestCase):
             before = await self.records(server, MULTIPLE)
             self.assertEqual(before["item_count"], 3)
         finally:
-            # stop() commits each log and waits for the commit.
+            # stop() synchronizes each log's journal and waits for that.
             await server.stop()
 
         # Another Log_Interval keyword: the saved one wins. Buffer_Size is the
@@ -223,7 +224,9 @@ class LogRestartTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await server.stop()
         for name in ("tlm-1", "tl-1", "el-1"):
-            self.assertTrue((self.state / f"{name}.slot0").exists() or (self.state / f"{name}.slot1").exists())
+            for suffix in ("slot0", "slot1", "journal", "lock"):
+                with self.subTest(name=name, suffix=suffix):
+                    self.assertTrue((self.state / f"{name}.{suffix}").exists())
 
 
 class WrittenReportingTests(unittest.IsolatedAsyncioTestCase):
@@ -236,7 +239,7 @@ class WrittenReportingTests(unittest.IsolatedAsyncioTestCase):
         self.state = Path(directory.name)
 
     async def start(self, clear: bool = False, **keywords) -> BACnetServer:
-        server = BACnetServer(1_952_001, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(1_952_001, interface="127.0.0.1", port=0)
         server.add_trend_log(
             1,
             "TL-1",

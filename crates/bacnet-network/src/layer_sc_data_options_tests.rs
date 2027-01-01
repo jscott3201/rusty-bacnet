@@ -30,7 +30,7 @@ async fn sc_hub_accept(ws_hub: &LoopbackWebSocket, hub_vmac: Vmac) {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &accept);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 }
 
 #[tokio::test]
@@ -67,22 +67,14 @@ async fn sc_data_options_reach_received_apdu_data_attributes() {
         destination_vmac: None,
         dest_options: Vec::new(),
         data_options: vec![
-            ScOption {
-                option_type: 1,
-                must_understand: true,
-                data: Vec::new(),
-            },
-            ScOption {
-                option_type: 31,
-                must_understand: false,
-                data: vec![0x12, 0x34, 0x56],
-            },
+            ScOption::new(1, true, Vec::new()).unwrap(),
+            ScOption::new(31, false, vec![0x12, 0x34, 0x56]).unwrap(),
         ],
         payload: npdu_buf.freeze(),
     };
     let mut sc_buf = BytesMut::new();
     encode_sc_message(&mut sc_buf, &msg);
-    ws_hub.send(&sc_buf).await.unwrap();
+    ws_hub.send(sc_buf.freeze()).await.unwrap();
 
     let received = timeout(Duration::from_secs(1), rx.recv())
         .await

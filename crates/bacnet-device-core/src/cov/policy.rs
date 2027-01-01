@@ -7,6 +7,7 @@ use bacnet_types::constructed::BACnetAddress;
 use bacnet_types::error::Error;
 
 use super::CovRecipient;
+use crate::counters::add;
 
 /// Configuration policy for COV subscriptions and notification work budgets.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,55 +179,99 @@ impl CovPolicy {
     }
 }
 
-/// Telemetry counters for COV operations.
+/// What COV reporting counted since the counts were last taken
+/// ([`CovTable::take_counts`](super::CovTable::take_counts), and with the
+/// notifications sent
+/// [`Reporter::take_counters`](crate::report::Reporter::take_counters)).
+///
+/// Each is a `u32` that saturates between takes; the host adds each take to
+/// totals as wide as it needs (`bacnet_server::cov::CovCounters` are
+/// `u64`s). How many subscriptions are live now is no count:
+/// [`CovTable::len`](super::CovTable::len) says it.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct CovCounters {
-    /// Number of currently active subscriptions.
-    pub subscriptions_active: u64,
-    /// Total number of subscriptions created.
-    pub subscriptions_created: u64,
-    /// Total number of subscriptions rejected due to per-peer quota.
-    pub subscriptions_rejected_quota: u64,
-    /// Total number of subscriptions rejected due to global or reserved capacity.
-    pub subscriptions_rejected_capacity: u64,
-    /// Total number of subscriptions rejected due to indefinite policy or quota.
-    pub subscriptions_rejected_indefinite: u64,
-    /// Total number of subscriptions explicitly cancelled.
-    pub subscriptions_cancelled: u64,
-    /// Total number of expired subscriptions purged.
-    pub subscriptions_purged: u64,
-    /// Total number of COV notifications sent (confirmed + unconfirmed).
-    pub notifications_sent: u64,
-    /// Total number of confirmed COV notifications sent.
-    pub notifications_confirmed: u64,
-    /// Total number of unconfirmed COV notifications sent.
-    pub notifications_unconfirmed: u64,
-    /// Total number of notification payload bytes sent.
-    pub notification_bytes_sent: u64,
-    /// Total number of notifications throttled due to per-event fanout or byte budget.
-    pub notifications_throttled_fanout: u64,
-    /// Total number of confirmed notifications a host held back because
-    /// their peer already had its limit in flight, each counted once: a
-    /// subscription held back at several changes counts several times but
-    /// waits once. The server's report goes, with the value then current,
-    /// once the peer has room, which may take more than one of the peer's
-    /// reports ending.
-    pub notifications_throttled_peer: u64,
-    /// Total number of pending timestamped COV-multiple changes discarded while
-    /// their reference stayed subscribed: evicted on overflow of the
-    /// per-context history bound, superseded by a newer delivered change when
-    /// an older notification failed, or, counted once per change, losing a
-    /// value too large for any notification to the subscriber even alone (the
-    /// rest of such a change still goes out). Changes split across several
-    /// notifications, one value per notification included, are not counted.
-    /// Only the first drop of each cause in a context logs a warning until the
-    /// context is admitted afresh, so this count is the running signal, for
-    /// instance for a subscriber whose maximum APDU cannot hold one timestamped
-    /// value.
-    pub timed_changes_dropped: u64,
-    /// Total number of times a COV-multiple report left out an untimestamped
-    /// reference because its values alone exceed one notification to the
-    /// subscriber. The value is not queued: the reference is evaluated again
-    /// at its next fanout, and each report that leaves it out counts once.
-    pub untimed_references_oversized: u64,
+    /// Subscriptions created.
+    pub subscriptions_created: u32,
+    /// Subscriptions rejected for their peer's quota.
+    pub subscriptions_rejected_quota: u32,
+    /// Subscriptions rejected for the global or reserved capacity.
+    pub subscriptions_rejected_capacity: u32,
+    /// Subscriptions rejected for the indefinite-lifetime policy or quota.
+    pub subscriptions_rejected_indefinite: u32,
+    /// Subscriptions explicitly cancelled.
+    pub subscriptions_cancelled: u32,
+    /// Expired subscriptions purged.
+    pub subscriptions_purged: u32,
+    /// COV notifications sent, confirmed and unconfirmed.
+    pub notifications_sent: u32,
+    /// Confirmed COV notifications sent.
+    pub notifications_confirmed: u32,
+    /// Unconfirmed COV notifications sent.
+    pub notifications_unconfirmed: u32,
+    /// Octets of the COV notifications sent.
+    pub notification_bytes_sent: u32,
+    /// Notifications left out for their input's notification or octet
+    /// budget.
+    pub notifications_throttled_fanout: u32,
+    /// Pending timestamped COV-multiple changes discarded while their
+    /// reference stayed subscribed (`cov::timed::TimedCounts`'
+    /// `changes_dropped`).
+    pub timed_changes_dropped: u32,
+    /// Times a COV-multiple report left out an untimestamped reference
+    /// whose values alone exceed one notification to the subscriber
+    /// (`cov::timed::TimedCounts`' `untimed_oversized`).
+    pub untimed_references_oversized: u32,
+}
+
+impl CovCounters {
+    /// Add `more`, taken elsewhere, each count saturating.
+    pub(crate) fn add(&mut self, more: &Self) {
+        // Taken apart, so a new count can't be left out.
+        let Self {
+            subscriptions_created,
+            subscriptions_rejected_quota,
+            subscriptions_rejected_capacity,
+            subscriptions_rejected_indefinite,
+            subscriptions_cancelled,
+            subscriptions_purged,
+            notifications_sent,
+            notifications_confirmed,
+            notifications_unconfirmed,
+            notification_bytes_sent,
+            notifications_throttled_fanout,
+            timed_changes_dropped,
+            untimed_references_oversized,
+        } = *more;
+        add(&mut self.subscriptions_created, subscriptions_created);
+        add(
+            &mut self.subscriptions_rejected_quota,
+            subscriptions_rejected_quota,
+        );
+        add(
+            &mut self.subscriptions_rejected_capacity,
+            subscriptions_rejected_capacity,
+        );
+        add(
+            &mut self.subscriptions_rejected_indefinite,
+            subscriptions_rejected_indefinite,
+        );
+        add(&mut self.subscriptions_cancelled, subscriptions_cancelled);
+        add(&mut self.subscriptions_purged, subscriptions_purged);
+        add(&mut self.notifications_sent, notifications_sent);
+        add(&mut self.notifications_confirmed, notifications_confirmed);
+        add(
+            &mut self.notifications_unconfirmed,
+            notifications_unconfirmed,
+        );
+        add(&mut self.notification_bytes_sent, notification_bytes_sent);
+        add(
+            &mut self.notifications_throttled_fanout,
+            notifications_throttled_fanout,
+        );
+        add(&mut self.timed_changes_dropped, timed_changes_dropped);
+        add(
+            &mut self.untimed_references_oversized,
+            untimed_references_oversized,
+        );
+    }
 }

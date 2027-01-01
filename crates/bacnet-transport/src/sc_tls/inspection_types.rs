@@ -65,6 +65,26 @@ vocabulary! {
     }
 }
 vocabulary! {
+    /// What a certificate's basic constraints extension says of it being a
+    /// CA's certificate, as written: not whether any verifier takes it.
+    ScBasicConstraints {
+        /// The certificate does not parse.
+        NotAssessed => "not_assessed",
+        /// It has no basic constraints extension, which TLS reads as not a
+        /// CA's certificate.
+        Absent => "absent",
+        /// The extension marks it a CA's certificate.
+        Ca => "ca",
+        /// The extension says it is not a CA's certificate.
+        NotCa => "not_ca",
+        /// The extension is repeated, or does not parse whole.
+        Unreadable => "unreadable",
+        /// Not read: the certificate has more than 64 extensions, more than
+        /// inspection reads.
+        TooManyExtensions => "too_many_extensions"
+    }
+}
+vocabulary! {
     /// Informational interpretation defects; none changes TLS acceptance.
     ScFindingKind {
         Malformed => "malformed", Duplicate => "duplicate", Unsupported => "unsupported",
@@ -175,6 +195,9 @@ pub struct ScInspectedCertificate {
     pub extended_key_usage: ScExtensionInspection,
     /// Deduplicated component findings, with no trust/acceptance verdict.
     pub findings: Vec<ScInspectionFinding>,
+    /// What its basic constraints extension says of it being a CA's
+    /// certificate.
+    pub ca: ScBasicConstraints,
 }
 impl fmt::Debug for ScInspectedCertificate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -184,6 +207,7 @@ impl fmt::Debug for ScInspectedCertificate {
             .field("validity", &self.validity)
             .field("expiry", &self.expiry)
             .field("findings", &self.findings)
+            .field("ca", &self.ca)
             .finish_non_exhaustive()
     }
 }

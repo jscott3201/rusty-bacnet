@@ -6,8 +6,9 @@
 //! - The identity panel: the local VMAC, the profile's device UUID, the hub
 //!   VMAC, and every duplicate-VMAC NAK seen (Annex AB.6.2.2).
 //! - The hub's certificate chain, the connection doctor's phase timeline for
-//!   the latest failure, and this node's own credentials as the pre-dial
-//!   lint read them (#968). Tab switches between the three.
+//!   the latest failure, the port's hub connection records as its Network
+//!   Port would serve them (#2852), and this node's own credentials as the
+//!   pre-dial lint read them (#968). Tab switches between the four.
 //! - A timeline of the connector's events: connects, losses, reconnect
 //!   attempts, failover and the primary's return.
 //!
@@ -23,7 +24,7 @@ use super::App;
 use crate::sc_doctor::{self as doctor, CertSummary, Diagnosis, Fault, ScFailure};
 use crate::tui::profile::sc::Vmac;
 use crate::tui::sc::credentials::{Credentials, Level};
-use crate::tui::sc::{LinkEvent, LinkSnapshot, ScIdentity, ScReport, hub_name};
+use crate::tui::sc::{HubRecords, LinkEvent, LinkSnapshot, ScIdentity, ScReport, hub_name};
 
 /// Timeline entries kept.
 pub(crate) const TIMELINE: usize = 100;
@@ -40,6 +41,8 @@ pub(crate) enum View {
     Status,
     /// The connection doctor.
     Doctor,
+    /// The port's hub connection records.
+    Records,
     /// This node's own credentials.
     Credentials,
 }
@@ -138,6 +141,8 @@ pub(crate) struct ScState {
     pub(crate) timeline: VecDeque<Entry>,
     /// Events the worker lost behind the transport's event stream.
     pub(crate) missed: u64,
+    /// The port's latest hub connection records.
+    pub(crate) records: Option<Box<HubRecords>>,
     /// The lower view.
     pub(crate) view: View,
     /// This node's credentials from the latest dial's lint, or why the lint
@@ -395,6 +400,7 @@ impl ScState {
                 self.enter(at, snapshot.state, snapshot.hub);
                 self.link = Some((snapshot, at));
             }
+            ScReport::Records(records) => self.records = Some(records),
             ScReport::Event(event) => self.event(at, event),
             ScReport::Gap { missed } => {
                 self.missed += missed;
@@ -435,7 +441,8 @@ impl App {
     pub(super) fn sc_key(&mut self, key: ScKey) {
         match key {
             ScKey::Cycle { back } => {
-                const ORDER: [View; 3] = [View::Status, View::Doctor, View::Credentials];
+                const ORDER: [View; 4] =
+                    [View::Status, View::Doctor, View::Records, View::Credentials];
                 let at = ORDER.iter().position(|v| *v == self.sc.view).unwrap_or(0);
                 let step = if back { ORDER.len() - 1 } else { 1 };
                 self.sc.view = ORDER[(at + step) % ORDER.len()];

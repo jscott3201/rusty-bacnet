@@ -9,6 +9,1746 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Entries for the next release are fragment files in [`changelog.d/`](changelog.d/), assembled here when a version is released. Add one per change instead of editing this file: [`changelog.d/README.md`](changelog.d/README.md) has the format, and `python3 scripts/changelog.py preview` shows the section they make.
 
+## [0.17.0] - 2027-01-01
+
+### Release highlights
+
+This pre-1.0 release puts a client and a server on one node in Python and
+Rust, lets a BACnet/SC device claim protocol revision 24 and change its
+certificates while it runs, keeps durable logs in a journal, and puts
+`bacnet write` under the same tiers and records as the TUI. It breaks Rust,
+Python and CLI APIs and changes some on-the-wire behaviour, most
+visibly how a Python client or server is made, what a Python enumeration
+member is, and what `bacnet write` needs. A log's files are upgraded when
+this release first opens them, and 0.16.0 can't read them after that.
+Building from source still needs Rust 1.95. Before moving a v0.16.0
+integration, read the
+[upgrade guide](https://jscott3201.github.io/rusty-bacnet/project/upgrading/v0-17/),
+which groups what changes by area; the migration notes below give the exact
+replacements. Conformance remains partial, and this release is not a
+full-conformance or BTL certification claim.
+
+- **One node, both roles.** `BACnetNode` in Python and `Node::builder` in
+  Rust run a full client and a full server on one link, or at a router's own
+  address, in place of the endpoint classes and builders (#2617, #3191,
+  #3192).
+- **Python enumerations are ints.** All 21 are `IntEnum` classes, so an
+  enumerated value read from a device equals the member that names it
+  (#2930).
+- **BACnet/SC certificates that change in place.** At protocol revision 24 a
+  BACnet/SC port with storage for them takes new certificates through its
+  Files, checks them before they go into effect and keeps them across
+  restarts, and `bacnet sc-cert`, Rust and Python replace those of another
+  device (#2852).
+- **Logs that append.** A Trend Log, Event Log, Trend Log Multiple or Audit
+  Log with storage appends each record to a journal instead of writing the
+  whole log again, and an Audit Log answers a change once its record is
+  synchronized (#2921).
+- **Watches that notice silence.** A watch shows a subscribed point as
+  unreachable once it finds its device silent and goes on when the device
+  answers, reads points again on request, and tells which device restarted
+  (#3188, #3232, #3233).
+- **One request rate.** The renewals of a watch's subscriptions count in the
+  client's request rate, and in Rust a read, a write and a read back can go
+  to one device with none of the client's other requests between them (#3231,
+  #3241).
+- **A failed link ends the wait.** A client whose link fails ends its
+  requests at once, where they could wait for their timeouts, and in Rust it
+  tells its host (#3160).
+- **Safer writes from the tool.** One-shot writes go through a profile's
+  tiers, ledger and audit log as the TUI's do, a revert reads its target
+  first and leaves what changed since, and a write whose audit record can't
+  be written isn't sent (#2968, #2969, #2973, #2979).
+- **Long answers without a wait.** The client acknowledges the first segment
+  of an answer at once, so a device that proposes a window above one no
+  longer waits for its timeout first (#3256).
+- **Smaller parts to build on.** `bacnet-ops-core`, the decoder and value
+  grammar without a client or Tokio, builds for WebAssembly, and
+  `bacnet-sc-codec`, the BACnet/SC message codec, builds without std; both
+  publish for the first time (#2995).
+- **One Python wheel per platform.** It serves CPython 3.11 and every later
+  version.
+
+**Known limit.** On a device that routes, the Network_Number of its Network
+Port objects can be read but not written: a write is answered with
+WRITE_ACCESS_DENIED, so renumber a network in the router's configuration. It
+is the same in 0.16.0 (#3380).
+
+**Thanks** to Andrew Rodgers of ACE IoT Solutions, for the service names of
+#3133 and for the fixes and checks from the ACE IoT Solutions fork that
+#3265, #3278, #3282 and #3333 carried, and to Beehtrix, whose #3302 fixed how
+a router's own node reaches recipients given as addresses (#3291).
+
+### Migration notes
+
+- **Endpoint accessors (Rust API, #2617):** `EndpointSession`'s `sc_link()`,
+  `mstp_diagnostics()`, `bvlc_tables()` and `foreign_registration()` are
+  `Node::link()`'s `sc`, `mstp` and `bip` (`bip.tables`,
+  `bip.status.snapshot().foreign_registration`); `session_role()` is
+  `server().is_some()`; `validate_only()` is `LinkSpec::validate` or a
+  build; `build_transport()` is the link's
+  `open_now(LinkNode::silent())?.transport`. `coordinator()` is gone. ([541b124](https://github.com/jscott3201/rusty-bacnet/commit/541b124e27396b1dbf185c6bc7db93413bfcabe8))
+
+- **Endpoint builders (Rust API, #2617):** `BipEndpointBuilder::new(i, p, b)` and `MstpEndpointBuilder::new(s, n)`
+  become `Node::builder(BipLink::new(i, p, b))` and `Node::builder(MstpLink::new(s, n))`, with the link's settings
+  on the link. `role(Both)`, `role(ServerOnly)`, no `role` call, and `role(ClientOnly)` with a device are each
+  `device(id).server(read_only_server())`; `role(ClientOnly)` without a device is `silent_client()`.
+  `build_session()?` is `build().await?`. ([541b124](https://github.com/jscott3201/rusty-bacnet/commit/541b124e27396b1dbf185c6bc7db93413bfcabe8))
+
+- **BACnet/SC endpoint builder (Rust API, #2617):** `ScEndpointBuilder::new(vmac, uuid)...connect_hub_session(hubs)`
+  is `Node::builder(ScHubLink::new(hubs, vmac, uuid))...build().await`, and `build_hub_session(ws)` and
+  `build_loopback_session(ws)` are `Node::builder(ScSocketLink::new(ws, vmac, uuid))`. `heartbeat(ms, ms)` is the
+  link's `heartbeat` with two `Duration`s; `reconnect` moves to the link too. ([541b124](https://github.com/jscott3201/rusty-bacnet/commit/541b124e27396b1dbf185c6bc7db93413bfcabe8))
+
+- **Endpoint server (Rust API, #2617):** a node with a Device given no `server(..)` accepts writes and time
+  synchronization from any peer, as a standalone server does. A session with a server role ran the read-only
+  server: pass `server(read_only_server())` beside `device(id)` to keep that. A client-only session with a
+  device served nothing; as a node it answers reads and Who-Is, read-only with that call. ([541b124](https://github.com/jscott3201/rusty-bacnet/commit/541b124e27396b1dbf185c6bc7db93413bfcabe8))
+
+- **Endpoint session (Rust API, #2617):** `EndpointSession::new(t, role, config)` is
+  `Node::builder(Prebuilt::new(t))`. `with_server`, `with_database`, `with_registered_network_port`,
+  `with_device_storage_path` and `with_source_audit_*`, called after `build_session()`, are the node builder's
+  setters without `with_`, called before `build()`. `build_session_wrapped(f)` and
+  `connect_hub_session_wrapped(hubs, f)` are `map_transport(f)`, before `server(..)`. ([541b124](https://github.com/jscott3201/rusty-bacnet/commit/541b124e27396b1dbf185c6bc7db93413bfcabe8))
+
+- **Endpoint settings (Rust API, #2617):** `client_timers(ms, n)`,
+  `min_request_interval_ms(ms)` and `SessionConfig`'s timers are one
+  `requests(RequestSettings::new()...)` on the node builder, and
+  `queue_capacity` and `accept_complex_ack_for_simple_services` its setters
+  of those names. `SessionConfig::max_apdu_length` is `max_apdu_length(n)`
+  on a silent client only, 50 or more; beside `device()`, where a session
+  overrode it, it is refused: set `DeviceIdentity::with_max_apdu`. ([541b124](https://github.com/jscott3201/rusty-bacnet/commit/541b124e27396b1dbf185c6bc7db93413bfcabe8))
+
+- **Endpoint node names (Rust API, #2617):** import from the crate root or
+  `bacnet_endpoint::node`, not `bacnet_endpoint::session`; match `NodeExit`
+  from `Node::stop()` where `EndpointSession::stop()` returned
+  `SessionExit`; name `ClassifierCounters` where `policy_counters()`
+  returned `PolicyCountersSnapshot`. The endpoint's error texts say "node"
+  where they said "session": update code that matches on them. ([a8f8a62](https://github.com/jscott3201/rusty-bacnet/commit/a8f8a621b7caa111f26cf5704587b84bd5b8259d))
+
+- **ReinitializeDevice password (Rust API, Python API, #2617):** a
+  `reinit_password` now needs `on_reinitialize`, or the start fails with
+  `Error::InvalidConfig` (`BacnetError` in Python; 0.16's endpoint classes
+  raised `ValueError` at construction). Add the handler, or drop the
+  password: without a handler every ReinitializeDevice is refused anyway. ([5f165cd](https://github.com/jscott3201/rusty-bacnet/commit/5f165cd503628bf7613b6b2388a00eddbad9408d))
+
+- **Energy units (Rust and Python API, #2848):** rename `JOULE_PER_HOURS`
+  to `JOULES_PER_HOUR`, `WATT_HOURS_REACTIVE` to `WATT_REACTIVE_HOURS`,
+  `KILOWATT_HOURS_REACTIVE` to `KILOWATT_REACTIVE_HOURS` and
+  `MEGAWATT_HOURS_REACTIVE` to `MEGAWATT_REACTIVE_HOURS`. ([e99a12a](https://github.com/jscott3201/rusty-bacnet/commit/e99a12ae630996599590d3e3f03e2187eaebffd2))
+
+- **Kelvin units (Rust and Python API, #2848):** rename `DEGREES_KELVIN`,
+  `DELTA_DEGREES_KELVIN`, `DEGREES_KELVIN_PER_HOUR`,
+  `DEGREES_KELVIN_PER_MINUTE`, `JOULES_PER_DEGREE_KELVIN`,
+  `KILOJOULES_PER_DEGREE_KELVIN` and `MEGAJOULES_PER_DEGREE_KELVIN` to
+  `KELVIN`, `DELTA_KELVIN`, `KELVIN_PER_HOUR`, `KELVIN_PER_MINUTE`,
+  `JOULES_PER_KELVIN`, `KILOJOULES_PER_KELVIN` and `MEGAJOULES_PER_KELVIN`. ([e99a12a](https://github.com/jscott3201/rusty-bacnet/commit/e99a12ae630996599590d3e3f03e2187eaebffd2))
+
+- **More kelvin units (Rust and Python API, #2848):** rename
+  `JOULES_PER_KILOGRAM_DEGREE_KELVIN`, `WATTS_PER_SQUARE_METER_DEGREE_KELVIN`,
+  `VOLTS_PER_DEGREE_KELVIN`, `WATTS_PER_METER_PER_DEGREE_KELVIN` and
+  `MINUTES_PER_DEGREE_KELVIN` to `JOULES_PER_KILOGRAM_KELVIN`,
+  `WATTS_PER_SQUARE_METER_KELVIN`, `VOLTS_PER_KELVIN`,
+  `WATTS_PER_METER_PER_KELVIN` and `MINUTES_PER_KELVIN`. ([e99a12a](https://github.com/jscott3201/rusty-bacnet/commit/e99a12ae630996599590d3e3f03e2187eaebffd2))
+
+- **MS/TP property names (Rust, Python, CLI, TUI, MCP, #2848):** rename
+  `MAX_MASTER` to `MAX_MANAGER`, `AUTO_SLAVE_DISCOVERY` to
+  `AUTO_SUBORDINATE_DISCOVERY`, `MANUAL_SLAVE_ADDRESS_BINDING` to
+  `MANUAL_SUBORDINATE_ADDRESS_BINDING`, `SLAVE_ADDRESS_BINDING` to
+  `SUBORDINATE_ADDRESS_BINDING` and `SLAVE_PROXY_ENABLE` to
+  `SUBORDINATE_PROXY_ENABLE`. A saved profile whose `[mcp.plan] properties`
+  names an old kebab-case spelling fails to load until it is edited; the
+  error gives the new name. ([e99a12a](https://github.com/jscott3201/rusty-bacnet/commit/e99a12ae630996599590d3e3f03e2187eaebffd2))
+
+- **Typed names (Rust API, CLI, TUI, MCP, #2848):** rename
+  `NetworkPortCommand::RESTART_SLAVE_DISCOVERY` to
+  `RESTART_SUBORDINATE_DISCOVERY`. Type and expect the kebab-case forms of
+  the new names, such as `kelvin` for `degrees-kelvin`,
+  `restart-subordinate-discovery` and `watt-reactive-hours`; a config read
+  through the `serde` feature takes only the new names. ([e99a12a](https://github.com/jscott3201/rusty-bacnet/commit/e99a12ae630996599590d3e3f03e2187eaebffd2))
+
+- **Reactive volt-ampere units (Rust and Python API, #2848):** rename
+  `VOLT_AMPERE_HOURS_REACTIVE` to `VOLT_AMPERE_REACTIVE_HOURS`,
+  `KILOVOLT_AMPERE_HOURS_REACTIVE` to `KILOVOLT_AMPERE_REACTIVE_HOURS` and
+  `MEGAVOLT_AMPERE_HOURS_REACTIVE` to `MEGAVOLT_AMPERE_REACTIVE_HOURS`. ([e99a12a](https://github.com/jscott3201/rusty-bacnet/commit/e99a12ae630996599590d3e3f03e2187eaebffd2))
+
+- **Revision 24 on BACnet/SC (Rust API, #2852):** drop calls to
+  `ProtocolRevision::check_data_link` and `PicsConfig::check_claim`, and uses
+  of `HIGHEST_WITH_SECURE_CONNECT` and `RevisionError::SecureConnectPort`; the
+  start makes the checks. To claim 24, give the server builder
+  `sc_port_persistence` and `on_reinitialize`, and the link `reconnect`. ([d79013b](https://github.com/jscott3201/rusty-bacnet/commit/d79013b8c869974f9f007ed075d5eec93b95f76c))
+
+- **BACnet/SC ports (Rust API, #2852):** declare an SC port with
+  `NetworkPortEntry::sc` (or type 64 or SECURE_CONNECT, never VIRTUAL), each
+  with the link's VMAC; build a port object with
+  `NetworkPortObject::new_sc`, not `new_non_bip` with VIRTUAL, which stays
+  VIRTUAL. ([1ec38e0](https://github.com/jscott3201/rusty-bacnet/commit/1ec38e0525b0e7cae6b05e16f8d835c5423ce39f))
+
+- **BACnet/SC port rows (Rust API, #2852):** `NetworkPortEntry` has an `sc`
+  field, an SC port's profile (`None` on other ports; `NetworkPortEntry::sc`
+  fills it), so a struct literal names it. An identity or database with an
+  SC port needs `with_device_uuid` (the SC server builder fills it from its
+  `device_uuid`). ([9ff0dc0](https://github.com/jscott3201/rusty-bacnet/commit/9ff0dc0a3f354986795a8a0d9e4dc18f31db6670))
+
+- **Router port errors (Rust and Python APIs, #2875):** for a request or
+  broadcast through a running router to a port that is down, match
+  `Error::Transport` of kind `NetworkDown` where code matched `Error::State`
+  with `Lifecycle::Closed`, and `OriginateFailure::PortDown` where it matched
+  `Stopped`. An answer on a saved reply route still fails as
+  `Lifecycle::Closed`. In Python, catch `BacnetTransportError` where code
+  caught `BacnetStateError` (neither derives from the other), or catch
+  `BacnetError`. ([6f87f7a](https://github.com/jscott3201/rusty-bacnet/commit/6f87f7ae5724c65f169bf3bf1ddc0daf5c7e2813))
+
+- **Claim of an object (Rust API, #2882):** in place of
+  `ChannelObject::set_protocol_revision`, add the Channel to a database of
+  the claim you want, or call `ObjectDatabase::set_protocol_revision`. A
+  wrapper forwards the new `check_claim` and `tell_claim`, passing on the
+  token; an object of your own refuses the same claims in both. An object
+  taken out of a database keeps its claim, so one claiming less may refuse
+  it: lower the first database's claim first, or build the object again. ([d6e92a0](https://github.com/jscott3201/rusty-bacnet/commit/d6e92a0685dc93d3837a2fb8d29952060ea79ceb))
+
+- **BACnet/SC NAK reason (Rust API, #2909):** `ScConnectError::HandshakeNak`'s
+  `error_details` is the hub's text escaped (a quote, apostrophe, backslash or
+  any character outside printable ASCII) and cut at 256 characters; code that
+  compares it with a hub's text should compare with that form. ([40b757f](https://github.com/jscott3201/rusty-bacnet/commit/40b757f9dc91fda1e664adfaeb22ff28320d8ed9))
+
+- **Enrollment summary (Rust API, #2916):** replace
+  `request.try_encode(&mut buf)` with `request.encode(&mut buf)`, and handle
+  the `Result` where the old `encode` was called. ([aa5995a](https://github.com/jscott3201/rusty-bacnet/commit/aa5995a34693b9fb20a0455032da1369ef6283e7))
+
+- **`WebSocketPort` and `decode_sc_message` (Rust API, #2919):** an
+  implementation changes `send(&self, data: &[u8])` to `data: Bytes` and
+  `recv` to return `Bytes` (`Bytes::from(vec)` is free). Pass
+  `decode_sc_message` a `&Bytes`; with borrowed octets,
+  `&Bytes::copy_from_slice(octets)`. The payload now shares the input:
+  copy it before keeping it longer than the input. ([6694f0c](https://github.com/jscott3201/rusty-bacnet/commit/6694f0c17646f35939e9f985fad4a30deff6315c))
+
+- **`ScOption` (Rust API, #2919):** replace `ScOption { option_type,
+  must_understand, data }` with `ScOption::new(option_type,
+  must_understand, data)?`, and read the fields with `option_type()`,
+  `must_understand()`, `data()` or `into_data()`. ([6694f0c](https://github.com/jscott3201/rusty-bacnet/commit/6694f0c17646f35939e9f985fad4a30deff6315c))
+
+- **Audit batch staging (Rust API, #2921):** code that matches on `AuditBatchStage` adds an arm for `Held`. Treat
+  it as stored nowhere yet: do not acknowledge or forward the batch. A sink of your own never needs to return it. ([977a144](https://github.com/jscott3201/rusty-bacnet/commit/977a144e4d23b89d43a98af106d668b3b5a8ff2b))
+
+- **Audit Log storage (Rust API, #2921):** replace `AuditLogObject::new(..,
+  FileAuditLogPersistence::new(path))` with `AuditLogObject::with_file(..,
+  path, LockPolicy::Require)`; a backend of your own implements
+  `LogStorage`, not `AuditLogPersistence`, and goes to `new` as an `Arc<dyn
+  LogStorage>` with a `LockPolicy`. Pass `LockPolicy::WarnIfUnsupported`
+  only where there are no locks and one process opens the storage. Back up
+  the slots before the first start: 0.16 refuses them after it. ([b63f428](https://github.com/jscott3201/rusty-bacnet/commit/b63f428e5ecff8964ca708e53263a0fe084e620f))
+
+- **Audit Log record numbers (#2921):** a record storage failed to keep spends its number, so numbers can skip
+  after a storage failure, and a ReadRange by sequence number that starts at a skipped number returns no items.
+  A client reading on from a number it kept should start again from the last number it read, read by time, or
+  use AuditLogQuery. ([b63f428](https://github.com/jscott3201/rusty-bacnet/commit/b63f428e5ecff8964ca708e53263a0fe084e620f))
+
+- **Durable log files (#2921):** a Trend Log, Event Log or Trend Log Multiple's files upgrade at this
+  release's first open, and 0.16 then refuses them: back them up first. `<path>.journal` and `<path>.lock`
+  belong to the log. Back up and restore the slots and the journal together, with the server stopped. One
+  process per log; one file descriptor per open log and a second while it writes. Deleting the slots and
+  the journal starts afresh. ([fec871a](https://github.com/jscott3201/rusty-bacnet/commit/fec871ad0b701edc973dea2d491f063eb5fde5c1))
+
+- **Durable logs (Rust API, #2921):** replace `FileLogPersistence::new(path)` with
+  `FileLogStorage::new(path, LockPolicy::WarnIfUnsupported)`, `with_persistence` with `with_storage` and
+  `slot_paths()` with `paths()`; handle `set_commit_cadence`'s `Result`. A backend of your own implements
+  `LogStorage` in place of `LogPersistence<R>`, and must keep the contract its documentation sets out for a
+  call that is refused and one that fails. ([fec871a](https://github.com/jscott3201/rusty-bacnet/commit/fec871ad0b701edc973dea2d491f063eb5fde5c1))
+
+- **Tool file publish (Rust API, #2921):** drop the first argument of `bacnet_tool::safety::file::publish`,
+  calling `publish(path, text, create)`; the temporary file is now `.NAME.PID.COUNT.tmp` beside `path`. ([ab3344e](https://github.com/jscott3201/rusty-bacnet/commit/ab3344e7eb9455b0bb944a289c3b4604ae26f3cb))
+
+- **Hex and MAC text (Rust API, #2926):** for `octets::hex`, `hex_sep` and
+  `hex_upper` use `bacnet_types::hex::encode`, `Hex::lower(b).separated(c)`
+  and `Hex::upper`; for `VmacHex(v)` write `0x` and `Hex::upper(&v)`. For
+  `format_mac` use `MacText::new(link, mac)` with the transport's link, or
+  `MacText::guessed(mac)` to keep the guess by length; for `format_sc_mac`
+  `MacText::new(Some(DataLink::Sc), mac)`, which writes a 3-octet MAC as
+  `0x` and hex where `format_sc_mac` wrote `bip6:0x…`. ([0c97fd6](https://github.com/jscott3201/rusty-bacnet/commit/0c97fd63c8322ea0f7aa9f380e51975aef7aff08))
+
+- **MAC text in MCP and Python (#2926):** code that reads MCP's `router`
+  (`network-reject`, `router_busy`), Python's `router` and `busy_router`, or
+  `IAmArrival.link_source` as `ip:port`: take an Ethernet MAC as colon hex,
+  and a value starting `0x` as the raw MAC (a wrong length, or a link the
+  transport doesn't name), which no target takes; pass every other form back
+  as a target unchanged. ([0c97fd6](https://github.com/jscott3201/rusty-bacnet/commit/0c97fd63c8322ea0f7aa9f380e51975aef7aff08))
+
+- **Request settings (Rust API, #2928):** replace `apdu_timeout_ms`,
+  `apdu_retries`, `apdu_segment_timeout_ms` and `min_request_interval_ms` in
+  a `ClientConfig` literal with `requests:
+  RequestSettings::new().with_apdu_timeout(Duration::from_secs(3))` and its
+  `with_apdu_retries`, `with_segment_timeout` and
+  `with_min_request_interval`. `MAX_MIN_REQUEST_INTERVAL_MS` is
+  `RequestSettings::MAX_MIN_REQUEST_INTERVAL`. The client and server
+  builders' setters are unchanged. ([5bc5b58](https://github.com/jscott3201/rusty-bacnet/commit/5bc5b581b01cc573b25d8c8a4f2802c5cbf44d20))
+
+- **Timeouts (#2928):** give an APDU timeout of 1 to 4294967295 ms; zero was
+  accepted before and ended a request at once. Code that matched the texts
+  `invalid min-request-interval`, `endpoint session min-request-interval` or
+  `invalid apdu-segment-timeout 0 ms` matches `minimum request interval` or
+  `APDU segment timeout 0 ms` now. ([5bc5b58](https://github.com/jscott3201/rusty-bacnet/commit/5bc5b581b01cc573b25d8c8a4f2802c5cbf44d20))
+
+- **Host modules, client and test hooks (Rust API, #2929):**
+  `SourceAuditor`, `AuditedRequest`, `AuditTarget` and `AuditedOutcome` moved
+  from `bacnet_client::client` to `bacnet_client::host`, and
+  `BACnetClient::start_on_audited_seat` is a method of its `NodeClient`.
+  `ObjectDatabase::lighting_blink_count_internal` (feature `test-support`) is
+  `lighting_blink_count`. ([a5cfe60](https://github.com/jscott3201/rusty-bacnet/commit/a5cfe6034108a1eded8bc0368548722e9421e67d))
+
+- **Host modules (Rust API, #2929):** code that reached into hidden items
+  imports them from `bacnet_server::host` or `bacnet_endpoint_core::host`;
+  the `__endpoint_*` methods, seat fields and ingress methods are methods of
+  its traits (`NodeServer`, `NodeSeatedServerBuilder`, `SeatParts`,
+  `NodeIngress`, `LeaseHolds`), and `ServerConfig::accepted_reinitialize_audit`
+  became `NodeSeatedServerBuilder::on_accepted_reinitialize`. ([33f29fc](https://github.com/jscott3201/rusty-bacnet/commit/33f29fcb0ed1de22cf94fbe578a03d1bdedf034b))
+
+- **Host module paths (Rust API, #2929):** `EndpointReinitializeAudit` is
+  `bacnet_server::host::ReinitializeAudit`; `IngressReceivers`' link fields
+  are read through `bacnet_endpoint_core::host::NodeReceivers::link()`;
+  `network_number::control_writers_requested` is in
+  `bacnet_server::test_support` (feature `test-support`). A literal of
+  `RequestAdmissionCounters` sets `confirmed_peak_active` or ends with
+  `..Default::default()`. ([33f29fc](https://github.com/jscott3201/rusty-bacnet/commit/33f29fcb0ed1de22cf94fbe578a03d1bdedf034b))
+
+- **Host module test hooks (Rust API, #2929):** a notification pool's
+  `with_coordinator`, `close`, `join_next` and `admit_terminal` are
+  `bacnet_server::test_support`'s `notification_pool`,
+  `close_notifications`, `join_notification_worker` and
+  `admit_notification_answer` (feature `test-support`).
+  `__endpoint_into_database` is `NodeServer::into_database`, which hands the
+  server back when it is not on a node's seat. ([33f29fc](https://github.com/jscott3201/rusty-bacnet/commit/33f29fcb0ed1de22cf94fbe578a03d1bdedf034b))
+
+- **Capabilities (Rust API, #2929):** `AuditPolicy`, `StagingSource`,
+  `CommandRunner`, `AccessEvents`, `EnrollmentEval`, `CalendarState` and
+  `NotificationLogger` moved from `bacnet_objects::traits` to
+  `bacnet_objects::host`; update imports. `AuditLog`, `LogBuffer`,
+  `FileConfiguration`, `EnrollmentSummaryCapability` and
+  `BufferReadyReport` stay where they are, now documented public API. ([0ba4950](https://github.com/jscott3201/rusty-bacnet/commit/0ba4950fd0788211893146deca8b52c562187a68))
+
+- **Links (Rust API, #2929):** `retain_network_port_lease_internal` of
+  `TransportPort` and `NetworkLayer` is `retain_network_port_lease`; a
+  transport that forwards it renames it. `AuditReporterStatus`'s changing
+  methods are methods of `bacnet_objects::host::AuditStatusUpdates`; import
+  it. `network_number::DelayedAnswer` is crate-private. ([0ba4950](https://github.com/jscott3201/rusty-bacnet/commit/0ba4950fd0788211893146deca8b52c562187a68))
+
+- **Log hooks (Rust API, #2929):** `AuditLog::forwarding` is
+  `BACnetObject::audit_log_forwarding`, which only the built-in Audit Log
+  lends; a wrapper forwards it. `LogBuffer::notification_logger` is gone:
+  every log carries the stack's own step, so remove an override of it. ([0ba4950](https://github.com/jscott3201/rusty-bacnet/commit/0ba4950fd0788211893146deca8b52c562187a68))
+
+- **Network Ports (Rust API, #2929):** `ObjectDatabase`'s Network Port
+  `*_internal` methods (`configured_`, `reserve_` and `publish_` for B/IP
+  and B/IPv6, `registered_port`, `network_number`,
+  `set_network_port_activation`, `set_network_port_multicast`) are methods
+  of `bacnet_objects::host::NetworkPorts`, and `DeviceIdentity`'s of
+  `IdentityRegistration`, without the suffix; import the trait.
+  `withdraw_network_port_internal` is crate-private. ([0ba4950](https://github.com/jscott3201/rusty-bacnet/commit/0ba4950fd0788211893146deca8b52c562187a68))
+
+- **Runs and staging (Rust API, #2929):** `CommandRun`, `RunPlan`,
+  `WriteFailure`, `ChannelDistribution`, `ChannelMember`,
+  `StagingWritePlan`, `StagingTargetWrite` and the enrollment-summary
+  projection moved to `bacnet_objects::host`;
+  `resolve_enrollment_summary_class_internal` is
+  `host::resolve_enrollment_summary_class`, and `CreationOnly::initialize`
+  is `host::InitialValues::initialize`. ([0ba4950](https://github.com/jscott3201/rusty-bacnet/commit/0ba4950fd0788211893146deca8b52c562187a68))
+
+- **Audit Reporter write filter (Rust API, #2929):**
+  `reports_write_internal(property, priority)` is
+  `ObjectAuditPolicy::default().effective(&reporter.configuration())` and then
+  `.reports(AuditOperation::WRITE, Some(property), priority)`, with the traits
+  `AuditReporterState` and `AuditPolicyResolution` of `bacnet_objects::host`
+  imported. ([a5cfe60](https://github.com/jscott3201/rusty-bacnet/commit/a5cfe6034108a1eded8bc0368548722e9421e67d))
+
+- **Device and Reporter accessors (Rust API, #2929):**
+  `BACnetObject::device_authority_internal` is `device_authority`; a type
+  that overrides it or calls it renames it. `audit_reporter` and
+  `audit_reporter_mut` keep their names. ([a5cfe60](https://github.com/jscott3201/rusty-bacnet/commit/a5cfe6034108a1eded8bc0368548722e9421e67d))
+
+- **Audit types (Rust API, #2929):** these moved to `bacnet_objects::host`.
+  From `audit`: `AuditReporterChangeSink`, `AuditReporterConfiguration`,
+  `AuditReporterStatus`, `AuditDeliveryToken`, `AuditLogForwarding`,
+  `AuditPolicyAuthority`, `PreparedAuditPolicyWrite`,
+  `EffectiveAuditPolicy`, `SelectedAuditReporter`, `TargetAuditAssociation`.
+  From `device`: `AuditRecipientChangeSink`, `AuditWriteSource`. ([a5cfe60](https://github.com/jscott3201/rusty-bacnet/commit/a5cfe6034108a1eded8bc0368548722e9421e67d))
+
+- **Audit Reporter methods (Rust API, #2929):** import
+  `host::AuditReporterState` for `status`, `confirmed`, `configuration` and
+  `captures_changes` (each was `*_internal`), and
+  `host::AuditPolicyResolution` for `effective` (was `effective_internal`).
+  `monitors_object_internal(oid)` is `configuration().monitors(oid)`, and
+  `monitors_unassigned_create_internal(kind)` is
+  `configuration().monitors_unassigned(kind)`. ([a5cfe60](https://github.com/jscott3201/rusty-bacnet/commit/a5cfe6034108a1eded8bc0368548722e9421e67d))
+
+- **Audit Reporter authority (Rust API, #2929):** import
+  `bacnet_objects::host::AuditReporterRuntime` for `AuditReporterAuthority`'s
+  `with_source_owner`, `install`, `uninstall` and `write_property`. Its
+  `write_description` is crate-only: write Description through
+  `write_property`, which takes the property before the value. ([a5cfe60](https://github.com/jscott3201/rusty-bacnet/commit/a5cfe6034108a1eded8bc0368548722e9421e67d))
+
+- **Host modules, database (Rust API, #2929):** `ObjectDatabase`'s hidden
+  methods for hosts are methods of the `bacnet_objects::host` traits
+  `HostedDatabase`, `DeviceListReads`, `EventNumbers`, `MembershipChanges`
+  and `AuditProtection`, without `_internal`; import the trait.
+  `AuditOwnership`, `EventSequence`, `EventSequenceReservation`,
+  `MembershipWork` and `MembershipWaker` moved there from `database`, and
+  `ServingInternal` is `host::Serving`. ([a5cfe60](https://github.com/jscott3201/rusty-bacnet/commit/a5cfe6034108a1eded8bc0368548722e9421e67d))
+
+- **Device authority (Rust API, #2929):** import
+  `bacnet_objects::host::DeviceRuntime` for `DeviceAuthority`'s
+  `set_apdu_timing`, `validate_audit_recipient_installation`,
+  `install_audit_recipient`, `uninstall_audit_recipient`,
+  `write_audit_recipient`, `written_zone`, `has_storage`, `stage_zone_reset`,
+  `reset_written_zone` and `release_staged`. ([a5cfe60](https://github.com/jscott3201/rusty-bacnet/commit/a5cfe6034108a1eded8bc0368548722e9421e67d))
+
+- **Enum members are ints (Python API, #2930):** three changes raise no error. `str(ObjectType.DEVICE)` and an f-string give `8`: use `.name` or `!r`. A member with number 0 is false (`ObjectType.ANALOG_INPUT`, `EventState.NORMAL`, `EnableDisable.ENABLE`): test `is not None`. Members of different classes are equal when their numbers are, so don't mix classes as keys of one dict or set. In an audit mask write `(1 << a) | (1 << b)`: `a | b` joins the two numbers. ([df1c144](https://github.com/jscott3201/rusty-bacnet/commit/df1c1446baaea7bd1f707e28c78446d567f2444c))
+
+- **Enum members as values to write (Python API, #2930):** `Device.write` and `preview_write` take a member of any of the 21 enumerations as `value=` and write its number, whatever its class: `ObjectType.DEVICE` for a `units` property is unit 8. For 15 of them it was a `TypeError`. Pass the value's text (`"degrees-celsius"`), which is read for the property's datatype; `PropertyValue.enumerated(member)` checks no class either. ([df1c144](https://github.com/jscott3201/rusty-bacnet/commit/df1c1446baaea7bd1f707e28c78446d567f2444c))
+
+- **Client and server by link (Python API, #2930):** `BACnetClient(transport="sc", sc_hub=...)` is `BACnetClient.sc(hub=...)`: link keywords lose `sc_`, `mstp_` and `ipv6_`, and `transport="router", router=r` is `.router(r)`. All but a server's `device_instance` and `.router`'s router is by keyword. On `.ipv6`, `interface` is required: pass `"::"` for the old default. [All rows](docs/python-api.md#migration-bacnetclient-and-bacnetserver-by-link-2930). ([6181e82](https://github.com/jscott3201/rusty-bacnet/commit/6181e82a7bbb757a63635d10c1827460ad3a14fe))
+
+- **Client and server refusals (Python API, #2930):** now at construction, not at start: a bad `broadcast_address` or B/IPv6 `interface` (`ValueError`, was `RuntimeError`), an SC heartbeat out of range or a zero or broadcast VMAC (`ValueError`, was `BacnetError`), bad MS/TP settings and VMAC lengths. A missing or foreign link keyword is a `TypeError`. A TLS file or serial port `BACnetServer.start()` can't open raises when awaited. ([6181e82](https://github.com/jscott3201/rusty-bacnet/commit/6181e82a7bbb757a63635d10c1827460ad3a14fe))
+
+- **SC defaults (Python API, #2930):** on `BACnetClient.sc` and `BACnetServer.sc`, `key_exchange`, `peer_chain_limit`, `hub_name_check`, `authentication`, `heartbeat_interval_ms` and `heartbeat_timeout_ms` no longer take `None`: leave them out for the same defaults, `"prefer-hybrid"`, `4`, `"required"`, `"any-supported"`, `30000` and `60000`. ([6181e82](https://github.com/jscott3201/rusty-bacnet/commit/6181e82a7bbb757a63635d10c1827460ad3a14fe))
+
+- **Enum values (Python API, #2930):** `from_raw` raises `ValueError` out of range (was `OverflowError`) and for something that isn't a number (was `TypeError`), but takes `8.0`; and an unnamed value's repr is `ObjectType(200)`. An argument that names an enum still takes only a member of its class. [All rows](docs/python-api.md#migration-one-enum-shape-2930). ([df1c144](https://github.com/jscott3201/rusty-bacnet/commit/df1c1446baaea7bd1f707e28c78446d567f2444c))
+
+- **Watch timers (Python API, #2930):** multiply seconds by 1000 and pass an
+  int. A client's `watch_lifetime=300` is `watch_lifetime_ms=300_000` and
+  `watch_poll_interval=2.5` is `watch_poll_interval_ms=2500`; on
+  `Device.watch`, `lifetime=60` is `lifetime_ms=60_000` and
+  `poll_interval=2.5` is `poll_interval_ms=2500`. The attributes of a client
+  and a `Watch` are renamed the same way. An old keyword raises TypeError,
+  an old attribute AttributeError. ([b6e51fd](https://github.com/jscott3201/rusty-bacnet/commit/b6e51fd083ba4f06beb72e6dd1fb847f05b85b92))
+
+- **Direct BACnet/SC (#2954):** act only if a node renews its certificate
+  while a peer still holds its old direct connection (it is refused until the
+  peer drops that connection; keep retrying), or uses different certificates
+  to dial and to accept (use one). See
+  [who can replace a direct connection](docs/rust-api.md#direct-peer-membership-and-limits). ([1006912](https://github.com/jscott3201/rusty-bacnet/commit/10069122599ab73b9d4b59ff0c88e5d7d844d0d9))
+
+- **Device audit settings (#2960):** Operations on the Device follow its own
+  Auditable_Operations, not the Reporter's. By default that is broader: Device
+  writes, DCC, reinitialize, backup and restore are recorded even where the
+  Reporter left them out. It is narrower for READ, SUBSCRIPTION and
+  NOTIFICATION: to audit reads of the Device, add READ through
+  `DeviceObject::set_audit_policy` or Python's
+  `configure_audit_recipient(auditable_operations=...)`. ([ccd5b5e](https://github.com/jscott3201/rusty-bacnet/commit/ccd5b5e7fb81ce365ac68bc6e6f4b333f3f7fb69))
+
+- **Elevator Group lift rows (#2961):** Group_Mode, Landing_Calls and
+  Landing_Call_Control are served only while a Lift is among the group's
+  members: add one with `ElevatorGroupObject::add_member`, or in Python with
+  `add_elevator_group(..., members=[...])`. A Schedule's Event_State is gone;
+  read Status_Flags instead. ([ccd5b5e](https://github.com/jscott3201/rusty-bacnet/commit/ccd5b5e7fb81ce365ac68bc6e6f4b333f3f7fb69))
+
+- **Elevator Group members (Rust API, #2961):**
+  `ElevatorGroupObject::add_member` returns `Result` and refuses an object
+  other than a Lift or Escalator with VALUE_OUT_OF_RANGE; handle or
+  propagate the error. ([ccd5b5e](https://github.com/jscott3201/rusty-bacnet/commit/ccd5b5e7fb81ce365ac68bc6e6f4b333f3f7fb69))
+
+- **Managed COV (Rust API, #2965, #3188):** rename `ManagedCOVSubscription`,
+  `ManagedCOVSubscriptionOptions` and `ManagedCOVSubscriptionEvent` to
+  `ManagedCovSubscription`, `ManagedCovSubscriptionOptions` and
+  `ManagedCovSubscriptionEvent`. `station()` gives an owned `Station`: drop
+  the `.clone()`. To cancel, use the `Station` that `stop()` returns now,
+  not one kept from before: a station named by its address may be renewed
+  through another router since. ([6adfb69](https://github.com/jscott3201/rusty-bacnet/commit/6adfb69337ff1516f4fac4545fef627229734fc4))
+
+- **MCP revert (#2968):** `bacnet_revert` now asks the client to confirm
+  (and arms, with `mcp_arm = "elicit"`) as a T1 write does, or runs under a
+  plan grant that covers the write, which it spends; with `mcp_arm =
+  "never"` and no plan it reverts nothing. Revert a T2 or T3 entry from the
+  bacnet TUI, or attach the agent to it. ([4367641](https://github.com/jscott3201/rusty-bacnet/commit/43676418e795810e431493e4a917f0f180e18a90))
+
+- **Revert reads first (#2968):** a revert leaves an entry whose target no
+  longer holds the value written. That can happen with no other writer, on a
+  device that stores a value otherwise than the tool encodes it (character
+  set, truncation, float resolution). A fresh write of the old value puts it
+  back, at that write's tier, and closes the entry. ([4367641](https://github.com/jscott3201/rusty-bacnet/commit/43676418e795810e431493e4a917f0f180e18a90))
+
+- **TUI revert (#2968):** reverting an agent's change, or one of your own
+  above T1, now needs an armed session (`W`) and a confirmation per device:
+  Enter at T1, `y` at T2, the device instance typed at T3. Your own T1
+  changes still revert on the ledger's `y`, armed or not. ([4367641](https://github.com/jscott3201/rusty-bacnet/commit/43676418e795810e431493e4a917f0f180e18a90))
+
+- **MCP profiles (#2969):** a profile with `writes = "never"` and `mcp_writes = "elicit"` no longer serves. To let
+  agents write, set `writes = "session"` in `[safety]`; to keep it read-only, take `mcp_writes`, `mcp_arm` and
+  `[mcp.plan]` out of `[mcp]`. Neither needs authorizing again. ([55e3580](https://github.com/jscott3201/rusty-bacnet/commit/55e35806d5214a0c4f17645213f73dba151c57a4))
+
+- **GPIO direction control (Rust API, #2970):** pass the line's baud rate to
+  `GpioDirectionPort::new` and `GpioDirectionPort::with_post_tx_delay`,
+  after `active_high` (and before `post_tx_delay_us`). It must be the rate
+  the inner serial port was opened at; nothing checks that. See [GPIO
+  direction control](docs/rust-api.md#gpio-direction-control-rs-485-hats). ([e718475](https://github.com/jscott3201/rusty-bacnet/commit/e7184756bb3cafa2d2c8f928b25593f93880a8a5))
+
+- **bacnet-tool previews (Rust API, #2973, #3050, #3117):** a
+  `safety::Planned` built by hand sets `why` (the reason the change is above
+  T1) and `person_only` (why only a person may send it), and a
+  `safety::Preview` sets `why` and `reverts: false`; `None` where there is
+  no reason. Only `plan::undo_preview` makes a revert's preview, whose
+  writes the desk's revert sends one WriteProperty each, newest first. ([17e185d](https://github.com/jscott3201/rusty-bacnet/commit/17e185d18645937b3e7377d340c4f01458601259))
+
+- **Tool, MCP and PICS types (Rust API, #2852, #2973, #2979):**
+  `bacnet_mcp::policy::PlanGrant::covers` takes `(object_type, property)`
+  where it took a property; a match on `bacnet_tool::safety::FrontEnd` needs
+  a `Cli` arm; `PicsScTls::declares_a_role` is gone. ([17e185d](https://github.com/jscott3201/rusty-bacnet/commit/17e185d18645937b3e7377d340c4f01458601259))
+
+- **Write tiers (TUI and MCP, #2973):** A write off the T1 allow-list takes
+  `y` or the device instance typed at any priority (an Accumulator's
+  Present_Value at 16 takes `y`). Over MCP name such a property in
+  `[mcp.plan]` `properties`, or confirm it in an attached TUI. A plan never
+  covers a write the object type tiers, nor priority-for-writing,
+  references, recipient lists, address bindings or schedule contents, and
+  the strongest group is refused: a
+  person sends those from the bacnet TUI. ([17e185d](https://github.com/jscott3201/rusty-bacnet/commit/17e185d18645937b3e7377d340c4f01458601259))
+
+- **CLI writes for a person only (#2979):** Off a terminal, a `write` or
+  `writem` holding a Command object's Present_Value, a Program's
+  Program_Change or a Network Port's Command is refused (`person-only`,
+  status 4), whatever `--accept-tier` says: run it at a terminal. An OS user
+  (`USER`, or `USERNAME`) the ledger can't name is refused too
+  (`principal-unusable`), as is a write the planner refuses (`blocked`). ([8e807fa](https://github.com/jscott3201/rusty-bacnet/commit/8e807fae10426b45b4fec9ea2fd8190116f40415))
+
+- **CLI writes on a profile (#2979):** Give `write` and `writem`
+  `--profile NAME`, a profile made in `bacnet tui` that allows write sessions
+  and carries its authorization; its transport replaces the transport flags,
+  which are refused beside it. A write is refused while a TUI or MCP server
+  is connected on that profile, and in builds without the `tui` feature.
+  Priority 6 needs a `dangerous` profile. ([8e807fa](https://github.com/jscott3201/rusty-bacnet/commit/8e807fae10426b45b4fec9ea2fd8190116f40415))
+
+- **CLI write tiers and output (#2979):** Off a terminal a T2 or T3 write
+  needs `--accept-tier t2` or `t3`; `--yes` never covers it, and every
+  `writem` is at least T2. A number is sent as the datatype the property
+  holds, as in the TUI. JSON output is `{status, message, device, tier,
+  results}`, each result with its outcome and ledger entry; refusals have
+  new reasons and `tier` and `audit` fields. ([8e807fa](https://github.com/jscott3201/rusty-bacnet/commit/8e807fae10426b45b4fec9ea2fd8190116f40415))
+
+- **bacnet-tool ledger and desk (Rust API, #2969, #2985, #2988):**
+  `Ledger::open` fails with `OpenError`, and `desk::prepare` and
+  `Desk::prepare` with `Unplanned`, not `String`. Pass `desk::prepare` the
+  ledger with the writer's `Origin` (`Origin::tui()` or
+  `Origin::mcp(principal)`), not `Ledger::written_by`. `Desk::revert` returns
+  `Undone` rows and `bacnet_mcp::attach::DeskJob::run` `desk::Sent` rows, not
+  pairs; a `Sent` built by hand sets `audit`. ([3f9f632](https://github.com/jscott3201/rusty-bacnet/commit/3f9f6326fd277c6989f63dccdf9cfe41c846ea90))
+
+- **Ledger format 2 (#2988):** a `ledger.json` written by 0.16 or earlier
+  loads only when empty: revert its entries with that release first, or by
+  hand from the file. A file naming a writer no release writes is refused
+  too, and in Rust `McpServer::new` refuses a principal no entry may name. ([858b220](https://github.com/jscott3201/rusty-bacnet/commit/858b2200993f6c447331176764c35f4d032d850e))
+
+- **Quoted strings (#2993):** a shown string (CLI JSON `value`, `datum`,
+  `items` and `values`; Python `Value.text`; bacnet-ops `format`) escapes
+  `"`, `\` and hidden characters; read the exact text from `decoded`,
+  Python's `Value.data` or `quoted::unquote`. A typed double-quoted string
+  takes only `\"`, `\\` and `\u{..}`, and nothing after its closing quote:
+  write `"C:\temp"` as `"C:\\temp"`, or single-quoted in the TUI bar. ([6adfb69](https://github.com/jscott3201/rusty-bacnet/commit/6adfb69337ff1516f4fac4545fef627229734fc4))
+
+- **Command priority errors (Rust API, #2995):** `Priority::new`, its
+  `FromStr` and `TryFrom<u8>`, and `write::one_priority` return
+  `bacnet_ops::error::ParseError` (`what`, `input`, `reason`), not `OpsError`.
+  `?` into `OpsError` and the shown text are unchanged. `?` into your own
+  error with only `From<OpsError>`, or a `Result<Priority, OpsError>`
+  annotation, no longer compiles: add `.map_err(OpsError::from)` or a
+  `From<ParseError>`. A match on `OpsError::Parse` reads `ParseError`'s
+  fields. ([7e2d8a6](https://github.com/jscott3201/rusty-bacnet/commit/7e2d8a69e480a50bc71cc37fe1a7f8add64fd619))
+
+- **BACnet/SC test seam (Rust API, #2995):** `bacnet_transport::sc_frame::admission`,
+  the hidden module behind `test-support`, is gone. The checks are
+  `bacnet_sc_codec::admission` now, also hidden and not a stable API; a
+  harness that used them depends on `bacnet-sc-codec`. ([c084d0d](https://github.com/jscott3201/rusty-bacnet/commit/c084d0d176f2da6f2b04c77bc94de4f2995e7f7f))
+
+- **Reporting counters (Rust API, #2999):** call `Reporter::take_counters`
+  regularly and add each take to your own totals; `counters` only looks. Read
+  the live subscriptions from `Reporter::table().len()` or `CovTable::len()`;
+  `notifications_throttled_peer` is only in the server's type. For the result
+  of `BACnetServer::cov_counters`, import `CovCounters` from
+  `bacnet_server::cov`. ([62d5ebc](https://github.com/jscott3201/rusty-bacnet/commit/62d5ebc6f977e92d2bc69cde5ce84acd5dbd8015))
+
+- **Confirmation text (MCP, #3002):** a program that reads it finds each
+  value after a label. A write's `- TARGET: 55 -> 42` is now `- TARGET`,
+  then `now: 55` and `writes: 42`. An old value that couldn't be read is
+  `?`; it was `NULL`, which now means an empty priority slot only. ([6d35a57](https://github.com/jscott3201/rusty-bacnet/commit/6d35a573d91574a69ef0561b278976823f301d2b))
+
+- **PICS (Rust API, #2852, #3014):** code that builds a `Pics` by hand adds the fields `sc_ports` and `ip_ports`, both empty for a device without such ports. ([59b0371](https://github.com/jscott3201/rusty-bacnet/commit/59b03716a3db27812f8b12c73c529392e79df11d))
+
+- **Dropped requests (#3037):** a dropped request's invoke ID is held in
+  the client's one pool for every device (256, or a seated client's
+  share), so dropping more than about that many per APDU timeout (30 to 40
+  a second at the default 6 s, as with a 1 s caller timeout around 37 or
+  more requests at once) gets an immediate "invoke IDs exhausted" refusal.
+  Set the APDU timeout to what the devices need instead; per-device holds
+  are #3051. ([6749d2c](https://github.com/jscott3201/rusty-bacnet/commit/6749d2c1fa64b8df6aebbebb8f7168e93581d12c))
+
+- **One front end per profile (#3038):** `bacnet mcp serve` and a TUI
+  session no longer share a profile, in either order: a server started
+  beside a connected TUI exits 1 before reading stdin, a TUI beside a server
+  gets a retryable connect error, and a second `bacnet tui` doesn't connect.
+  Give the TUI its own profile or attach the agent (`bacnet mcp connect`);
+  passive watching needs B/IP with `share_port` on both. Holders are named
+  with their pid, not on Windows; a 0.16.0 binary takes no marker. ([828f4e7](https://github.com/jscott3201/rusty-bacnet/commit/828f4e78711a16d41f735f9c892f60c70f484347))
+
+- **Enumerated text (#3046):** where no known enumeration covers an
+  enumerated value (Tags, a Schedule's or Channel's value, a proprietary
+  property), the shown text (CLI JSON `value`, Python `Value.text`, the TUI
+  and MCP) is `enumerated:N`, not `N`, and a life safety, Binary Lighting
+  Output, Access Door or Load Control state is its name; read the number from
+  `decoded` or Python's `Value.data` instead of parsing the text. A `match` on
+  `ResolvedEnum` with no wildcard needs the three new variants. ([40be5de](https://github.com/jscott3201/rusty-bacnet/commit/40be5de610fb0bd215053899c981344954e3a3b8))
+
+- **Audit Log sinks (Rust API, #3088):** a custom `AuditLogNotificationSink` that overrides
+  `stage_notification_batch` takes `notifications: Arc<[BACnetAuditNotification]>` instead of a slice; borrow it
+  with `&*notifications` where the old body used the slice. ([6273521](https://github.com/jscott3201/rusty-bacnet/commit/62735213e74159449401bf6cb767524da7ee5efc))
+
+- **Object_List reads (Rust API, #3130):** `bacnet_ops::client::ListRead` is
+  `#[non_exhaustive]`: match its fields with `..`, and take one from a read
+  rather than build it. ([f0c4b43](https://github.com/jscott3201/rusty-bacnet/commit/f0c4b43f240f03d6cdceb0195a1e10891877ca37))
+
+- **Watch options and snapshots (Rust API, #3137, #3138, #3188, #3233):**
+  `watch::hub::WatchOptions` gains `check_every`, `max_subscriptions` and
+  `silent_after`: end a literal with `..WatchOptions::default()`.
+  `watch::hub::Snapshot` gains `checks`, `check_failures`, `silences` and
+  `restarted`: end a literal with `..Snapshot::default()` and a pattern with
+  `..`. A match on `watch::Via` needs a `Check` arm. ([e4d1fe8](https://github.com/jscott3201/rusty-bacnet/commit/e4d1fe82fb38315b5fd9459f713ec14913a72841))
+
+- **Input updates out of service (Rust and Python API, #3156):**
+  `set_present_value_local` no longer fails with WRITE_ACCESS_DENIED on an
+  Input whose Out_Of_Service is TRUE. Code that used the error to notice that
+  state reads Out_Of_Service instead, and code that set the value again after
+  the return can stop. Python's `add_analog_input` takes `present_value=None`
+  by default, not 0.0; the Input still starts at 0.0. ([82586c7](https://github.com/jscott3201/rusty-bacnet/commit/82586c7c37843ebd724bc328eee01da45a50aae0))
+
+- **Link stopped under a client (Rust API, Python API, #3160):** A link its owner stops or aborts under a running client, or a router stopped or dropped under its application port, now cuts off the client's open requests at once (`Error::RequestCutOff { sent: true }`), where they waited for their timeout, and refuses later ones as closed (`Lifecycle::Closed`), where B/IP, B/IPv6 and Ethernet gave `Lifecycle::NotRunning`, which can still come in the moment before the client sees the close. ([0912c7c](https://github.com/jscott3201/rusty-bacnet/commit/0912c7cc73d41433c89e29e2eaf0870048459f34))
+
+- **Receive end (Rust API, Python API, #3160, #3173):** when a client's link
+  fails under it, its requests end at once with `Error::ReceiveEnded`
+  (Python `BacnetError`), where they got a cut-off, the link's refusal or a
+  timeout; `routing_table` gives `RoutingTableError::ReceiveEnded`, not
+  `ClientStopped` (Python `BacnetStateError`). `sent: true` in it means the
+  outcome is unknown: read a write back. Watch `receive_ended()` and open
+  the link again with a new client. ([0912c7c](https://github.com/jscott3201/rusty-bacnet/commit/0912c7cc73d41433c89e29e2eaf0870048459f34))
+
+- **Custom transports (Rust API, #3160):** A `TransportPort` implemented outside the workspace overrides the new `closed_on_purpose()` to return `true` from the moment its owner's stop or abort closes the link, and before its receive queue closes, until the next start. A wrapper forwards it to the transport it wraps. With the default `false`, every such stop under a client reads as a failed link, and the client's requests end with `Error::ReceiveEnded`. ([0912c7c](https://github.com/jscott3201/rusty-bacnet/commit/0912c7cc73d41433c89e29e2eaf0870048459f34))
+
+- **Request limits (Rust API, #3188, #3231):** `RequestLimits::turn` returns
+  `Result<Turn, TogetherError>`: add `?`, which converts into `OpsError` and
+  `Error`. For `limits.slot(network)` before a later request of one `Turn`,
+  write `turn = limits.again(turn).await?`; for `slot` or `acquire` before a
+  request to no single device, `limits.without_turn(network).await?`. A task
+  that holds a `Turn` for a device behind a router and takes one for another
+  there waits for ever: drop the first. ([0fa38fb](https://github.com/jscott3201/rusty-bacnet/commit/0fa38fb57f0fb688027b065762763f810a9ba6ca))
+
+- **Silent devices in a watch (#3188):** `State::Unreachable` (Python
+  `"unreachable"`) and its `why` no longer mean that a point isn't
+  subscribed: a subscribed point has both while its device is silent, and
+  `watch::hub::Snapshot::source` stays `Source::Cov`. In Rust,
+  `poll_backoff` spaces a silent device's probes, not its polls, and
+  `MissingDevice::Fail` gives up only a point whose device no way was ever
+  known to. ([7b71c38](https://github.com/jscott3201/rusty-bacnet/commit/7b71c38c6565ee7efc06b3398576c2860dc2c681))
+
+- **Hidden items (Rust API, #3189):** `bacnet_tool::safety`: write through
+  `desk`, not the now private `Ledger::begin` and `Ledger::finish`, and read
+  `Planned::notes`, not `RESIZE`. `bacnet-device-core`'s hidden test hooks
+  are behind its `test-support` feature. ([7dda6e9](https://github.com/jscott3201/rusty-bacnet/commit/7dda6e933da2940ce5a2fedf6fa5b1829436c66b))
+
+- **Router application (Rust API, #3191):** in place of
+  `into_application_ports()`, give `into_application_port()` to
+  `Node::builder(Prebuilt::new(port)).device(identity).database(db)`: the
+  node serves, and its `client()` asks. A client or a server alone takes the
+  same port. As before, a port starts once: restart the router before the
+  next start. ([4b1ec51](https://github.com/jscott3201/rusty-bacnet/commit/4b1ec51301280c2abf680cae3e43fe099f05be8c))
+
+- **Router application (Python API, #3191):** pass `application=True` for
+  either string. Replace `BACnetServer(1234, "Name", transport="router",
+  router=r)` with `BACnetNode.router(r, 1234, device_name="Name")`, add
+  objects to `node.server`, send from `node.client`, and call the node's
+  `start()` and `close()`. A `BACnetClient` alone is
+  `BACnetClient.router(r)`. Add one `add_bip_network_port` per router port,
+  and restart the router before another start on it. ([4b1ec51](https://github.com/jscott3201/rusty-bacnet/commit/4b1ec51301280c2abf680cae3e43fe099f05be8c))
+
+- **Endpoint calls (Python API, #3192):** `await endpoint.client()` and `.server()` become `node.client` and `node.server`, which the node alone stops. `endpoint.add_*(present_value=...)` is the same on `node.server`. `frames`, `i_am_arrivals`, `read_bdt`, `read_fdt`, `foreign_registration`, `connection_events`, `connection_status` and `sc_peer_info` are `node.client`'s. `EndpointStatus` is `NodeStatus`. ([b8b2c34](https://github.com/jscott3201/rusty-bacnet/commit/b8b2c34bf5c1a47e13bb1540c2d7d1751ea7d34f))
+
+- **Endpoint classes (Python API, #3192):** on `BACnetNode` peers may write and set the clock by default: pass `mutation_policy="read_only"` and `time_sync_policy={"enabled": False}` to keep them out. `network_port_instance` defaults to 1 on every link; `ScEndpoint` had 2. `add_audit_reporter` takes `audit_level` and `auditable_operations` only for the `source_audit_reporter` one, and raises `ValueError` for any other. ([b8b2c34](https://github.com/jscott3201/rusty-bacnet/commit/b8b2c34bf5c1a47e13bb1540c2d7d1751ea7d34f))
+
+- **Endpoint keywords (Python API, #3192):** everything after `device_instance` is by keyword, and link keywords lose their prefix (`sc_hub=` is `hub=`, `mstp_baud=` is `baud=`). `segmentation=` is `segmentation_supported=` and `read_work_limit=` is `rpm_max_result_elements=`. With `extended_frames=True`, MS/TP's `max_apdu` defaults to 1476, not 480. [All rows](docs/python-api.md#migration-the-endpoint-classes-to-bacnetnode-3192). ([b8b2c34](https://github.com/jscott3201/rusty-bacnet/commit/b8b2c34bf5c1a47e13bb1540c2d7d1751ea7d34f))
+
+- **Watch bindings and reasons (Rust API, #3234):** a `match` on
+  `watch::Binding` needs an arm for `Exactly { address, instance }`.
+  `watch::Why::Replaced { found, .. }` holds an `Option<u32>`: match
+  `Some(found)` where the instance is needed, and say "another device" for
+  `None`. In Python, `why.found` can be `None` for `"replaced"`; it was
+  already optional. ([f7b8713](https://github.com/jscott3201/rusty-bacnet/commit/f7b8713928b6039aea99a4a5fb0c4d99841efcfb))
+
+- **Renewals under request limits (Rust API, #3241):** replace
+  `with_renewal_gate(limits.gate(&device))` by
+  `with_renewal_turns(limits.renewals(&device))`, or implement `RenewalTurns`
+  over a gate of your own. A host that took `RequestLimits::gate` to keep its
+  own requests to one at a time takes `limits.turn(&device).await?` for each,
+  which also waits for a place at the rates. ([dfb5384](https://github.com/jscott3201/rusty-bacnet/commit/dfb538452d80bbc9a158f53d1897510950916c03))
+
+- **Placement by instance (Rust API, #3268):** pass `Client::confirm_among`
+  the network as its second argument (`None` for a bare instance), and all
+  claims that the discovery table has there: another one makes it
+  `Ambiguous`. Take `at` from the `RevertTo` that `revert_address` returns.
+  `Placement` can no longer be built by hand. ([0ac93c4](https://github.com/jscott3201/rusty-bacnet/commit/0ac93c4570a9fc8f244590572990cae8ca86ddaf))
+
+- **Port_Filter on a router (#3379):** Leave a Notification Forwarder's `port_filter` out, and the start fills it in with every router port enabled, or name each port once: Port IDs 1 to n, in the order the router was given its ports. `[(0, true)]`, which fits a device with one network port only, now refuses the start. ([b49fc5b](https://github.com/jscott3201/rusty-bacnet/commit/b49fc5b92189eaee071bac29221632792dac18e3))
+
+### Security
+
+- **Wire:** One datagram claiming a B/IPv6 peer's VMAC redirected its traffic.
+  The VMAC now stays bound to the address it was heard at: a unicast frame
+  from elsewhere is dropped, and the binding moves only if the old address
+  doesn't answer, or was known only from a forwarded frame (#2837). ([d9f3c21](https://github.com/jscott3201/rusty-bacnet/commit/d9f3c21a7bb5b0f3396066af06a3c261afa7eb93))
+
+- A flood of forged answers carrying a node's own network number could fill
+  its client's queue and crowd out the real answer to a request. They now get
+  only a limited part of the queue (#2837). ([70d4523](https://github.com/jscott3201/rusty-bacnet/commit/70d45238b870a52a42544ed27d6f37a77c1bc81e))
+
+- **Wire:** A station could have a router relay back a forged answer from a
+  remote device. Routers, `BACnetRouter` included, now drop a frame whose
+  source network lies behind another port, without a reject, and count it
+  (`source_behind_other_port_drops`, in Python's `counters()` too) (#2837). ([70d4523](https://github.com/jscott3201/rusty-bacnet/commit/70d45238b870a52a42544ed27d6f37a77c1bc81e))
+
+- **Breaking (Rust API):** BACnet/SC errors hold nothing raw or unbounded
+  from a peer: TLS refusals, a hub's NAK reason and close reasons are escaped
+  and cut, and a name refusal lists 3 of the certificate's names in place of
+  all of them; the CLI prints errors escaped (#2909). ([40b757f](https://github.com/jscott3201/rusty-bacnet/commit/40b757f9dc91fda1e664adfaeb22ff28320d8ed9))
+
+- **Breaking (wire):** Only the certificate that holds a direct BACnet/SC
+  connection replaces it; another claiming its device UUID gets a
+  duplicate-VMAC refusal. A listener drops a peer silent for the idle
+  bound even while writing to it. Password throttling counts direct
+  peers by certificate (#2954). ([1006912](https://github.com/jscott3201/rusty-bacnet/commit/10069122599ab73b9d4b59ff0c88e5d7d844d0d9))
+
+- **Breaking (MCP):** `bacnet_revert` sent any revert unasked. A revert now counts as the
+  write that puts the old value back: it takes that write's tier, or a plan
+  grant that covers it; the client confirms T1 ones, and the rest are left for
+  a person, listed in `skipped` (#2968, #2973). ([4367641](https://github.com/jscott3201/rusty-bacnet/commit/43676418e795810e431493e4a917f0f180e18a90))
+
+- **TUI:** revert-all (`R`) and the exit guard's `r` asked for one `y`,
+  whatever they sent. An agent's change, or one above T1, now needs an armed
+  session and a confirmation for each device; a person's own T1 changes keep
+  the `y` (#2968). ([4367641](https://github.com/jscott3201/rusty-bacnet/commit/43676418e795810e431493e4a917f0f180e18a90))
+
+- **MCP:** `bacnet_discover` with a range could send a directed Who-Is to a
+  broadcast, multicast or loopback address. It now refuses those and the
+  profile's own address, whether or not a device was found there (#2969). ([55e3580](https://github.com/jscott3201/rusty-bacnet/commit/55e35806d5214a0c4f17645213f73dba151c57a4))
+
+- A write, revert, `:dcc` or `:reinit` was sent even when the profile's audit
+  log couldn't record it. It is now recorded first or not sent, from `bacnet
+  write`, the TUI and MCP; one already sent whose outcome can't be recorded
+  says so in its result (#2969). ([55e3580](https://github.com/jscott3201/rusty-bacnet/commit/55e35806d5214a0c4f17645213f73dba151c57a4))
+
+- `bacnet mcp serve` and `authorize` used an existing profile workspace
+  unchecked. They now refuse a symbolic link, another user's directory or, on
+  Windows, one open to others, and say what to change; your own looser one is
+  narrowed to 0700 (#2969). ([55e3580](https://github.com/jscott3201/rusty-bacnet/commit/55e35806d5214a0c4f17645213f73dba151c57a4))
+
+- On Windows, MCP was served from a profile workspace whose access list let
+  another user read or change new files in it through an inherit-only entry.
+  Such a workspace is now refused, as one with a direct entry was (#2969). ([55e3580](https://github.com/jscott3201/rusty-bacnet/commit/55e35806d5214a0c4f17645213f73dba151c57a4))
+
+- **Breaking (MCP):** `bacnet mcp serve` and `bacnet mcp authorize` refuse a profile that sets `writes = "never"` in
+  `[safety]` and `mcp_writes = "elicit"` in `[mcp]`: `never` now wins there, as it does in the TUI (#2969). ([55e3580](https://github.com/jscott3201/rusty-bacnet/commit/55e35806d5214a0c4f17645213f73dba151c57a4))
+
+- One answer from a routed host could keep a B/IPv6 node from starting, as a
+  VMAC collision. A start now counts only a source on the link (a filter, not
+  proof against a forged source), and probes a Device instance's VMAC once
+  more before it refuses (#2971). ([d9f3c21](https://github.com/jscott3201/rusty-bacnet/commit/d9f3c21a7bb5b0f3396066af06a3c261afa7eb93))
+
+- A flood of B/IPv6 sources could push real peers out of a node's address
+  table. Each on-link address now gets at most 16 entries and each off-link
+  /64 1,024, and a peer heard directly in the last 5 minutes is never replaced
+  (#2971). ([d9f3c21](https://github.com/jscott3201/rusty-bacnet/commit/d9f3c21a7bb5b0f3396066af06a3c261afa7eb93))
+
+- **Breaking (tool safety):** A write is T1 only on a short allow-list, at
+  priority 9 to 16 or none; the rest T2, commanding and safety ones T3.
+  MCP plans never cover a write the object type tiers, nor priority,
+  address, target, recipient or schedule properties; person-only writes
+  are refused (#2973). ([17e185d](https://github.com/jscott3201/rusty-bacnet/commit/17e185d18645937b3e7377d340c4f01458601259))
+
+- **CLI:** `--allow-write` alone sent a `write` that only a person should make
+  (a Command object's Present_Value, a Program's Program_Change, a Network
+  Port's Command). It now goes only at a terminal, once the device instance is
+  typed; no option replaces that (#2979). ([8e807fa](https://github.com/jscott3201/rusty-bacnet/commit/8e807fae10426b45b4fec9ea2fd8190116f40415))
+
+- **Breaking (CLI):** One-shot `write` and `writem` sent with no tier, ledger
+  or audit record. They now run on a profile (`--profile NAME`) through the
+  TUI's planner: the TUI lists and reverts them, and T2 and T3 need a typed
+  confirmation or `--accept-tier` (#2979). ([8e807fa](https://github.com/jscott3201/rusty-bacnet/commit/8e807fae10426b45b4fec9ea2fd8190116f40415))
+
+- The TUI and MCP server trusted the write ledger file. One that this release
+  couldn't have written is now refused whole, left in place and never reverted
+  from; values are shown as their bytes decode, not as the file's text
+  (#2985). ([3f9f632](https://github.com/jscott3201/rusty-bacnet/commit/3f9f6326fd277c6989f63dccdf9cfe41c846ea90))
+
+- A revert could undo another writer's change to the same property. The write
+  ledger now keeps each writer's changes apart: a revert puts back only its
+  own writer's, and waits, naming the other writer, while their later change
+  stands (#2988). ([858b220](https://github.com/jscott3201/rusty-bacnet/commit/858b2200993f6c447331176764c35f4d032d850e))
+
+- Some invisible characters (U+2065, and the unassigned ones from U+E0080 to
+  U+E0FFF) passed through the screens and MCP text unseen.
+  `bacnet_types::text::HIDDEN` now holds every default-ignorable code point
+  (#2993). ([6adfb69](https://github.com/jscott3201/rusty-bacnet/commit/6adfb69337ff1516f4fac4545fef627229734fc4))
+
+- **Breaking (Rust and Python API):** a character string, a tag's name and
+  a host name show quoted, with `\"`, `\\` and `\u{..}` for quotes,
+  backslashes and control or hidden characters, so device text can't fake
+  a confirmation's two values or reach a terminal raw; the grammar reads
+  it back (#2993). ([6adfb69](https://github.com/jscott3201/rusty-bacnet/commit/6adfb69337ff1516f4fac4545fef627229734fc4))
+
+- **Breaking (confirmation text):** write and revert confirmations in the
+  TUI, the one-shot CLI and MCP give each value a labelled line, so text in
+  one can't pass for the other or for an arrow (#3002). An MCP host
+  narrower than 80 columns can still wrap a value. ([6d35a57](https://github.com/jscott3201/rusty-bacnet/commit/6d35a573d91574a69ef0561b278976823f301d2b))
+
+- Device text in the CLI's JSON output could carry control characters to a
+  terminal. It and `Inventory::to_json` now write DEL, the C1 controls and
+  invisible characters as `\uXXXX` escapes (`bacnet_ops::format::json`); a
+  JSON reader gets the same string (#3003). ([290f3b4](https://github.com/jscott3201/rusty-bacnet/commit/290f3b4dc0a122c14d694cd55800fe1d4088d96c))
+
+- **TUI:** A write, revert or exit-guard confirmation, an attached agent's
+  batch included, cut off what didn't fit the screen and still sent it. It now
+  lists every change in the order sent, pages a long list (`PgDn`, `PgUp`),
+  and sends only once every page was shown (#3021, #3050). ([b91fc84](https://github.com/jscott3201/rusty-bacnet/commit/b91fc846dea996fbbb464c321c1f7a48e8536395))
+
+- **Breaking (tool safety):** File_Size of a File that a device's BACnet/SC
+  port names is for a person only in the CLI, TUI and MCP server, as is any
+  File there when the ports can't be read. `file-write` refuses such a File,
+  or for an unread port needs a terminal and `--profile` (#3117). ([46fb508](https://github.com/jscott3201/rusty-bacnet/commit/46fb508c4f32d047b519339c46d6faa275246ae9))
+
+- `bacnet delete-object` deleted any File, a BACnet/SC port's certificate
+  included. It now asks the device which instance it is and refuses a File
+  that one of its ports names; when the ports can't be read, only a person at
+  a terminal can delete it, with `--profile` (#3130). ([f0c4b43](https://github.com/jscott3201/rusty-bacnet/commit/f0c4b43f240f03d6cdceb0195a1e10891877ca37))
+
+- The locked `serde_json` moves to 1.0.157, past three advisories (RUSTSEC-2026-0649, -0650, -0659). The one that matters here is a stack overflow when parsing deeply nested JSON from an untrusted source, as the MCP server does. ([d1fa0ed](https://github.com/jscott3201/rusty-bacnet/commit/d1fa0ed54b15003cdcbfba07d68cfcd8ce9c6828))
+
+### Added
+
+- **Rust API:** `bacnet_endpoint::Node::builder(link)` makes a node over any
+  link: `device(identity)` gives a full client and a full server on that one
+  link, `silent_client()` a client that serves no Device. It replaces the
+  endpoint builders (#2617). ([82ef072](https://github.com/jscott3201/rusty-bacnet/commit/82ef072132167060b3d8b010f2067837b745a021))
+
+- **Python API:** `BACnetNode` runs a full client and, with a Device, a full
+  server on one link: `.bip`, `.ipv6`, `.sc`, `.mstp`, and `.router` on a
+  `BACnetRouter`. It takes `BACnetServer`'s server keywords and defaults;
+  `silent=True` gives a node with no Device (#2617, #3191). ([5f165cd](https://github.com/jscott3201/rusty-bacnet/commit/5f165cd503628bf7613b6b2388a00eddbad9408d))
+
+- **Python API:** `BACnetServer.add_audit_reporter` takes `audit_level`, `auditable_operations` and `issue_confirmed_notifications` for the Reporter a `BACnetNode`'s `source_audit_reporter` names, which needs the first two. Any other Reporter given one is a `ValueError` (#2617). ([d70da0e](https://github.com/jscott3201/rusty-bacnet/commit/d70da0e8da3fd438f83e2e1af041a28e529b0dd0))
+
+- **Python API:** `mutation_policy="read_only"` on `BACnetServer` and
+  `BACnetNode` refuses peers' writes, creates and deletes and still answers
+  COV subscriptions. **Rust API:** `bacnet_endpoint::read_only_allows` names
+  what that stance lets through (#2617). ([e3fc45f](https://github.com/jscott3201/rusty-bacnet/commit/e3fc45f7e7affd24bf3501359f8b17e7a2559f4b))
+
+- **Rust API, Python API:** A node counts the network-number messages it
+  dropped because their queue was full (`number_control_full_drops`, in
+  `ClassifierCounters` and `BACnetNode.status()`), and logs full-queue drops
+  when the 10-second log interval ends, not only at the next drop (#2640). ([5db203e](https://github.com/jscott3201/rusty-bacnet/commit/5db203e5189efddab6b0ba5324a807d8f65163f6))
+
+- The enum tables name the values published through revision 30, so values
+  such as unit 47828 print by name, not number, in the CLI, TUI, MCP and
+  Python. **Rust API:** `introduced_in()` says which revision added a member.
+  Addendum cp's new types are not named yet (#2848, #2860). ([e99a12a](https://github.com/jscott3201/rusty-bacnet/commit/e99a12ae630996599590d3e3f03e2187eaebffd2))
+
+- `BACnetClient::check_request_size` says whether a confirmed request
+  could go to a device, sized and refused as `confirmed_request` would,
+  without sending anything (#2852). ([b0c0c2f](https://github.com/jscott3201/rusty-bacnet/commit/b0c0c2f34319e81c2133bcd860097a6b6c0156aa))
+
+- `bacnet sc-cert` stages, validates and activates a BACnet/SC port's
+  certificates, a step a command, each needing --profile and the device
+  instance typed at a terminal. A file that isn't the slot's certificate is
+  refused first; an activation with nothing pending sends nothing (#2852). ([b0c0c2f](https://github.com/jscott3201/rusty-bacnet/commit/b0c0c2f34319e81c2133bcd860097a6b6c0156aa))
+
+- BACnet/SC links take a disconnect wait, 1 to 300 seconds (default 1): how
+  long a failover, a return to the primary hub or a closing outbound direct
+  connection waits for the peer's Disconnect-ACK. A stop waits at most 2
+  seconds (#2852). ([9ff0dc0](https://github.com/jscott3201/rusty-bacnet/commit/9ff0dc0a3f354986795a8a0d9e4dc18f31db6670))
+
+- The BACnet/SC certificate inspection says whether a certificate is marked as
+  a CA's, or why that isn't known: `ca` on `ScInspectedCertificate`, in Rust
+  and Python (#2852). ([b0c0c2f](https://github.com/jscott3201/rusty-bacnet/commit/b0c0c2f34319e81c2133bcd860097a6b6c0156aa))
+
+- The Audit record of a BACnet/SC port activation names the SHA-256 of each
+  certificate in effect after it (#2852). ([b95ee51](https://github.com/jscott3201/rusty-bacnet/commit/b95ee51ef8b5c4ec0895fa5747bf04951a9f0c64))
+
+- **Rust API:** a BACnet/SC port activation saves what it puts into effect
+  to the server builder's `sc_port_persistence`, an `ScPortPersistence`,
+  before the swap and puts it back on a refusal; a port takes changes only
+  with that storage (#2852). ([7f3e358](https://github.com/jscott3201/rusty-bacnet/commit/7f3e35821faf3a8c255a2ff2c0eaf24c324a05d3))
+
+- **Rust API:** `BACnetServer::sc_port(instance)` lets the application stage,
+  validate and activate changes to its own BACnet/SC ports, with no policy
+  asked; `sc_port_activation()` says whether changes go into effect, and if
+  not why (#2852). ([b95ee51](https://github.com/jscott3201/rusty-bacnet/commit/b95ee51ef8b5c4ec0895fa5747bf04951a9f0c64))
+
+- An application that dials its own BACnet/SC link works out what to put in
+  force before the first dial, and what its storage keeps, with
+  `ScPortInForce::before_dial` and the port's profile, by the rules the
+  server's builders use (#2852). ([b0c0c2f](https://github.com/jscott3201/rusty-bacnet/commit/b0c0c2f34319e81c2133bcd860097a6b6c0156aa))
+
+- A BACnet/SC port's certificates can be replaced through its Files. The TLS
+  library checks a new set before it goes into effect, `FileScPortPersistence`
+  keeps it across restarts, and a change that would shut out the hub in use is
+  refused (#2852). ([5c696f8](https://github.com/jscott3201/rusty-bacnet/commit/5c696f8d918d8fd4d9f44f1522b7c3cdcc870936))
+
+- **Rust API:** `bacnet-ops` replaces another device's BACnet/SC port
+  certificates in three calls: stage, validate and activate. A certificate
+  that isn't the slot's, or that the client can't send, is refused before
+  anything is sent (#2852). ([b0c0c2f](https://github.com/jscott3201/rusty-bacnet/commit/b0c0c2f34319e81c2133bcd860097a6b6c0156aa))
+
+- **Python API:** a `Device` stages, validates and activates the certificates
+  of another device's BACnet/SC port, and a server those of its own port. Each
+  fault is a typed exception that says what the File holds then (#2852). ([f84a985](https://github.com/jscott3201/rusty-bacnet/commit/f84a985034659dd27c4998c0871a4ee063c41da5))
+
+- **Wire:** Peers can change a BACnet/SC port at protocol revision 24: its
+  direct-connect settings, Command and certificate Files.
+  `ServerPolicy::authorize_sc_port_change` decides, and refuses by default; a
+  ReinitializeDevice password alone activates nothing (#2852). ([e36007a](https://github.com/jscott3201/rusty-bacnet/commit/e36007a594945d02ce68ade23f0363b910f393a8))
+
+- A BACnet/SC device can claim protocol revision 24. It needs its link's
+  Network Port, certificate storage that can make a save durable, a
+  ReinitializeDevice handler, a link that reconnects, whole-second timers and a
+  key that can sign a request, or the start is refused before it dials (#2852). ([d79013b](https://github.com/jscott3201/rusty-bacnet/commit/d79013b8c869974f9f007ed075d5eec93b95f76c))
+
+- **Rust API:** `FileScPortPersistence`, the built-in storage of a BACnet/SC
+  port's certificates, keeps one file per port, each with its own lock:
+  `new` names the first port's file and refuses a second port, which needs
+  `with_port(port, path)` (#2852). ([203660b](https://github.com/jscott3201/rusty-bacnet/commit/203660b4861fe035abd6e0d20a66ea0ed08a37b6))
+
+- A BACnet/SC port can serve its device's own hub: `ScHub::port_status` lends
+  the port the hub's records, and its rows show the hub's clients and the last
+  connections it refused. Such a port refuses writes to its certificate Files
+  (#2852). ([c725796](https://github.com/jscott3201/rusty-bacnet/commit/c72579637c936020bfa657518342ed6b5d9b3cbe))
+
+- **Rust API:** `ScPortPersistence::save` fails with an `ScPortSaveError`:
+  `NeverDurable` for storage that can never make a save durable, such as a
+  file system that can't synchronize a directory, which refuses a start at
+  revision 24, and `Failed` for any other error (#2852). ([d79013b](https://github.com/jscott3201/rusty-bacnet/commit/d79013b8c869974f9f007ed075d5eec93b95f76c))
+
+- The PICS of a server with a BACnet/SC port at protocol revision 24 says how
+  peers change the port: the writable rows, the Command values, the policy and
+  storage it needs, and why changes can't take effect when they can't (#2852). ([d79013b](https://github.com/jscott3201/rusty-bacnet/commit/d79013b8c869974f9f007ed075d5eec93b95f76c))
+
+- **Python API:** `BACnetServer.add_sc_network_port` registers an SC server's
+  Network Port; `hub=` lends it a running `ScHub`. `BACnetServer.sc` and
+  `BACnetNode.sc` take `certificate_storage` and `port_change_policy` for
+  `protocol_revision=24`; `sc_port_activation()` tells faults (#2852). ([9ff0dc0](https://github.com/jscott3201/rusty-bacnet/commit/9ff0dc0a3f354986795a8a0d9e4dc18f31db6670))
+
+- **Python API:** a BACnet/SC port's status rows and health read as typed
+  values (#2852). ([6efbf4a](https://github.com/jscott3201/rusty-bacnet/commit/6efbf4aec28d0d7b1fd8109c41d600308eae51ef))
+
+- **Wire:** A BACnet/SC Network Port reads its MAC_Address from the VMAC its
+  link connected with. From protocol revision 24 it also serves Addendum cc's
+  rows: hub URIs, timers, direct-connect settings, certificate Files, and the
+  state, times and errors of its connections (#2852). ([9ff0dc0](https://github.com/jscott3201/rusty-bacnet/commit/9ff0dc0a3f354986795a8a0d9e4dc18f31db6670))
+
+- At protocol revision 24 a BACnet/SC port's signing request File holds a
+  request signed with the key its link uses, made at start and again when an
+  operational certificate goes into effect. A start with a key that can't sign
+  one is refused (#2852). ([3b550bc](https://github.com/jscott3201/rusty-bacnet/commit/3b550bc80287dd3ea572e349038cfb70f23c5089))
+
+- **Rust API:** a server's start puts in force what an activation saved for
+  each BACnet/SC port, checked by the TLS library, and refuses to start when
+  that set is refused, rather than fall back to the built one; it logs both
+  sets' fingerprints when they differ (#2852). ([944d440](https://github.com/jscott3201/rusty-bacnet/commit/944d4404972873320772fb1fd44cb21a96bf92da))
+
+- `bacnet read`, its JSON, MCP property reads and frame decode show a
+  BACnet/SC port's connection status rows and health decoded, and the TUI's SC
+  screen has a Port rows view of this node's own hub connections (#2852). ([6efbf4a](https://github.com/jscott3201/rusty-bacnet/commit/6efbf4aec28d0d7b1fd8109c41d600308eae51ef))
+
+- A BACnet/SC port's storage records whether an activation or the
+  configuration gave its certificates, and its settings. An activated set
+  wins over a changed configuration, with a warning at start, until the
+  storage is cleared; one a start saved gives way to the configuration
+  (#2852). ([d79013b](https://github.com/jscott3201/rusty-bacnet/commit/d79013b8c869974f9f007ed075d5eec93b95f76c))
+
+- **Wire:** A Schedule in a device claiming protocol revision 24 serves the
+  writable Write_Every_Scheduled_Action (FALSE unless set); TRUE writes the
+  references at every scheduled action, clock changes included. Python's
+  `add_schedule` takes it as `write_every_scheduled_action` (#2853). ([d6e92a0](https://github.com/jscott3201/rusty-bacnet/commit/d6e92a0685dc93d3837a2fb8d29952060ea79ceb))
+
+- The TUI's BACnet/SC profile editor sets the hub name check and the hub key
+  pins, with Ctrl-F to add the pin of a hub certificate file and name its
+  subject, and its field
+  list scrolls to keep the focused field in view at 80x24 (#2903). ([40b757f](https://github.com/jscott3201/rusty-bacnet/commit/40b757f9dc91fda1e664adfaeb22ff28320d8ed9))
+
+- For a hub certificate for another host, `bacnet sc-check --connect` and the
+  TUI's connection doctor list the DNS names and IP addresses it carries
+  beside their hint, bounded and escaped (#2909). ([40b757f](https://github.com/jscott3201/rusty-bacnet/commit/40b757f9dc91fda1e664adfaeb22ff28320d8ed9))
+
+- An Audit Log whose storage fails, at start or later, holds unconfirmed
+  notifications in memory, up to `MAX_HELD_NOTIFICATION_OCTETS` (1 MiB), and
+  stores and forwards them once storage is back. Past that the newest are
+  dropped and counted; a restart loses what is held (#2921, #3088). ([977a144](https://github.com/jscott3201/rusty-bacnet/commit/977a144e4d23b89d43a98af106d668b3b5a8ff2b))
+
+- **Rust API:** `bacnet_types::durable` replaces a file whole and syncs it and
+  its directory. Object state, the BDT, profiles, the ledger and MCP's files
+  are saved through it; on Windows the rename is written through to the disk,
+  so they survive a power loss there too (#2921, #3078). ([ab3344e](https://github.com/jscott3201/rusty-bacnet/commit/ab3344e7eb9455b0bb944a289c3b4604ae26f3cb))
+
+- **Rust API:** `bacnet_objects::log_persistence::LogStorage` keeps a log as
+  two images and a journal (`FileLogStorage`, `MemoryLogStorage`);
+  `snapshot::log::recover` and `snapshot::audit_log::recover` read what a
+  start would serve (#2921). ([a4cdc22](https://github.com/jscott3201/rusty-bacnet/commit/a4cdc225092d85bb2760e746bbd81dacf7729c12))
+
+- A stopped server lets go of its logs' files, so they can be opened again at
+  once, by the same process too. **Rust API:** `LogStorage::close` does it for
+  one log, and `DurableWrites::release_storage` for an object with storage of
+  its own (#2921). ([fec871a](https://github.com/jscott3201/rusty-bacnet/commit/fec871ad0b701edc973dea2d491f063eb5fde5c1))
+
+- **Rust API:** `LogStorage::open` returns `LogOpened`, whose
+  `WriterExclusion` says how the backend keeps a second writer out. The
+  three logs warn of one that keeps nobody out; the Audit Log refuses it
+  unless `AuditLogObject::new` is given `LockPolicy::WarnIfUnsupported`
+  (#2921). ([977a144](https://github.com/jscott3201/rusty-bacnet/commit/977a144e4d23b89d43a98af106d668b3b5a8ff2b))
+
+- `bacnet_transport::link`: one spec per data link (`BipLink`, `Bip6Link`,
+  `ScHubLink`, `ScSocketLink`, `MstpLink`, `Prebuilt`) that checks the
+  link's settings without I/O and opens the transport with its handles,
+  behind the sealed `LinkSpec` trait (#2928). ([943160f](https://github.com/jscott3201/rusty-bacnet/commit/943160fbc86490e562bb86f77fa005e491d56a67))
+
+- `RequestSettings` (`bacnet_types::request_settings`, also exported by
+  `bacnet_client::client` and `bacnet_endpoint`): the APDU timeout, retries,
+  segment timeout and pacing interval as one value of `Duration`s with one
+  `validate` (#2928). ([5bc5b58](https://github.com/jscott3201/rusty-bacnet/commit/5bc5b581b01cc573b25d8c8a4f2802c5cbf44d20))
+
+- **Breaking (Rust API):** `RequestAdmissionCounters::confirmed_peak_active` (**Python
+  API:** the `confirmed_peak_active` key) reports the most confirmed requests
+  a server handled at once. A struct literal of the counters needs the new
+  field (#2929). ([33f29fc](https://github.com/jscott3201/rusty-bacnet/commit/33f29fcb0ed1de22cf94fbe578a03d1bdedf034b))
+
+- **Python API:** `BACnetServer.sc` takes `failover_hub`, `connect_timeout_ms`
+  and `reconnect`, an `ScReconnect`. With `reconnect` it dials its hub again
+  after a lost connection, as `BACnetClient` does; without it, it still
+  doesn't (#2852, #2930). ([6181e82](https://github.com/jscott3201/rusty-bacnet/commit/6181e82a7bbb757a63635d10c1827460ad3a14fe))
+
+- **Rust API:** `bacnet-mstp-core` has `EchoFilter`, which drops the frames an
+  MS/TP port hears of its own, without an allocator. The Tokio MS/TP transport
+  runs it too (#2933). ([38b948a](https://github.com/jscott3201/rusty-bacnet/commit/38b948af438a228dc08f5738c4950d894491682e))
+
+- **Rust API:** `bacnet-bip-core` has the B/IPv6 neighbour state without I/O,
+  in a `bip6` module behind the new `alloc` feature; the B/IPv6 transport runs
+  on it (#2995). ([ba07d37](https://github.com/jscott3201/rusty-bacnet/commit/ba07d371f431e9c8f772df7f90625181f4e14d0c))
+
+- **`bacnet-ops-core` (Rust API):** the frame decode, value formatter, value
+  grammar, labels and quoting of `bacnet-ops` are a crate of their own with
+  no client or Tokio underneath, which builds for WebAssembly; `bacnet-ops`
+  re-exports them, so their public paths stay (#2995). ([7e2d8a6](https://github.com/jscott3201/rusty-bacnet/commit/7e2d8a69e480a50bc71cc37fe1a7f8add64fd619))
+
+- **`bacnet-sc-codec` (Rust API):** the BACnet/SC BVLC message codec is a
+  crate of its own, `no_std` with an allocator, moved out of
+  `bacnet-transport`; `bacnet_transport::sc_frame` re-exports the message
+  API, so its public paths stay (#2995). ([c084d0d](https://github.com/jscott3201/rusty-bacnet/commit/c084d0d176f2da6f2b04c77bc94de4f2995e7f7f))
+
+- **Wire:** at protocol revision 24, a B/IP or B/IPv6 Network Port that takes changes serves Command and Command_Validation_Result: a peer can check pending changes (VALIDATE_CHANGES) or drop them (DISCARD_CHANGES). The PICS lists both (`Pics::ip_ports`, #3014). ([59b0371](https://github.com/jscott3201/rusty-bacnet/commit/59b03716a3db27812f8b12c73c529392e79df11d))
+
+- The removed services ReadPropertyConditional, Authenticate and RequestKey
+  show by name, in an older device's services bits and in old captures, and
+  `bacnet-types` looks up a service's name by class and choice (#3134). Lookup
+  by Andrew Rodgers, ACE IoT Solutions. ([f7b6df9](https://github.com/jscott3201/rusty-bacnet/commit/f7b6df913b67ad191147909f02f1705f9cc3c8cc))
+
+- **Rust API:** a watch can cap the points of one device it subscribes
+  (`WatchOptions::max_subscriptions`), ranked by a priority each point may
+  carry, and poll the rest. A point may carry its own COV increment, sent by
+  SubscribeCOVProperty (`watch::PointOptions`) (#3138). ([e4d1fe8](https://github.com/jscott3201/rusty-bacnet/commit/e4d1fe82fb38315b5fd9459f713ec14913a72841))
+
+- **Rust API:** a `BACnetClient` builder's `request_records` hands a sink one
+  record per request as it ends: station, service, sizes, timings and outcome,
+  never service data. A watch's polls and check reads name their origin,
+  `Origin::WatchPoll` or `Origin::WatchCheck` (#3149, #3164). ([87113bc](https://github.com/jscott3201/rusty-bacnet/commit/87113bc3d96bc244e3b96f95cad234ab1cb0e763))
+
+- B/IP `share_port_by_address` takes port 0 with an explicit interface: the
+  system picks a port free on that address, and the transport, or
+  `local_address()` in Python, reports it. Python clients, servers and
+  `BACnetNode.bip` take it too (#3153). ([78b0ce1](https://github.com/jscott3201/rusty-bacnet/commit/78b0ce15e375cf01975499194343e5de82644118))
+
+- A client's options say who asks for its network's number
+  (`ClientOptions::with_network_number`): the client as needed, only the
+  application, or nobody, with the number given. A question sent for a
+  caller now makes a request record (#3157). ([5d6f47d](https://github.com/jscott3201/rusty-bacnet/commit/5d6f47db2961f5fa5cd91a841ad85557c892a49f))
+
+- `RequestLimits::again_keeping_path` (Rust): `again` for a write after the read
+  that allows it. No other request under these limits goes to a network behind a
+  router between the two, and the write waits for no token of the caller's
+  (#3188). ([0fa38fb](https://github.com/jscott3201/rusty-bacnet/commit/0fa38fb57f0fb688027b065762763f810a9ba6ca))
+
+- A watch update carries a note: `watch::Update::note` in Rust,
+  `WatchUpdate.note` in Python, `note` in MCP. It says, for one, when the full
+  discovery table may be why a device behind a router isn't found (#3188). ([07e0a23](https://github.com/jscott3201/rusty-bacnet/commit/07e0a230d6986fbb5f4cd600a17415e5d8649861))
+
+- A watched point whose device answers but not for it is unreachable for
+  `Why::Unanswered` (`"unanswered"` in Python and MCP). In the Rust API,
+  `WatchSettings::with_silent_after` sets how many probes a device leaves
+  unanswered before it counts as silent (#3188). ([7b71c38](https://github.com/jscott3201/rusty-bacnet/commit/7b71c38c6565ee7efc06b3398576c2860dc2c681))
+
+- **Rust API:** on a router's application port,
+  `NodeBuilder::source_audit_device_binding` and an Audit recipient that is
+  a link address are refused, since neither names one station there. Name
+  the recipient's Device and bind it with
+  `source_audit_routed_device_binding` (#3191). ([4b1ec51](https://github.com/jscott3201/rusty-bacnet/commit/4b1ec51301280c2abf680cae3e43fe099f05be8c))
+
+- **Python API:** all nine analog, binary and multi-state `BACnetServer.add_*` builders take `present_value`, the
+  object's initial value, where only `add_analog_input` did (#3192). ([b8b2c34](https://github.com/jscott3201/rusty-bacnet/commit/b8b2c34bf5c1a47e13bb1540c2d7d1751ea7d34f))
+
+- **Rust API:** `Device::together` keeps a read, a write and a read back to
+  one device together: none of the client's other requests goes between, and
+  polls keep half of the request rate. `RequestLimits::together` does it
+  without a `Client`; `Error::Together` is one not sent (#3231, #3270). ([18e5b55](https://github.com/jscott3201/rusty-bacnet/commit/18e5b55df7e32ec23e067eca84b276c0e4cc930b))
+
+- A watch reads its points again on request, with no new subscription:
+  `WatchControl::read_again` and `read_again_of`, `Watch.read_again` in
+  Python. For a subscribed point the update's `via` is then `"check"` in
+  Python, and `check_failures` counts such reads that gave no value (#3137,
+  #3232). ([c37af94](https://github.com/jscott3201/rusty-bacnet/commit/c37af94e491d6530342c1f4a9da2e0fa93ec0e04))
+
+- A watch tells each point of a device that it finds restarted, so a host
+  can check what it commanded there: `Update::restarted` in Rust,
+  `WatchUpdate.restarted` in Python, a notice in the TUI and `restarted` in
+  the MCP point resource (#3233). ([3f9348b](https://github.com/jscott3201/rusty-bacnet/commit/3f9348b1c4130d4eca39c5e4c931cbef6d6195ac))
+
+- A watch may name an address and an instance: it takes values only from that
+  device there. Rust: `device.point("ai:1")?.exactly(1234)?`
+  (`watch::Binding::Exactly`); Python: `device.watch(points, instance=1234)`
+  (#3234). ([f7b8713](https://github.com/jscott3201/rusty-bacnet/commit/f7b8713928b6039aea99a4a5fb0c4d99841efcfb))
+
+- **Rust API:** a managed COV subscription's first renewal can have a time of
+  its own, sooner than the margin says
+  (`ManagedCovSubscriptionOptions::with_first_renewal_after`), and
+  `ManagedCovSubscription::stop_renewing` lets no renewal begin any more
+  (#3241). ([dfb5384](https://github.com/jscott3201/rusty-bacnet/commit/dfb538452d80bbc9a158f53d1897510950916c03))
+
+- **Rust API:** A full discovery table can be told from a silent device:
+  `OpsError::NoRoomForRoute` for a routed address,
+  `bacnet_ops::Client::answer_dropped_recently`, and `device_table_drops` on
+  both clients, which counts the I-Ams dropped for want of room (#3248,
+  #3253). ([ecbf19b](https://github.com/jscott3201/rusty-bacnet/commit/ecbf19bf02e39b7afb18d136e3691e7603051a60))
+
+### Changed
+
+- **Python API:** A `BACnetServer`'s Audit configuration (recipient, Reporter
+  settings, Audit Log parents, device bindings, sink) may change between runs:
+  each start reads it, where the first start froze it (#2617). ([5f165cd](https://github.com/jscott3201/rusty-bacnet/commit/5f165cd503628bf7613b6b2388a00eddbad9408d))
+
+- **Breaking (Rust API):** a node's build refuses, before its link opens,
+  what a session's start refused, such as a server builder that brings a
+  transport or database, and two settings a session ignored:
+  `max_apdu_length()` beside `device()`, and Audit bindings with no Reporter
+  (#2617). ([541b124](https://github.com/jscott3201/rusty-bacnet/commit/541b124e27396b1dbf185c6bc7db93413bfcabe8))
+
+- **Breaking (Rust API):** the endpoint's `session` module is
+  `bacnet_endpoint::node`, `SessionExit` is `NodeExit` and
+  `PolicyCountersSnapshot` is `ClassifierCounters` (#2617). ([a8f8a62](https://github.com/jscott3201/rusty-bacnet/commit/a8f8a621b7caa111f26cf5704587b84bd5b8259d))
+
+- **Breaking (Rust API, Python API):** a server given a ReinitializeDevice password without an `on_reinitialize` handler refuses to start, naming both: with no handler every such request is refused before its password is compared (#2617). ([5f165cd](https://github.com/jscott3201/rusty-bacnet/commit/5f165cd503628bf7613b6b2388a00eddbad9408d))
+
+- **Rust API:** `BACnetClient::stop` takes `&self`, so a shared client can be
+  stopped while others hold it. A request made after that is refused as
+  closed; one under way ends cut off or with the link's stopped error (#2637). ([f631b8f](https://github.com/jscott3201/rusty-bacnet/commit/f631b8f8eca5ba159aa5c5af0a4cbb16673ed06e))
+
+- **Breaking (Rust API, Python API):** properties 64 and 169 to 172 take
+  the MS/TP role names of Addendum 135-2020ce (`MAX_MANAGER`, `SUBORDINATE`
+  for `SLAVE`). A property, unit or Network Port command typed by an old
+  name is refused with the new one in the error (#2848). ([e99a12a](https://github.com/jscott3201/rusty-bacnet/commit/e99a12ae630996599590d3e3f03e2187eaebffd2))
+
+- **Breaking (Rust API):** nineteen engineering units take the names of
+  Addendum 135-2020cn (kelvin without "degrees", reactive energy in
+  reactive hours, joules per hour) and Network Port command 3 takes the
+  MS/TP role name of Addendum ce; the old names no longer parse (#2848). ([e99a12a](https://github.com/jscott3201/rusty-bacnet/commit/e99a12ae630996599590d3e3f03e2187eaebffd2))
+
+- **Breaking (Python API):** the same nineteen unit constants are renamed
+  on `EngineeringUnits`, and `.name` returns the new names. The CLI, TUI
+  and MCP server print the new kebab-case unit and Network Port command
+  names and no longer accept the old ones (#2848). ([e99a12a](https://github.com/jscott3201/rusty-bacnet/commit/e99a12ae630996599590d3e3f03e2187eaebffd2))
+
+- **Breaking (Rust API):** A device with a BACnet/SC port needs a Device_UUID
+  equal to its link's, and server and endpoint starts hold the Network Port
+  objects of a database the application supplies to the SC rules (#2852). ([9ff0dc0](https://github.com/jscott3201/rusty-bacnet/commit/9ff0dc0a3f354986795a8a0d9e4dc18f31db6670))
+
+- **Breaking (Rust API):** `ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT`,
+  `ProtocolRevision::check_data_link`, `RevisionError::SecureConnectPort`
+  and `PicsConfig::check_claim` are gone, with the refusal of revision 24 on
+  BACnet/SC they served (#2852). ([d79013b](https://github.com/jscott3201/rusty-bacnet/commit/d79013b8c869974f9f007ed075d5eec93b95f76c))
+
+- **Breaking (Rust API):** On a BACnet/SC link, server and endpoint starts
+  and the SC builders refuse an identity unless every SC port it declares
+  carries the link's VMAC, and refuse a port declared VIRTUAL with a
+  six-octet MAC, naming it; the link now refuses if any port differs (#2852). ([1ec38e0](https://github.com/jscott3201/rusty-bacnet/commit/1ec38e0525b0e7cae6b05e16f8d835c5423ce39f))
+
+- **Breaking (wire):** A BACnet/SC port's Network_Type reads 64, our
+  proprietary value, below protocol revision 24 and SECURE_CONNECT from 24,
+  where it read VIRTUAL (Annex AB.1.8 as Addendum cc amends it). VIRTUAL is
+  left to the stack's loopback ports (#2852). ([1ec38e0](https://github.com/jscott3201/rusty-bacnet/commit/1ec38e0525b0e7cae6b05e16f8d835c5423ce39f))
+
+- Python: `BACnetServer.sc` gives up a hub dial after 10
+  seconds, where it set no limit, and checks its VMAC, device UUID, heartbeat
+  times and hub URL before it dials, so a bad one is refused without a
+  connection (#2852). ([d79013b](https://github.com/jscott3201/rusty-bacnet/commit/d79013b8c869974f9f007ed075d5eec93b95f76c))
+
+- **Breaking (Rust API):** `ChannelObject::set_protocol_revision` is
+  removed: the database an object is added to tells it its claim, through
+  the new `BACnetObject::tell_claim`, whose `ClaimToken` only a database
+  makes. The new `check_claim` asks an object, as `check_addable` does
+  (#2882). ([d6e92a0](https://github.com/jscott3201/rusty-bacnet/commit/d6e92a0685dc93d3837a2fb8d29952060ea79ceb))
+
+- **Breaking (Rust API):** `GetEnrollmentSummaryRequest::encode` returns a
+  `Result` and no longer panics on an out-of-range filter or an enrollment
+  filter MAC longer than `MAX_MAC_LEN`; `try_encode` is removed (#2916). ([aa5995a](https://github.com/jscott3201/rusty-bacnet/commit/aa5995a34693b9fb20a0455032da1369ef6283e7))
+
+- **BACnet/SC hub:** a unicast relay finds its destination with one lookup
+  instead of scanning every client, and a broadcast shares one buffer among
+  its recipients instead of copying it for each (#2919). ([6694f0c](https://github.com/jscott3201/rusty-bacnet/commit/6694f0c17646f35939e9f985fad4a30deff6315c))
+
+- **Breaking (Rust API):** `WebSocketPort::send` takes `Bytes`, `recv`
+  returns `Bytes`, and `decode_sc_message` takes `&Bytes` and slices the
+  payload out of it (#2919). The stack no longer copies a message per send,
+  per hub recipient or at decode; the WebSocket driver still copies once
+  per send. ([6694f0c](https://github.com/jscott3201/rusty-bacnet/commit/6694f0c17646f35939e9f985fad4a30deff6315c))
+
+- **Breaking (Rust API):** `ScOption` is built with `ScOption::new`, which
+  refuses a type outside 1 to 31 and data over 65,535 octets; its fields
+  are private. `encode_sc_message` wrote a malformed message for such an
+  option before (#2919). ([6694f0c](https://github.com/jscott3201/rusty-bacnet/commit/6694f0c17646f35939e9f985fad4a30deff6315c))
+
+- **Breaking (Rust API):** `AuditBatchStage` gains `Held`: while storage fails it, the log keeps an unconfirmed
+  batch in memory, not stored, until an image lands (#2921). ([977a144](https://github.com/jscott3201/rusty-bacnet/commit/977a144e4d23b89d43a98af106d668b3b5a8ff2b))
+
+- **Breaking (Rust API):** the Audit Log keeps its records in two images and a journal on a `LogStorage`,
+  answering a change once its sync returns. `AuditLogPersistence` and `FileAuditLogPersistence` are removed;
+  `AuditLogObject::new` takes a `LogStorage` and `with_file` a `LockPolicy` (#2921). ([b63f428](https://github.com/jscott3201/rusty-bacnet/commit/b63f428e5ecff8964ca708e53263a0fe084e620f))
+
+- **Breaking (files):** an Audit Log's files are upgraded at its first open
+  and 0.16 then refuses them. It also keeps `<path>.journal` and
+  `<path>.lock`, and refuses a file system without locks unless told to
+  (`LockPolicy::WarnIfUnsupported`; Python: `allow_unlocked_storage`)
+  (#2921). ([b63f428](https://github.com/jscott3201/rusty-bacnet/commit/b63f428e5ecff8964ca708e53263a0fe084e620f))
+
+- **Wire:** Every Audit Log serves Reliability, not only one that forwards:
+  UNRELIABLE_OTHER while its storage fails and it refuses records, with FAULT
+  in Status_Flags. A storage fault is shown before a forwarding one (#2921). ([977a144](https://github.com/jscott3201/rusty-bacnet/commit/977a144e4d23b89d43a98af106d668b3b5a8ff2b))
+
+- **Breaking (Rust API):** `set_commit_cadence` on the three logs returns `Result` and refuses a log without
+  storage, where it did nothing. The cadence, still 100 records or 60 seconds, now says when the journal is
+  synchronized (#2921). ([fec871a](https://github.com/jscott3201/rusty-bacnet/commit/fec871ad0b701edc973dea2d491f063eb5fde5c1))
+
+- **Breaking (Rust API):** a durable Trend Log, Event Log or Trend Log Multiple appends each record to a
+  journal instead of writing the whole log at every commit. `LogPersistence` and `FileLogPersistence` are
+  removed; `with_persistence` is `with_storage`, taking a `LogStorage` (#2921). ([fec871a](https://github.com/jscott3201/rusty-bacnet/commit/fec871ad0b701edc973dea2d491f063eb5fde5c1))
+
+- **Breaking (files):** the three logs' files are upgraded at the first open and 0.16 then refuses them. A
+  log also keeps `<path>.journal` and `<path>.lock`, opens in one process at a time, and keeps a journal
+  damaged in the middle as `<path>.journal.damaged.<n>` (#2921). ([fec871a](https://github.com/jscott3201/rusty-bacnet/commit/fec871ad0b701edc973dea2d491f063eb5fde5c1))
+
+- **Python API:** a log added with `storage_path` appends to a journal beside
+  it instead of writing the whole log each time: synced for each record of an
+  Audit Log, else every 100 records or once a minute. Files 0.16 wrote are
+  upgraded. A second server on them raises `BacnetError` (#2921). ([fec871a](https://github.com/jscott3201/rusty-bacnet/commit/fec871ad0b701edc973dea2d491f063eb5fde5c1))
+
+- **Breaking (behaviour):** `BACnetServer::stop()` returns `Error::Persistence` (Python: raises `BacnetError`)
+  naming each log whose storage failed and may hold less than the log served. Everything is stopped and the
+  files are free by then; a second `stop()` returns (#2921). ([0084808](https://github.com/jscott3201/rusty-bacnet/commit/00848087b1d252cd006a5e8bdbf6c7a2bcd51746))
+
+- **Breaking (behaviour):** a Trend Log, Event Log or Trend Log Multiple stores nothing more once its server
+  has stopped: it serves on, warns once when it takes a record, and refuses `set_commit_cadence`. Build new
+  log objects on the files for a new server (#2921). ([fec871a](https://github.com/jscott3201/rusty-bacnet/commit/fec871ad0b701edc973dea2d491f063eb5fde5c1))
+
+- **Breaking (Rust API):** `bacnet_tool::safety::file::publish` takes no temporary path: it names its
+  temporary file itself, as `bacnet_types::durable` does (#2921). ([ab3344e](https://github.com/jscott3201/rusty-bacnet/commit/ab3344e7eb9455b0bb944a289c3b4604ae26f3cb))
+
+- **Breaking (Rust API):** `bacnet_types::hex` (hex encoding and decoding
+  without allocation) and `bacnet_types::mac_text` (a MAC as its link writes
+  it) replace `bacnet_ops::octets`, `bacnet_ops::target::{format_mac,
+  format_sc_mac}` and `bacnet_types::bip6_vmac::VmacHex` (#2926). ([0c97fd6](https://github.com/jscott3201/rusty-bacnet/commit/0c97fd63c8322ea0f7aa9f380e51975aef7aff08))
+
+- MACs are written one way per link, as targets are typed (`mstp:5`,
+  `bip6:0x0004D2`, `10.0.0.1:47808`, colon hex for Ethernet), or as `0x` and
+  hex when the length or link doesn't fit: in messages, CLI and TUI address
+  columns, and the `router` fields of MCP and Python (#2926). ([0c97fd6](https://github.com/jscott3201/rusty-bacnet/commit/0c97fd63c8322ea0f7aa9f380e51975aef7aff08))
+
+- **TUI and MCP:** a saved profile with a setting out of range is refused as
+  `invalid profile NAME: ...`, as one that doesn't parse already was (#2928). ([5bc5b58](https://github.com/jscott3201/rusty-bacnet/commit/5bc5b581b01cc573b25d8c8a4f2802c5cbf44d20))
+
+- **Breaking (Rust API):** `ClientConfig` carries `requests: RequestSettings` in place of its millisecond timer
+  fields, and `MAX_MIN_REQUEST_INTERVAL_MS` is removed. No default changes (#2928). ([5bc5b58](https://github.com/jscott3201/rusty-bacnet/commit/5bc5b581b01cc573b25d8c8a4f2802c5cbf44d20))
+
+- **Breaking:** an APDU timeout of zero, or an APDU or segment timeout of
+  more than 4294967295 ms, is refused by a client, an endpoint node,
+  `--timeout`, a TUI profile and Python's `apdu_timeout_ms` (ValueError).
+  The pacing refusal has new text (#2928). ([5bc5b58](https://github.com/jscott3201/rusty-bacnet/commit/5bc5b581b01cc573b25d8c8a4f2802c5cbf44d20))
+
+- **Breaking (Rust API):** hidden items our crates share are documented,
+  outside semver, in `host` modules of `bacnet_objects`, `bacnet_server`,
+  `bacnet_client` and `bacnet_endpoint_core`; no `__endpoint_*` name is
+  left. `AuditReporterAuthority` and `DeviceAuthority` are public (#2929). ([33f29fc](https://github.com/jscott3201/rusty-bacnet/commit/33f29fcb0ed1de22cf94fbe578a03d1bdedf034b))
+
+- **Breaking (Python API):** `units=`, `polarity=` and an `(ErrorClass, ErrorCode)` pair refuse a member of another
+  enum with `TypeError`: `units=ErrorCode.UNKNOWN_OBJECT` was unit 31 (#2930). ([df1c144](https://github.com/jscott3201/rusty-bacnet/commit/df1c1446baaea7bd1f707e28c78446d567f2444c))
+
+- **Breaking (Python API):** `BACnetClient` and `BACnetServer` are made by
+  their link's constructor, `.bip`, `.ipv6`, `.sc` or `.mstp`, and a client
+  on a router by `.router`, with the new `BACnetNode`'s keywords.
+  `BACnetClient(...)`, `BACnetServer(...)` and `transport=` are gone
+  (#2930). ([6181e82](https://github.com/jscott3201/rusty-bacnet/commit/6181e82a7bbb757a63635d10c1827460ad3a14fe))
+
+- **Breaking (Python API):** all 21 enumerations are `enum.IntEnum` classes. `ObjectType`, `PropertyIdentifier`,
+  `EventState` and 12 more weren't ints, so an enumerated value read from a device never equalled the member that names
+  it (#2930). ([df1c144](https://github.com/jscott3201/rusty-bacnet/commit/df1c1446baaea7bd1f707e28c78446d567f2444c))
+
+- **Python API:** the type stub follows the module more closely: constructors
+  are declared as `__new__`, classes are marked `@final`, stub-only dicts
+  `@type_check_only`, and `IntEnum` members have their values (#2930). ([b6e51fd](https://github.com/jscott3201/rusty-bacnet/commit/b6e51fd083ba4f06beb72e6dd1fb847f05b85b92))
+
+- **Breaking (Python API):** a watch's timers are ints of milliseconds like
+  every other timer: `watch_lifetime_ms` (whole seconds, 1000 to 28800000)
+  and `watch_poll_interval_ms` (1000 to 3600000) on a client, `lifetime_ms`
+  and `poll_interval_ms` on `Device.watch` and a `Watch` (#2930). ([b6e51fd](https://github.com/jscott3201/rusty-bacnet/commit/b6e51fd083ba4f06beb72e6dd1fb847f05b85b92))
+
+- **Wire:** A direct BACnet/SC listener sends a quiet peer it has written to a
+  Heartbeat-Request and a WebSocket Ping, at half the idle bound; a peer that
+  answers either stays connected (#2954). ([1006912](https://github.com/jscott3201/rusty-bacnet/commit/10069122599ab73b9d4b59ff0c88e5d7d844d0d9))
+
+- **Breaking (wire):** A Schedule no longer serves Event_State, which only an
+  object with intrinsic reporting has, and an Elevator Group serves Group_Mode,
+  Landing_Calls and Landing_Call_Control only while a Lift is among its
+  members. Python's `add_elevator_group` takes the `members` (#2961). ([ccd5b5e](https://github.com/jscott3201/rusty-bacnet/commit/ccd5b5e7fb81ce365ac68bc6e6f4b333f3f7fb69))
+
+- **Breaking (Rust API):** an Elevator Group takes only Lifts and Escalators
+  as members: `ElevatorGroupObject::add_member` returns a `Result` and
+  refuses any other object type (#2961). ([ccd5b5e](https://github.com/jscott3201/rusty-bacnet/commit/ccd5b5e7fb81ce365ac68bc6e6f4b333f3f7fb69))
+
+- **Breaking (Rust API):** bacnet-client's `ManagedCOVSubscription`,
+  `ManagedCOVSubscriptionOptions` and `ManagedCOVSubscriptionEvent` are now
+  `ManagedCovSubscription`, `ManagedCovSubscriptionOptions` and
+  `ManagedCovSubscriptionEvent`, like the other `Cov` names (#2965). ([6adfb69](https://github.com/jscott3201/rusty-bacnet/commit/6adfb69337ff1516f4fac4545fef627229734fc4))
+
+- **Breaking (Rust API):** in `bacnet-tool`, `desk::Sent` gains `audit`, why its outcome isn't in the audit log, and
+  `Desk::revert` returns `Undone` rows instead of pairs; `bacnet_mcp::attach::DeskJob::run` returns `Sent` rows
+  (#2969). ([55e3580](https://github.com/jscott3201/rusty-bacnet/commit/55e35806d5214a0c4f17645213f73dba151c57a4))
+
+- **Breaking (Rust API):** in bacnet-tool, `safety::Planned` has new fields
+  `why` and `person_only`, and `safety::Preview` has `why` and `reverts`.
+  `Preview::requests` says what a preview sends, and the new `safety::tiers`
+  module what a write reaches and why it is above T1 (#2973). ([17e185d](https://github.com/jscott3201/rusty-bacnet/commit/17e185d18645937b3e7377d340c4f01458601259))
+
+- **Breaking (Rust API):** bacnet-tool's `Ledger::open` returns a typed
+  `OpenError` (the file and why it was refused or unreadable), and a desk
+  whose ledger is refused says so through `Desk::ledger_error` (#2985). ([3f9f632](https://github.com/jscott3201/rusty-bacnet/commit/3f9f6326fd277c6989f63dccdf9cfe41c846ea90))
+
+- **Breaking (Rust API):** `desk::prepare` takes the writer's `Origin`,
+  and `Ledger::written_by` is removed; new are `Origin::tui`, `is_tui`,
+  `known`, `who`, `mark`, `WHO_CHARS`, `Entry::by`, `Ledger::later` and
+  `newer`, `desk::OVERTAKEN` and `NEWER_FIRST` (#2988). ([858b220](https://github.com/jscott3201/rusty-bacnet/commit/858b2200993f6c447331176764c35f4d032d850e))
+
+- **Breaking (Rust API):** `bacnet_ops::Priority::new`, its `FromStr` and
+  `TryFrom<u8>`, and `write::one_priority` fail with the new
+  `error::ParseError` instead of `OpsError`. The text is the same, and
+  `OpsError` takes one with `?` as its `Parse` (#2995). ([7e2d8a6](https://github.com/jscott3201/rusty-bacnet/commit/7e2d8a69e480a50bc71cc37fe1a7f8add64fd619))
+
+- **Breaking (Rust API):** `bacnet_device_core`'s `ReporterCounters`,
+  `CovCounters` and `TimedCounts` hold `u32` counts since the last take, with
+  the new `Reporter::take_counters`. The server's `u64` totals are
+  `bacnet_server::cov::CovCounters` (#2999). ([62d5ebc](https://github.com/jscott3201/rusty-bacnet/commit/62d5ebc6f977e92d2bc69cde5ce84acd5dbd8015))
+
+- **Breaking (Rust API):** `Pics` gains `sc_ports`, a `PicsScPort` for each BACnet/SC Network Port, and `ip_ports`, a `PicsIpPort` for each B/IP or B/IPv6 Network Port with a Command (#2852, #3014). ([59b0371](https://github.com/jscott3201/rusty-bacnet/commit/59b03716a3db27812f8b12c73c529392e79df11d))
+
+- **Breaking (CLI):** One front end has a profile at a time: a TUI session,
+  `bacnet mcp serve` or one-shot write started while another has it is
+  refused, naming the holder and its pid (not on Windows). A passive TUI
+  session may still run beside them, on B/IP with the port shared (#3038). ([828f4e7](https://github.com/jscott3201/rusty-bacnet/commit/828f4e78711a16d41f735f9c892f60c70f484347))
+
+- **Breaking (shown text: CLI, TUI, MCP, Python `Value.text`):** an enumerated
+  value with no known enumeration shows as `enumerated:3`, not `3`: Tags,
+  Schedule and Channel values, Command actions, proprietary properties and
+  the like. CLI JSON `value` carries it; `decoded` is unchanged (#3046). ([40be5de](https://github.com/jscott3201/rusty-bacnet/commit/40be5de610fb0bd215053899c981344954e3a3b8))
+
+- **Breaking (shown text and JSON `name`):** a life safety, Binary Lighting
+  Output, Access Door or Load Control state shows by name (`alarm`, `on`,
+  `pulse-unlock`, `shed-compliant`), not as a number, and a write takes those
+  names (#3046). ([40be5de](https://github.com/jscott3201/rusty-bacnet/commit/40be5de610fb0bd215053899c981344954e3a3b8))
+
+- **Breaking (Rust API):** `ResolvedEnum` gains `BinaryLightingPV`,
+  `DoorValue` and `ShedState`, which a caller that knows the object type
+  builds, and `ResolvedEnum::value_name` names another value of a resolved
+  value's enumeration (#3046). ([40be5de](https://github.com/jscott3201/rusty-bacnet/commit/40be5de610fb0bd215053899c981344954e3a3b8))
+
+- **MCP:** Write and revert confirmations say how many requests go out, as
+  "one WriteProperty to device", and a revert's lists its changes newest
+  first, as they are sent (#3050). ([937825b](https://github.com/jscott3201/rusty-bacnet/commit/937825b6cc58e855ed6a4274936f4ff783a27bb6))
+
+- **Breaking (Rust API):** `AuditLogNotificationSink::stage_notification_batch` takes the batch as a shared
+  `Arc<[BACnetAuditNotification]>`, so a sink can keep an unconfirmed batch without copying it (#3088). ([6273521](https://github.com/jscott3201/rusty-bacnet/commit/62735213e74159449401bf6cb767524da7ee5efc))
+
+- **Tool:** The TUI, the MCP server and `bacnet write` on one workspace take
+  turns at the audit log through `audit.lock` beside it. A write whose audit
+  record can't get the lock within five seconds is refused (#3119). ([a45cf2f](https://github.com/jscott3201/rusty-bacnet/commit/a45cf2f5ef16b43713b4c6efb43de2adb1d61c35))
+
+- **Breaking (Rust API):** `bacnet_ops::client::ListRead` is
+  `#[non_exhaustive]` and has a `decoded` field: false when an Object_List
+  held a value that isn't an object identifier or, read by index, gave one
+  object twice, so the list may miss objects (#3130). ([f0c4b43](https://github.com/jscott3201/rusty-bacnet/commit/f0c4b43f240f03d6cdceb0195a1e10891877ca37))
+
+- **Breaking (Rust API):** `watch::Via` has a `Check` variant, and
+  `watch::hub::WatchOptions` and `Snapshot` new fields. A watch can read
+  each subscribed point again at an interval; one whose device stopped
+  notifying is polled, with `Why::Silent`, and subscribed again later
+  (#3137). ([e4d1fe8](https://github.com/jscott3201/rusty-bacnet/commit/e4d1fe82fb38315b5fd9459f713ec14913a72841))
+
+- **Breaking (behaviour):** an Analog, Binary or Multi-state Input out of
+  service keeps its application's updates instead of refusing them, and returns
+  to the latest one (#3156). A value set then through the Rust object's own
+  `set_present_value` counts as simulated, and the return replaces it. ([82586c7](https://github.com/jscott3201/rusty-bacnet/commit/82586c7c37843ebd724bc328eee01da45a50aae0))
+
+- **Breaking (Rust API, Python API):** a client tells its host when its
+  receive side ends (`receive_end`, `receive_ended`, also on
+  `bacnet_ops::Client`). A link that fails under it ends its open and later
+  requests at once with `Error::ReceiveEnded`, not at their timeouts
+  (#3160). ([0912c7c](https://github.com/jscott3201/rusty-bacnet/commit/0912c7cc73d41433c89e29e2eaf0870048459f34))
+
+- **Rust API:** on Windows, `PassiveBip::recv_from` returns the system's own error for a datagram too large for the buffer, or for a report about an earlier one, and no longer `InvalidData` (#3161). ([9828e93](https://github.com/jscott3201/rusty-bacnet/commit/9828e930ea46ae64942859064fbae200a0bae082))
+
+- **Breaking (Rust API, Python API):** After a client's receive side ends while nobody asked, a routing-table query ends with `RoutingTableError::ReceiveEnded` (Python `BacnetError`), and a source-audited request waiting for its turn with `Error::ReceiveEnded` (#3173). ([d43b240](https://github.com/jscott3201/rusty-bacnet/commit/d43b24073a949c60cb7b11f3e3e0bf9c8b88ad9d))
+
+- **Breaking (Rust API):** `RequestLimits::slot` and `acquire` are gone: a
+  later request in one `Turn` takes `again(turn)`, which lets other devices
+  behind the same router go between, and one to no single device
+  `without_turn(network)`. `turn` returns a `Result` (#3188). ([0fa38fb](https://github.com/jscott3201/rusty-bacnet/commit/0fa38fb57f0fb688027b065762763f810a9ba6ca))
+
+- **Breaking (Rust API):** `ManagedCovSubscription::station()` returns a
+  `Station` instead of a `&Station`: the station with the way the last
+  request went, which a renewal can change. `stop()` returns it too, for the
+  cancel (#3188). ([0fa38fb](https://github.com/jscott3201/rusty-bacnet/commit/0fa38fb57f0fb688027b065762763f810a9ba6ca))
+
+- A watch's poll interval counts from the start of a poll, not its end; a poll
+  still running when the next is due skips it (#3188). ([5c41029](https://github.com/jscott3201/rusty-bacnet/commit/5c4102969c5ef0d1b4a746e5105bb6300898af7a))
+
+- `Client::rpm_limit` also reports a limit learnt from requests a device left
+  unanswered, not only from its refusals. That one ends an hour later unless a
+  larger request goes unanswered again (#3188). ([7b71c38](https://github.com/jscott3201/rusty-bacnet/commit/7b71c38c6565ee7efc06b3398576c2860dc2c681))
+
+- A watch's subscribed point is unreachable once its device is found silent,
+  not only when its renewal fails. It keeps its subscription, and goes on with
+  a notification or the first read once the device answers (#3188). ([7b71c38](https://github.com/jscott3201/rusty-bacnet/commit/7b71c38c6565ee7efc06b3398576c2860dc2c681))
+
+- **Breaking (Rust API):** hidden public items are gone from the crates'
+  APIs: `Ledger::begin`, `Ledger::finish` and `RESIZE` in
+  `bacnet_tool::safety` are private, test hooks are documented behind their
+  features, and what the workspace's own crates share is in `host` modules,
+  outside semver (#3189). ([7dda6e9](https://github.com/jscott3201/rusty-bacnet/commit/7dda6e933da2940ce5a2fedf6fa5b1829436c66b))
+
+- **Router application (#3191):** with the server's queue full, a confirmed event notification is dropped, counted
+  in `server_seat_counters().full_drops` and not answered. Before, the client answered it. ([4b1ec51](https://github.com/jscott3201/rusty-bacnet/commit/4b1ec51301280c2abf680cae3e43fe099f05be8c))
+
+- **Breaking (Python API):** `BACnetRouter`'s `application` is a bool, in place of `"client"` and
+  `"client_and_server"`, and `BACnetServer(transport="router")` and its `router` keyword are removed: use
+  `BACnetNode.router` (#3191). ([4b1ec51](https://github.com/jscott3201/rusty-bacnet/commit/4b1ec51301280c2abf680cae3e43fe099f05be8c))
+
+- A watch hub's cancel of a COV subscription waits up to 30 s for its turn at the device, then up to 30 s for its answer (#3231). One that never got its turn sent nothing, so it no longer starts the device's backoff. ([18e5b55](https://github.com/jscott3201/rusty-bacnet/commit/18e5b55df7e32ec23e067eca84b276c0e4cc930b))
+
+- **Breaking (Rust API):** `watch::Binding` has a third variant, `Exactly`,
+  and `watch::Why::Replaced::found` is an `Option<u32>`: `None` when another
+  device answers at a watched address and doesn't say which it is (#3234). ([f7b8713](https://github.com/jscott3201/rusty-bacnet/commit/f7b8713928b6039aea99a4a5fb0c4d99841efcfb))
+
+- A confirmed request that got no answer no longer holds up the next ones
+  through the same router to that network, and a caller with less time than
+  the APDU timeout hears that a router refuses it. If that refusal may be the
+  old request's, the error says so (#3240, #3252). ([5b50509](https://github.com/jscott3201/rusty-bacnet/commit/5b50509bfaae54d1639c0b2c35bdb427d28eac64))
+
+- **Breaking (Rust API):** `ManagedCovSubscriptionOptions` takes `RenewalTurns`
+  in place of a semaphore. A renewal whose turn doesn't come within its
+  subscription's lifetime isn't sent, and `RequestLimits::gate` is gone (#3241). ([dfb5384](https://github.com/jscott3201/rusty-bacnet/commit/dfb538452d80bbc9a158f53d1897510950916c03))
+
+- The renewals of a watch's subscriptions count in the request rate, so a
+  burst of them no longer goes past it. While other requests wait, renewals
+  take three of four places and the fourth goes to the oldest other request,
+  on any network; first renewals are spread out (#3241). ([dfb5384](https://github.com/jscott3201/rusty-bacnet/commit/dfb538452d80bbc9a158f53d1897510950916c03))
+
+- `bacnet-ops`: the first reads of watched points that are only polled share ReadPropertyMultiple requests, as many points in each as in a poll. A silent point among them holds up the others for less time. A device that never answered is reported later: after 54 s by default, not 30 s (#3254). ([b862c2a](https://github.com/jscott3201/rusty-bacnet/commit/b862c2af1793923d61b6a90f669fc95fe843ef43))
+
+- **Breaking (Rust API):** `bacnet_ops::Client::confirm_among` takes the
+  network the device is named on, and `bacnet_tool::safety::revert_address`
+  returns a `RevertTo` (#3268). ([0ac93c4](https://github.com/jscott3201/rusty-bacnet/commit/0ac93c4570a9fc8f244590572990cae8ca86ddaf))
+
+- **Wire:** on a router's application port, a request or a local write that puts a link address (network 0 and a MAC)
+  in a Notification Class Recipient_List is refused, CreateObject's initial values included, since the port can send
+  nothing to it. Name the recipient's network (#3291). ([15348a4](https://github.com/jscott3201/rusty-bacnet/commit/15348a4208426608c69d87d7808dbd6579853fd4))
+
+- **Python packaging:** each platform has one wheel, `cp311-abi3`, for CPython
+  3.11 and every later version, in place of one per version. ([4220acb](https://github.com/jscott3201/rusty-bacnet/commit/4220acbb5491d8524f48aaef26bcb8d4a4ed8cd3))
+
+### Removed
+
+- **Breaking (Rust API):** `BipEndpointBuilder`, `ScEndpointBuilder`, `MstpEndpointBuilder`, `EndpointSession`,
+  `SessionRole`, `SessionConfig` and the session's `with_*` setters are removed: `Node::builder(link)` is the one
+  way to make a node (#2617). ([541b124](https://github.com/jscott3201/rusty-bacnet/commit/541b124e27396b1dbf185c6bc7db93413bfcabe8))
+
+- **Breaking (Rust API):** `StartedRouter::into_application_ports()` and `RouterApplicationPorts` are removed. A
+  client and a server at the router's address are one `Node` on `into_application_port()`, with no 60-second limit
+  on their timeouts (#3191). ([4b1ec51](https://github.com/jscott3201/rusty-bacnet/commit/4b1ec51301280c2abf680cae3e43fe099f05be8c))
+
+- **Breaking (Python API):** `BipEndpoint`, `ScEndpoint`, `MstpEndpoint` and `EndpointStatus` are gone: `BACnetNode.bip(...)`, `.sc(...)` and `.mstp(...)` run the same client and server on one link, with `BACnetServer`'s defaults, so peers may write unless told otherwise (#3192). ([b8b2c34](https://github.com/jscott3201/rusty-bacnet/commit/b8b2c34bf5c1a47e13bb1540c2d7d1751ea7d34f))
+
+### Fixed
+
+- A second `start` on a running BACnet/SC transport is refused before it
+  replaces the connection and admission state, so later sends and
+  receives keep working (#2637). ([f631b8f](https://github.com/jscott3201/rusty-bacnet/commit/f631b8f8eca5ba159aa5c5af0a4cbb16673ed06e))
+
+- A station that fills the client's discovery table (4,096 addresses) no longer stops lookups by instance: 1,024 more rows are kept for their answers, not for a Who-Is for a range. A device that doesn't answer is `UnknownDevice` then, not `TableFull` (#2833). ([603b4be](https://github.com/jscott3201/rusty-bacnet/commit/603b4beeeb0237178d8b2a111ebcef23503b0944))
+
+- A watch no longer gives up healthy points at an address as `moved`, without
+  asking the device there, because another address claims that device's
+  instance after a point of an earlier device at the address was given up
+  (#2833). ([4d729cf](https://github.com/jscott3201/rusty-bacnet/commit/4d729cf0aec3236efd1076bacc7f2e3bf847f25d))
+
+- A device that fails the read asking which instance it is, as when short of
+  resources, is no longer taken to refuse it for good: it is asked again later,
+  after an hour if it did refuse it, and a watch that follows it starts then
+  (#2833). ([4d729cf](https://github.com/jscott3201/rusty-bacnet/commit/4d729cf0aec3236efd1076bacc7f2e3bf847f25d))
+
+- A watch that follows a device takes no values from an address whose device
+  answers without naming its instance: the point waits as `unconfirmed`, looks
+  elsewhere too, and starts once the device names itself. A move no longer
+  shows a value such a device gave at the old address (#2833). ([4d729cf](https://github.com/jscott3201/rusty-bacnet/commit/4d729cf0aec3236efd1076bacc7f2e3bf847f25d))
+
+- A watch of an address that starts again no longer subscribes at another device
+  there when that device answers the start itself: the point is given up as
+  `replaced` at once. A name the client only remembers gives up nothing (#2833). ([4d729cf](https://github.com/jscott3201/rusty-bacnet/commit/4d729cf0aec3236efd1076bacc7f2e3bf847f25d))
+
+- The decode tree no longer shows a field running past its parent when damage
+  stops the decoder inside a nested element: every field it stopped in ends
+  where the enclosing value's closing tag starts (#2851). ([27bfd18](https://github.com/jscott3201/rusty-bacnet/commit/27bfd1812a456044a96bafbd03928d385d4c27bf))
+
+- A BACnet/SC send dials each URI of an Address-Resolution-ACK once, however
+  often the ACK names it (#2852). ([9ff0dc0](https://github.com/jscott3201/rusty-bacnet/commit/9ff0dc0a3f354986795a8a0d9e4dc18f31db6670))
+
+- A BACnet/SC heartbeat timeout or expired rejection that met a stop could
+  cut short the stop's wait for its Disconnect-ACK. The stop now finishes
+  (#2852). ([203660b](https://github.com/jscott3201/rusty-bacnet/commit/203660b4861fe035abd6e0d20a66ea0ed08a37b6))
+
+- **Breaking (Rust and Python APIs):** a request through a router to a down
+  port fails with `Error::Transport`, not `Error::State`; in Python,
+  `BacnetTransportError` (`ENETDOWN`), not `BacnetStateError`. `originate`
+  gives `PortDown`. Python's errno for an unknown network is `ENETUNREACH`
+  (#2875). ([6f87f7a](https://github.com/jscott3201/rusty-bacnet/commit/6f87f7ae5724c65f169bf3bf1ddc0daf5c7e2813))
+
+- `ObjectDatabase::retire_refused` records an Event Enrollment whose evaluator
+  reset fails for a later reset, as `remove` does (#2882). ([d6e92a0](https://github.com/jscott3201/rusty-bacnet/commit/d6e92a0685dc93d3837a2fb8d29952060ea79ceb))
+
+- Saving an object's file, the persisted BDT or the multicast group no longer writes through a file or link
+  already at its temporary name: the temporary file is always created new (#2921). ([ab3344e](https://github.com/jscott3201/rusty-bacnet/commit/ab3344e7eb9455b0bb944a289c3b4604ae26f3cb))
+
+- A log kept in files no longer fails to start when its two image files hold
+  the same generation and a record holds a NaN (#2921). ([4b0ff33](https://github.com/jscott3201/rusty-bacnet/commit/4b0ff33b06633acd8f5dbcb39da6ca7584e201a6))
+
+- Hex text no longer takes a sign: `+f` in a MAC target, an MCP cursor or
+  token, or octets to decode was read as `0x0F` and is now refused. An MS/TP
+  target's hex form takes one or two digits, so `mstp:0x005` is refused
+  (#2926). ([0c97fd6](https://github.com/jscott3201/rusty-bacnet/commit/0c97fd63c8322ea0f7aa9f380e51975aef7aff08))
+
+- **Python API:** a `BACnetServer` on MS/TP starts on Linux. In 0.16.0 its `start()` panicked (`PanicException`: no
+  reactor running) as soon as the serial port opened, so no Python MS/TP server could run there (#2930). ([6181e82](https://github.com/jscott3201/rusty-bacnet/commit/6181e82a7bbb757a63635d10c1827460ad3a14fe))
+
+- **Wire:** ReadPropertyMultiple REQUIRED and the PICS count a conditional
+  row as required while its object meets the condition: the Value types'
+  command rows, fault limits and Event Enrollment fault rows, the Device
+  clock, COV and backup rows, and the Audit Reporter delay rows (#2959). ([ccd5b5e](https://github.com/jscott3201/rusty-bacnet/commit/ccd5b5e7fb81ce365ac68bc6e6f4b333f3f7fb69))
+
+- **Breaking (wire):** With target auditing the Device serves Audit_Level and
+  Auditable_Operations beside its recipient, writable, and they govern
+  operations on the Device. Set them with `DeviceObject::set_audit_policy` or,
+  in Python, the new `configure_audit_recipient` keywords (#2960). ([ccd5b5e](https://github.com/jscott3201/rusty-bacnet/commit/ccd5b5e7fb81ce365ac68bc6e6f4b333f3f7fb69))
+
+- A revert from the TUI or MCP overwrote a value changed since. It now reads
+  its target first and leaves an entry that no longer holds the value written;
+  its write goes right after that read, and not to an address that has become
+  another device's (#2968, #3188). ([4367641](https://github.com/jscott3201/rusty-bacnet/commit/43676418e795810e431493e4a917f0f180e18a90))
+
+- **MCP:** `bacnet_write` refuses a `reason` over 200 characters, and
+  `bacnet_revert` more than 100 `entries`, as their schemas say, before
+  anything is read or asked (#2969). ([55e3580](https://github.com/jscott3201/rusty-bacnet/commit/55e35806d5214a0c4f17645213f73dba151c57a4))
+
+- An `audit.jsonl` record cut short by a full disk no longer spoils the next one: that record starts on a line of its own
+  (#2969). ([55e3580](https://github.com/jscott3201/rusty-bacnet/commit/55e35806d5214a0c4f17645213f73dba151c57a4))
+
+- `GpioDirectionPort` over an inner serial port without a drain times each
+  frame by its wire time and returns `Ok`, instead of failing every write
+  (#2970). ([e718475](https://github.com/jscott3201/rusty-bacnet/commit/e7184756bb3cafa2d2c8f928b25593f93880a8a5))
+
+- `TokioSerialPort::enable_kernel_rs485` reads the port's RS-485 settings
+  first and writes them back when setting them fails or reads back
+  different, so a failed setup no longer leaves the port half changed
+  (#2970). ([e718475](https://github.com/jscott3201/rusty-bacnet/commit/e7184756bb3cafa2d2c8f928b25593f93880a8a5))
+
+- **Breaking (Rust API):** `GpioDirectionPort` turns the RS-485 driver off
+  when dropped with a frame pending, after a failed drain once the frame
+  can have left, and when a write or drain hangs past its time limit; its
+  constructors take the line's baud rate for that (#2970). ([e718475](https://github.com/jscott3201/rusty-bacnet/commit/e7184756bb3cafa2d2c8f928b25593f93880a8a5))
+
+- A write batch (the TUI's `writem`, or `bacnet_write` with `batch`) that
+  writes an array element and the whole of that array is refused before
+  anything is sent: its ledger entry could leave one write untracked or
+  its revert stuck (#2988). ([858b220](https://github.com/jscott3201/rusty-bacnet/commit/858b2200993f6c447331176764c35f4d032d850e))
+
+- The TUI no longer quits after a later revert-all once the exit guard's
+  own revert has ended with its session or its wait was closed, and an
+  empty `USER` no longer gives MCP writes an empty principal (#2988). ([858b220](https://github.com/jscott3201/rusty-bacnet/commit/858b2200993f6c447331176764c35f4d032d850e))
+
+- `bacnet-types` with `std` compiles for 32-bit hosted targets such as
+  `i686-pc-windows-msvc` and `wasm32-unknown-unknown`: its error type's
+  32-bit size check now covers only builds without `std`, which firmware
+  uses (#2995). ([4c76646](https://github.com/jscott3201/rusty-bacnet/commit/4c76646e5bc7606730844f3732c591990b93832e))
+
+- The TUI's connection profiles dialog and Who-Is form count their rows as
+  their lines wrap, so a long path or message no longer pushes the last
+  line off the dialog (#2996). ([6adfb69](https://github.com/jscott3201/rusty-bacnet/commit/6adfb69337ff1516f4fac4545fef627229734fc4))
+
+- **Rust API:** `bacnet_device_core::report::Reporter` takes a `now` earlier
+  than the latest one passed in as that latest one, so a host clock that
+  steps back no longer shortens a lifetime, re-arms a resend early or moves
+  the next deadline back (#2999). ([62d5ebc](https://github.com/jscott3201/rusty-bacnet/commit/62d5ebc6f977e92d2bc69cde5ce84acd5dbd8015))
+
+- `Client::shutdown_watches` now also waits for the notification receiver
+  and schedulers of a watch hub that ended with its last watch, so those no
+  longer hold the low-level client after it returns (#3007). ([4d32b67](https://github.com/jscott3201/rusty-bacnet/commit/4d32b67a25b9c49c7bc5c86554b670043fa8fe55))
+
+- A TUI write or revert confirmation still open when the TUI ends, by a quit,
+  a signal or its input ending, now leaves a `declined` audit record, and
+  one whose session ends under it gives the reason `session-ended` (#3022). ([b91fc84](https://github.com/jscott3201/rusty-bacnet/commit/b91fc846dea996fbbb464c321c1f7a48e8536395))
+
+- A BACnet/SC transport whose first hub connect fails, or whose `start` is
+  dropped before it ends, reads as never connected, and a later `start` or
+  send on it is refused as closed: make a new one (#3027). ([a51c184](https://github.com/jscott3201/rusty-bacnet/commit/a51c18482ed4df32a60a87f28a6f76948ea2723b))
+
+- **Wire:** A node whose Device lists the COV notification services
+  acknowledges a confirmed one while no client is attached, where it rejected
+  it as unrecognized, and counts it: `unclaimed_cov_notifications`, in Python
+  `server_seat_unclaimed_cov_notifications` (#3029). ([021de83](https://github.com/jscott3201/rusty-bacnet/commit/021de8380a45a665d5960c0d8364cbeaa3324121))
+
+- A confirmed request that its caller drops, or that a stopped client on a
+  running node ends, keeps its invoke ID for one APDU timeout or until the
+  link stops, so no later request to that device reuses it while the old frame
+  may still go out (#3024, #3037). ([6749d2c](https://github.com/jscott3201/rusty-bacnet/commit/6749d2c1fa64b8df6aebbebb8f7168e93581d12c))
+
+- On Windows, the TUI's MCP listener no longer refuses a profile workspace
+  with an OWNER RIGHTS entry, as a directory Python makes private has: it
+  grants only the owner, who must already be you, SYSTEM or Administrators
+  (#3123). ([e31730f](https://github.com/jscott3201/rusty-bacnet/commit/e31730f28f5d886ad33bc9e9107750a2d9cc9bd3))
+
+- **Rust API:** `what_is_network_number` refuses an empty destination MAC, as
+  every other request to one station does, instead of sending to it (#3157). ([5d6f47d](https://github.com/jscott3201/rusty-bacnet/commit/5d6f47db2961f5fa5cd91a841ad85557c892a49f))
+
+- A value a device answers by ReadPropertyMultiple is given only for the
+  object, property and array index it names. An element left out or out of
+  order was shown as another's value, in `Device::read_many`, watches and
+  `raw::rpm_rows` (#3158). ([0add8e1](https://github.com/jscott3201/rusty-bacnet/commit/0add8e1f9cbc2e02ddb67d987b8416549d33ccc1))
+
+- An I-Am claiming a Max APDU Length Accepted below 50 octets no longer takes a usable value from its own device's row or another's, so one wrong or forged I-Am can't stop requests to a working device; `below_minimum_max_apdu_i_ams()` on `BACnetClient` and `bacnet_ops::Client` counts them (#3159). ([0912c7c](https://github.com/jscott3201/rusty-bacnet/commit/0912c7cc73d41433c89e29e2eaf0870048459f34))
+
+- A passing socket error no longer ends a B/IP or B/IPv6 transport's receive
+  side. A read a signal interrupts, or an error about one datagram, is read
+  past at once (in the TUI's capture too), a shortage after 100 ms; only 10 s
+  of errors in a row end it (#3161, #3166, #3182). ([9828e93](https://github.com/jscott3201/rusty-bacnet/commit/9828e930ea46ae64942859064fbae200a0bae082))
+
+- A B/IPv6 start's VMAC probe ends on time when datagrams or read errors arrive without a gap; such a flood used to hold the start up for as long as it lasted (#3161). ([9828e93](https://github.com/jscott3201/rusty-bacnet/commit/9828e930ea46ae64942859064fbae200a0bae082))
+
+- A managed COV subscription to a station named by its address follows it
+  when its router changes: each renewal goes through the router the
+  discovery table names then, or with no row the way the last one went
+  (#3188). ([0fa38fb](https://github.com/jscott3201/rusty-bacnet/commit/0fa38fb57f0fb688027b065762763f810a9ba6ca))
+
+- A watched point whose device refuses to renew its subscription is polled at
+  once with its value kept: it is no longer unreachable until the first poll
+  (#3188). ([820fc18](https://github.com/jscott3201/rusty-bacnet/commit/820fc18d1c004ddb404a7ff46a565b606b7ef529))
+
+- Requests to the devices behind a router keep to the rate: those that waited
+  behind one that got no answer left all at once when it was given up, and now
+  go one by one (#3188). ([0fa38fb](https://github.com/jscott3201/rusty-bacnet/commit/0fa38fb57f0fb688027b065762763f810a9ba6ca))
+
+- Devices behind a router that are known to be silent no longer hold up the
+  watched ones beside them: a watch sends one attempt a turn there, and its
+  requests that may go unanswered take a quarter of the network's time at most.
+  No other request keeps those from going, however busy it is (#3188). ([820fc18](https://github.com/jscott3201/rusty-bacnet/commit/820fc18d1c004ddb404a7ff46a565b606b7ef529))
+
+- A watch goes on through the router a device last answered by once the client
+  has forgotten that device, ten minutes after its last word: a long poll
+  interval no longer makes a healthy device's points unreachable. If another
+  device's announcement names another router, both are tried (#3188). ([820fc18](https://github.com/jscott3201/rusty-bacnet/commit/820fc18d1c004ddb404a7ff46a565b606b7ef529))
+
+- One object that never answers, or a request a device drops for its size, no
+  longer makes every watched point of that device unreachable: only a point
+  that doesn't answer alone is. The watch asks for such points in smaller
+  requests, and together again after an hour (#3188). ([7b71c38](https://github.com/jscott3201/rusty-bacnet/commit/7b71c38c6565ee7efc06b3398576c2860dc2c681))
+
+- A polled point that is read again after an outage no longer keeps the outage's
+  note (`watch::hub::Snapshot::note`, `note` in MCP): it says why the point is
+  polled again (#3188). ([07e0a23](https://github.com/jscott3201/rusty-bacnet/commit/07e0a230d6986fbb5f4cd600a17415e5d8649861))
+
+- **Breaking (wire):** Access Rights and Access Zone refuse a written
+  Global_Identifier too large for its 32 bits, as Access User and Access
+  Credential do. They stored and served it before (#3190). ([cca8cd5](https://github.com/jscott3201/rusty-bacnet/commit/cca8cd569e705503930722cd3f4edad81848526b))
+
+- On a router's application port, a server's confirmed notification completes when its acknowledgement returns
+  through another router than the one its recipient was heard through, as a client's request there does (#3191). ([4b1ec51](https://github.com/jscott3201/rusty-bacnet/commit/4b1ec51301280c2abf680cae3e43fe099f05be8c))
+
+- **Python API:** a cancelled `BACnetClient.read_bdt()` or `read_fdt()` frees
+  its request at once; the same read started next was refused as already in
+  flight (#3192). ([b8b2c34](https://github.com/jscott3201/rusty-bacnet/commit/b8b2c34bf5c1a47e13bb1540c2d7d1751ea7d34f))
+
+- A request rate for one network holds whatever waits for other networks, and
+  is an upper limit. A request that is dropped while it waits leaves no place
+  empty (#3237). ([a12b2c9](https://github.com/jscott3201/rusty-bacnet/commit/a12b2c9d6814986332ccaf1b895fc4a3d48500ae))
+
+- A managed COV subscription is renewed once in a lifetime. A notification
+  that came while the renewal was waiting for its answer made the client send
+  the next one at once (#3241). ([dfb5384](https://github.com/jscott3201/rusty-bacnet/commit/dfb538452d80bbc9a158f53d1897510950916c03))
+
+- A request that a router refused no longer says that it never reached its
+  device while the refusal may have been for another frame of the client,
+  such as the acknowledgment of a notification or an unconfirmed request, and
+  never says so on a node with a server (#3244). ([fbd3ba0](https://github.com/jscott3201/rusty-bacnet/commit/fbd3ba0d26ebed01e72389651bcb5f262868259b))
+
+- `BACnetClient::add_device` and `add_routed_device` (Python `add_device`) can now fail: a full discovery table refuses a new address with `Error::LimitReached`, where they returned `Ok` and stored nothing. A routed address looked up in vain names the full table (#3248). ([ecbf19b](https://github.com/jscott3201/rusty-bacnet/commit/ecbf19bf02e39b7afb18d136e3691e7603051a60))
+
+- The client now acknowledges a segmented answer's first segment at once.
+  With a proposed window above one it left the device waiting for a timeout,
+  or the read failed. The window it states is always 1 to 127 (#3256). By
+  Andrew Rodgers, ACE IoT Solutions. ([53cedb1](https://github.com/jscott3201/rusty-bacnet/commit/53cedb171eafce65070309ad818e14a74f9e2974))
+
+- A client busy with one peer's segmented notifications now ends another
+  peer's unfinished one before it takes any segment that came after its time
+  was up. Before, it took every waiting segment first (#3257). By Andrew
+  Rodgers, ACE IoT Solutions. ([c155d1a](https://github.com/jscott3201/rusty-bacnet/commit/c155d1a718dbd1ec0b44010ea9d011571c89e130))
+
+- A client too busy to take a segment of a confirmed notification no longer
+  answers it with an Abort: the peer could be told that a notification failed
+  which the application then received. The peer sends the segment again
+  (#3257). By Andrew Rodgers, ACE IoT Solutions. ([c155d1a](https://github.com/jscott3201/rusty-bacnet/commit/c155d1a718dbd1ec0b44010ea9d011571c89e130))
+
+- A segment of a confirmed request that names another service than the
+  request's first segment now ends the request with an Abort. The client and
+  the server joined it to the request before (#3257). By Andrew Rodgers, ACE
+  IoT Solutions. ([c155d1a](https://github.com/jscott3201/rusty-bacnet/commit/c155d1a718dbd1ec0b44010ea9d011571c89e130))
+
+- A write or command to a device named by its instance is refused, not sent,
+  when another device claims that instance, or the device's address announces
+  itself as another, while the device is asked or the write waits (#3268). ([0ac93c4](https://github.com/jscott3201/rusty-bacnet/commit/0ac93c4570a9fc8f244590572990cae8ca86ddaf))
+
+- A burst of announcements no longer ends a lookup's wait for a second device
+  with the same instance, and a discovery during one lists only devices that
+  answered it (#3268). ([0ac93c4](https://github.com/jscott3201/rusty-bacnet/commit/0ac93c4570a9fc8f244590572990cae8ca86ddaf))
+
+- A send that is held up no longer fails a segmented request whose next
+  segment came in time, at the server and the client (#3277). ([27db937](https://github.com/jscott3201/rusty-bacnet/commit/27db9371488a29711c3a6e3fd7d213d2772f2a79))
+
+- On a router's application port, a source Audit recipient given as an address on one of the router's networks gets
+  its records, whatever the length of its MAC there. Before, the node reported CONFIGURATION_ERROR or refused to
+  start (#3291). ([15348a4](https://github.com/jscott3201/rusty-bacnet/commit/15348a4208426608c69d87d7808dbd6579853fd4))
+
+- **Breaking (behaviour):** A Notification Forwarder on a router goes by the port a notification came in on: it no longer broadcasts a copy back onto that network, nor sends one to a station that heard the broadcast. A Port_Filter that doesn't name the router's ports refuses the start (#3379). ([b49fc5b](https://github.com/jscott3201/rusty-bacnet/commit/b49fc5b92189eaee071bac29221632792dac18e3))
+
 ## [0.16.0] - 2026-12-05
 
 ### Release highlights

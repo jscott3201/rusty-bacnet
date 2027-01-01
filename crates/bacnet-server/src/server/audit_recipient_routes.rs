@@ -74,7 +74,7 @@ impl AuditRoutes {
             let device = crate::local_device::initiating_device(&config.device);
             let recipient = db
                 .get_mut(&device)
-                .and_then(|object| object.device_authority_internal())
+                .and_then(|object| object.device_authority())
                 .and_then(|authority| authority.provisioned_audit_recipient().cloned());
             if let Some(BACnetRecipient::Address(address)) = recipient
                 && address.network_number == 0

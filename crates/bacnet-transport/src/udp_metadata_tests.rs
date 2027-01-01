@@ -100,38 +100,17 @@ async fn oversized_datagram_is_dropped_without_stopping_receive() {
 
     sender.send_to(&[0xAA; 64], destination).await.unwrap();
     let mut buf = [0u8; 8];
-    assert_eq!(
-        receiver
-            .recv_from(&socket, &mut buf)
-            .await
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::InvalidData
+    // This module refuses it, or on Windows Winsock says WSAEMSGSIZE.
+    let error = receiver.recv_from(&socket, &mut buf).await.unwrap_err();
+    assert!(
+        crate::udp_receive_errors::costs_one_datagram(&error),
+        "{error}"
     );
+    assert_eq!(error.raw_os_error(), cfg!(windows).then_some(10040));
 
     sender.send_to(b"ok", destination).await.unwrap();
     let received = receiver.recv_from(&socket, &mut buf).await.unwrap();
     assert_eq!(&buf[..received.len], b"ok");
-}
-
-#[test]
-fn windows_recoverable_receive_errors_are_droppable_invalid_data() {
-    assert_eq!(
-        classify_recv_error(10040, &[10040, 10054, 10052]).kind(),
-        io::ErrorKind::InvalidData
-    );
-    assert_eq!(
-        classify_recv_error(10054, &[10040, 10054, 10052]).kind(),
-        io::ErrorKind::InvalidData
-    );
-    assert_eq!(
-        classify_recv_error(10052, &[10040, 10054, 10052]).kind(),
-        io::ErrorKind::InvalidData
-    );
-    assert_eq!(
-        classify_recv_error(12345, &[10040, 10054, 10052]).raw_os_error(),
-        Some(12345)
-    );
 }
 
 /// A realtime stamp counts the fraction in its own parts, and refuses a

@@ -142,21 +142,24 @@ async fn a_notification_storm_is_coalesced() {
     lab.stop().await;
 }
 
-/// Renewal goes before the lifetime ends, and the device's table shows the
-/// lifetime restarted.
+/// Renewals go before the lifetime ends, and the device's table shows the
+/// lifetime restarted. The first has a time of its own (#3241), and each later
+/// one goes a minute before the end.
 #[tokio::test(start_paused = true)]
 async fn a_subscription_is_renewed_before_it_lapses() {
     let lab = Lab::start(WatchOptions::default()).await;
     let lease = lab.hub.watch(object(ai(1))).unwrap();
     settle().await;
-    tokio::time::sleep(Duration::from_secs(239)).await;
-    assert_eq!(lease.snapshot().renewals, 0);
-    let remaining = lab.table().await[0].time_remaining;
-    assert!(remaining <= 62, "{remaining}");
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(lease.snapshot().renewals, 1);
-    let remaining = lab.table().await[0].time_remaining;
-    assert!(remaining >= 298, "{remaining}");
+    for (after, renewals, left) in [(147, 0, 154), (238, 1, 62), (238, 2, 62)] {
+        tokio::time::sleep(Duration::from_secs(after)).await;
+        assert_eq!(lease.snapshot().renewals, renewals);
+        let remaining = lab.table().await[0].time_remaining;
+        assert!(remaining <= left, "{remaining}");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(lease.snapshot().renewals, renewals + 1);
+        let remaining = lab.table().await[0].time_remaining;
+        assert!(remaining >= 298, "{remaining}");
+    }
     lab.stop().await;
 }
 
@@ -435,6 +438,45 @@ fn notifications_cannot_grow_the_rows() {
     ));
 }
 
+/// An array's size is an Unsigned: a value without an index is it only as
+/// one, whatever the single value, as for an answer to a read (#3158), and
+/// any other leaves the size the point had.
+#[test]
+fn a_size_notified_without_an_index_is_an_unsigned() {
+    let array = PropertyIdentifier::PRIORITY_ARRAY;
+    let point = Point {
+        device: Binding::At(lab_at()),
+        object: oid(ObjectType::ANALOG_OUTPUT, 1),
+        watched: Watched::Property {
+            property: array,
+            index: Some(0),
+        },
+    };
+    // An Unsigned of 16, a Null, and two Unsigneds.
+    let values: [(&[u8], bool); 3] = [
+        (&[0x21, 16], true),
+        (&[0x00], false),
+        (&[0x21, 16, 0x21, 16], false),
+    ];
+    for (octets, taken) in values {
+        let mut sent = notification(point.object, &[(array, None)]);
+        sent.notification.list_of_values[0].value = octets.to_vec();
+        let target = Station::local(&[2]);
+        let belongs = dispatch::belongs(&point, Some(&target), &event(&sent), None);
+        assert_eq!(belongs, taken, "{octets:?}");
+        let sized = |octets: &[u8]| (array, Ok(bytes::Bytes::copy_from_slice(octets)));
+        let mut none = Vec::new();
+        dispatch::merge(&mut none, &point, &[], false, &sent);
+        let read: Vec<_> = taken.then(|| sized(octets)).into_iter().collect();
+        assert_eq!(none, read, "{octets:?}");
+        let nine: &[u8] = &[0x21, 9];
+        let mut rows = vec![sized(nine)];
+        dispatch::merge(&mut rows, &point, &[], false, &sent);
+        let kept = if taken { octets } else { nine };
+        assert_eq!(rows, [sized(kept)], "{octets:?}");
+    }
+}
+
 /// A property watch that keeps Status_Flags takes in its property
 /// whichever order a notification lists them, into empty rows (a first
 /// read that failed whole) as into rows it has.
@@ -510,8 +552,8 @@ async fn cov_multiple_notifications_are_counted_and_left_alone() {
         false,
     ));
     let shared = Arc::new(super::shared::Shared::new(
-        object(ai(1)),
-        PROCESS_BASE,
+        (object(ai(1)), Default::default()),
+        (PROCESS_BASE, 0),
         4,
         lab_at(),
     ));
@@ -608,8 +650,8 @@ async fn a_notified_value_clears_the_whole_objects_error() {
         false,
     ));
     let shared = Arc::new(super::shared::Shared::new(
-        object(ai(1)),
-        PROCESS_BASE,
+        (object(ai(1)), Default::default()),
+        (PROCESS_BASE, 0),
         4,
         lab_at(),
     ));

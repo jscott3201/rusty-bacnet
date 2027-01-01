@@ -327,7 +327,7 @@ impl Site {
     }
 
     pub(super) async fn stop(self) {
-        let Ok(mut client) = Arc::try_unwrap(self.client) else {
+        let Ok(client) = Arc::try_unwrap(self.client) else {
             panic!("a task kept the client");
         };
         client.stop().await.unwrap();

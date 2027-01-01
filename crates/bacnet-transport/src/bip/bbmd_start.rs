@@ -222,9 +222,13 @@ pub(super) async fn subnet_mask_of(ip: Ipv4Addr) -> Option<Ipv4Addr> {
 
 /// Read and validate the persisted BDT, and the NAT setting saved with it
 /// when the file has one. `None`, after a warning when the file is
-/// unusable, means the configured BDT is used.
+/// unusable, means the configured BDT is used. A program started again
+/// while the one before it still saves may read just as that save ends,
+/// which on Windows still has the file for a moment: the read is tried
+/// again for that moment
+/// ([`read_published`](bacnet_types::durable::read_published)).
 fn load_persisted_bdt(path: &Path) -> Option<(Vec<BdtEntry>, Option<PersistedNat>)> {
-    let data = std::fs::read(path).ok()?;
+    let data = bacnet_types::durable::read_published(|| std::fs::read(path)).ok()?;
     let (entries, nat) = match bbmd::decode_file(&data) {
         Ok(decoded) => decoded,
         Err(e) => {

@@ -122,7 +122,7 @@ async fn enrollment_summary_segmented_complete_ack_or_whole_abort() {
             .build()
             .await
             .unwrap();
-        let mut client = BACnetClient::bip_builder()
+        let client = BACnetClient::bip_builder()
             .interface(Ipv4Addr::LOCALHOST)
             .port(0)
             .max_apdu_length(50)
@@ -205,7 +205,7 @@ async fn default_object_budget_wire(candidate: bool) {
         .build()
         .await
         .unwrap();
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .build()

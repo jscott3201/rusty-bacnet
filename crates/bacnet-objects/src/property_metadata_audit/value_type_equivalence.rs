@@ -87,6 +87,10 @@ fn old_array(object_type: ObjectType, property: PropertyIdentifier) -> bool {
         | P::STAGE_NAMES
         | P::TARGET_REFERENCES
         | P::MONITORED_OBJECTS => true,
+        // The BACnet/SC port's arrays, added with its rows (#2852).
+        P::ISSUER_CERTIFICATE_FILES
+        | P::SC_DIRECT_CONNECT_ACCEPT_URIS
+        | P::SC_HUB_FUNCTION_ACCEPT_URIS => true,
         P::ACTION | P::ACTION_TEXT => object_type == ObjectType::COMMAND,
         P::ALARM_VALUES => matches!(
             object_type,
@@ -134,12 +138,17 @@ fn old_list(object_type: ObjectType, property: PropertyIdentifier) -> bool {
         | PropertyIdentifier::SUBSCRIBED_RECIPIENTS
         | PropertyIdentifier::BBMD_BROADCAST_DISTRIBUTION_TABLE
         | PropertyIdentifier::BBMD_FOREIGN_DEVICE_TABLE
-        | PropertyIdentifier::MANUAL_SLAVE_ADDRESS_BINDING
-        | PropertyIdentifier::SLAVE_ADDRESS_BINDING
+        | PropertyIdentifier::MANUAL_SUBORDINATE_ADDRESS_BINDING
+        | PropertyIdentifier::SUBORDINATE_ADDRESS_BINDING
         | PropertyIdentifier::VIRTUAL_MAC_ADDRESS_TABLE
         | PropertyIdentifier::ROUTING_TABLE
         | PropertyIdentifier::LANDING_CALLS
         | PropertyIdentifier::FAULT_SIGNALS => true,
+        // The BACnet/SC port's three lists of connection records, typed
+        // with the status rows (#2852).
+        PropertyIdentifier::SC_HUB_FUNCTION_CONNECTION_STATUS
+        | PropertyIdentifier::SC_DIRECT_CONNECT_CONNECTION_STATUS
+        | PropertyIdentifier::SC_FAILED_CONNECTION_REQUESTS => true,
         PropertyIdentifier::ALARM_VALUES => !matches!(
             object_type,
             ObjectType::CHARACTERSTRING_VALUE | ObjectType::BITSTRING_VALUE

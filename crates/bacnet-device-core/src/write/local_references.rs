@@ -245,6 +245,7 @@ fn localize_bytes<R: DeviceQualified>(bytes: &[u8], local: ObjectIdentifier) -> 
 mod tests {
     use super::*;
     use crate::write::policy::write_policy;
+    use bacnet_objects::host::HostedDatabase;
     use bacnet_objects::property_metadata::standard_value_type;
     use bacnet_types::enums::ObjectType;
 
@@ -370,7 +371,7 @@ mod tests {
     #[test]
     fn members_naming_the_bound_device_lose_it_beside_a_lower_one() {
         let mut db = database(7);
-        db.bind_local_device_internal(Some(device(7)));
+        db.bind_local_device(Some(device(7)));
         db.add(Box::new(
             DeviceObject::new(DeviceConfig {
                 identity: bacnet_objects::DeviceIdentity::new(3, 0)

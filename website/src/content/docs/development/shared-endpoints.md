@@ -13,7 +13,7 @@ Existing section links remain below so saved bookmarks can reach the right page.
 
 ## One session owns the connection
 
-[Continue: One session owns the connection](/rusty-bacnet/integrate/shared-endpoints/#one-session-owns-the-connection).
+[Continue: One node owns the connection](/rusty-bacnet/integrate/shared-endpoints/#one-node-owns-the-connection).
 
 ## Check requester and responder scope separately
 

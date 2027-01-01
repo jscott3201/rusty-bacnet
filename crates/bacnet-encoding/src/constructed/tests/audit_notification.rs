@@ -135,3 +135,19 @@ fn members_cut_short_are_a_short_buffer() {
         });
     }
 }
+
+/// A notification with every optional member present comes back whole
+/// from its own encoding, and encodes again to the same octets: a held
+/// notification the server re-encodes to forward (#3088) loses nothing.
+#[test]
+fn every_member_round_trips_to_the_same_octets() {
+    let notification = every_member();
+    let mut octets = BytesMut::new();
+    encode_audit_notification(&notification, &mut octets).unwrap();
+    let (decoded, end) = decode_audit_notification_at(&octets, 0).unwrap();
+    assert_eq!(end, octets.len());
+    assert_eq!(decoded, notification);
+    let mut again = BytesMut::new();
+    encode_audit_notification(&decoded, &mut again).unwrap();
+    assert_eq!(again, octets);
+}

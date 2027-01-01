@@ -65,18 +65,10 @@ pub struct GetEnrollmentSummaryRequest {
 impl GetEnrollmentSummaryRequest {
     /// Encode this request.
     ///
-    /// # Panics
-    ///
-    /// Panics if a filter contains a value outside its service-defined range,
-    /// or an enrollment-filter address whose MAC is longer than
-    /// `BACnetAddress::MAX_MAC_LEN` octets.
-    pub fn encode(&self, buf: &mut BytesMut) {
-        self.try_encode(buf)
-            .expect("invalid GetEnrollmentSummary request");
-    }
-
-    /// Encode this request after validating representable filter invariants.
-    pub fn try_encode(&self, buf: &mut BytesMut) -> Result<(), Error> {
+    /// Fails, writing nothing, if a filter holds a value outside its
+    /// service-defined range, or an enrollment-filter address whose MAC is
+    /// longer than `BACnetAddress::MAX_MAC_LEN` octets.
+    pub fn encode(&self, buf: &mut BytesMut) -> Result<(), Error> {
         if self.acknowledgment_filter.to_raw() > AcknowledgmentFilter::NOT_ACKED.to_raw() {
             return Err(Error::encode("EnrollmentSummary acknowledgmentFilter is an undefined enumeration"));
         }
@@ -378,7 +370,7 @@ mod tests {
             notification_class_filter: Some(5),
         };
         let mut buf = BytesMut::new();
-        req.encode(&mut buf);
+        req.encode(&mut buf).unwrap();
         let decoded = GetEnrollmentSummaryRequest::decode(&buf).unwrap();
         assert_eq!(req, decoded);
     }
@@ -394,7 +386,7 @@ mod tests {
             notification_class_filter: None,
         };
         let mut buf = BytesMut::new();
-        req.encode(&mut buf);
+        req.encode(&mut buf).unwrap();
         let decoded = GetEnrollmentSummaryRequest::decode(&buf).unwrap();
         assert_eq!(req, decoded);
     }
@@ -454,7 +446,7 @@ mod tests {
             notification_class_filter: None,
         };
         let mut buf = BytesMut::new();
-        req.encode(&mut buf);
+        req.encode(&mut buf).unwrap();
         assert!(GetEnrollmentSummaryRequest::decode(&buf[..1]).is_err());
     }
 

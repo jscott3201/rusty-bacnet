@@ -516,8 +516,8 @@ impl<T: TransportPort + 'static> Client<T> {
         // The network the Who-Is goes out on takes its slot, so a slow one
         // is paced; a global one takes the global slot alone.
         self.limits()
-            .slot(scope.network(self.low_level().network_number()))
-            .await;
+            .without_turn(scope.network(self.low_level().network_number()))
+            .await?;
         let sent = scope.send(self.low_level(), station, range).await;
         // An unconfirmed send that fails never left: the caller isn't
         // charged for it.
@@ -548,7 +548,7 @@ impl<T: TransportPort + 'static> Client<T> {
             wait,
             deadline,
         } = request;
-        self.limits().slot(Some(0)).await;
+        self.limits().without_turn(Some(0)).await?;
         let wait = match deadline {
             Some(deadline) => {
                 wait.min(deadline.saturating_duration_since(tokio::time::Instant::now()))
@@ -615,6 +615,27 @@ impl<T: TransportPort + 'static> Client<T> {
     /// table ([`devices`](Self::devices)) stays the truth.
     pub fn device_events(&self) -> tokio::sync::broadcast::Receiver<DeviceEvent> {
         self.low_level().device_events()
+    }
+
+    /// I-Ams taken since start that claimed a Max APDU Length Accepted below
+    /// the 50 octets every device accepts. None replaced a usable value a
+    /// device's row held, or displaced a row that held one (#3159,
+    /// [`BACnetClient::below_minimum_max_apdu_i_ams`](bacnet_client::client::BACnetClient::below_minimum_max_apdu_i_ams)).
+    /// A rise means a device on the network is misconfigured, or a station
+    /// is sending I-Ams for others.
+    pub fn below_minimum_max_apdu_i_ams(&self) -> u64 {
+        self.low_level().below_minimum_max_apdu_i_ams()
+    }
+
+    /// I-Ams dropped since start because the discovery table, full at 4,096
+    /// addresses, had no room for the address they came from (#3253,
+    /// [`BACnetClient::device_table_drops`](bacnet_client::client::BACnetClient::device_table_drops)).
+    /// It counts messages, not devices, and only grows. If it moved between
+    /// just before a [`discover`](Self::discover) and its end, the scan
+    /// missed something; if it didn't, a device may still have been missed,
+    /// as its answer can be lost on the way.
+    pub fn device_table_drops(&self) -> u64 {
+        self.low_level().device_table_drops()
     }
 
     /// How this client's link writes addresses.

@@ -1,12 +1,18 @@
 //! Deterministic write failure/cancellation seam with a real TLS incumbent.
-use super::super::super::{DirectFrame, DirectWarnings, DirectWs, DirectWsRead, serve_handshake};
+use super::super::super::{
+    DirectFrame, DirectWarnings, DirectWs, DirectWsRead, bounded_handshake, serve_handshake,
+};
 use super::*;
+use crate::sc::failed_requests::FirstFailure;
+use std::sync::Arc;
 use tokio::sync::oneshot;
 
 struct Read(Option<Vec<u8>>);
 impl DirectWsRead for Read {
     async fn next_frame(&mut self) -> Option<Result<DirectFrame, String>> {
-        self.0.take().map(|data| Ok(DirectFrame::Binary(data)))
+        self.0
+            .take()
+            .map(|data| Ok(DirectFrame::Binary(Bytes::from(data))))
     }
 }
 struct Write {
@@ -15,9 +21,14 @@ struct Write {
 }
 impl DirectWs for Write {
     type Read = Read;
+    async fn send_ping(&mut self, _payload: &[u8]) -> Result<(), ()> {
+        Ok(())
+    }
     async fn send_data(&mut self, bytes: &[u8]) -> Result<(), ()> {
         assert_eq!(
-            decode_sc_message(bytes).unwrap().function,
+            decode_sc_message(&Bytes::copy_from_slice(bytes))
+                .unwrap()
+                .function,
             ScFunction::ConnectAccept
         );
         self.entered.take().unwrap().send(()).unwrap();
@@ -37,6 +48,16 @@ async fn failed_cancelled_timed_out_accept_preserves_real_tls_incumbent() {
     let ca = TestCa::generate();
     let (mut listener, mut rx) = start_listener(&ca, |c| c.with_max_established_peers(1)).await;
     let (old, _) = connect_claim(&listener, &ca, DIAL_VMAC, DIAL_UUID).await;
+    // The contender is the incumbent's own holder, so its claim gets as far
+    // as the Accept (#2954).
+    let mut conn = ScConnection::new(DIAL_VMAC, DIAL_UUID);
+    let mut buf = BytesMut::new();
+    encode_sc_message(
+        &mut buf,
+        &conn.build_direct_encapsulated_npdu(NPDU, &[]).unwrap(),
+    );
+    old.send(buf.freeze()).await.unwrap();
+    let holder = rx.recv().await.unwrap().provenance.principal().unwrap();
     let config = DirectAcceptConfig::new(
         loopback_addr(),
         LISTENER_VMAC,
@@ -56,12 +77,13 @@ async fn failed_cancelled_timed_out_accept_preserves_real_tls_incumbent() {
         };
         let warnings = DirectWarnings::default();
         {
+            let first = FirstFailure::default();
             let future = serve_handshake(
                 &mut write,
                 &mut read,
                 &config,
-                crate::sc::direct_membership::DirectSession::for_tests(loopback_addr()),
-                &listener.membership,
+                crate::sc::direct_membership::DirectSession::for_tests_as(loopback_addr(), holder),
+                (&listener.membership, &first),
                 &warnings,
             );
             tokio::pin!(future);
@@ -93,7 +115,6 @@ async fn failed_cancelled_timed_out_accept_preserves_real_tls_incumbent() {
 async fn repeated_bad_handshakes_warn_once_per_interval() {
     use crate::sc::direct_membership::DirectMembership;
     use crate::warn_throttle::WARNING_INTERVAL;
-    use std::sync::Arc;
     let ca = TestCa::generate();
     let config = DirectAcceptConfig::new(
         loopback_addr(),
@@ -110,12 +131,13 @@ async fn repeated_bad_handshakes_warn_once_per_interval() {
             fail: true,
         };
         let mut read = Read(Some(frame));
+        let first = FirstFailure::default();
         let handshake = serve_handshake(
             &mut write,
             &mut read,
             &config,
             crate::sc::direct_membership::DirectSession::for_tests(loopback_addr()),
-            &membership,
+            (&membership, &first),
             &warnings,
         );
         assert!(handshake.await.is_none());
@@ -132,13 +154,12 @@ async fn repeated_bad_handshakes_warn_once_per_interval() {
 
 #[test]
 fn generation_survives_owner_restarts_and_late_cleanup_cannot_erase_successor() {
-    use crate::sc::direct_membership::{DirectMembership, DirectRole};
+    use crate::sc::direct_membership::{Claim, DirectMembership, DirectRole};
     use std::sync::Arc;
     let registry = Arc::new(DirectMembership::default());
     let a = registry
         .reserve(
-            DIAL_UUID,
-            DIAL_VMAC,
+            Claim::unverified(DIAL_UUID, DIAL_VMAC),
             LISTENER_UUID,
             LISTENER_VMAC,
             DirectRole::Accepted,
@@ -148,8 +169,7 @@ fn generation_survives_owner_restarts_and_late_cleanup_cannot_erase_successor() 
         .commit();
     let b = registry
         .reserve(
-            DIAL_UUID,
-            [0x23; 6],
+            Claim::unverified(DIAL_UUID, [0x23; 6]),
             LISTENER_UUID,
             LISTENER_VMAC,
             DirectRole::Accepted,
@@ -168,8 +188,7 @@ fn generation_survives_owner_restarts_and_late_cleanup_cannot_erase_successor() 
     let restarted = Arc::new(DirectMembership::default());
     let c = restarted
         .reserve(
-            DIAL_UUID,
-            DIAL_VMAC,
+            Claim::unverified(DIAL_UUID, DIAL_VMAC),
             LISTENER_UUID,
             LISTENER_VMAC,
             DirectRole::Accepted,
@@ -178,4 +197,102 @@ fn generation_survives_owner_restarts_and_late_cleanup_cannot_erase_successor() 
         .unwrap()
         .commit();
     assert!(c.generation > last);
+}
+
+/// A writer that takes nothing: every send waits for ever.
+struct Stalled;
+impl DirectWs for Stalled {
+    type Read = Read;
+    async fn send_ping(&mut self, _payload: &[u8]) -> Result<(), ()> {
+        std::future::pending().await
+    }
+    async fn send_data(&mut self, _bytes: &[u8]) -> Result<(), ()> {
+        std::future::pending().await
+    }
+    async fn send_close(&mut self, _status: Option<u16>) -> Result<(), ()> {
+        Ok(())
+    }
+}
+
+/// The listener refuses a Connect-Request, or NAKs a malformed one, and
+/// the connect wait runs out while the NAK is still being written (#2852):
+/// the attempt's entry keeps why it was refused, not the timeout. A peer
+/// that sends nothing is kept as the timeout.
+#[tokio::test(start_paused = true)]
+async fn a_timeout_does_not_replace_the_cause_the_handshake_kept() {
+    use crate::sc::direct_membership::{DirectMembership, DirectSession};
+    use bacnet_types::enums::{ErrorClass, ErrorCode};
+    let ca = TestCa::generate();
+    let config = DirectAcceptConfig::new(
+        loopback_addr(),
+        LISTENER_VMAC,
+        LISTENER_UUID,
+        ca.node_config(vec!["localhost".into()]),
+    );
+    // A request claiming the listener's own VMAC is refused; one an octet
+    // short is malformed.
+    let mut conn = ScConnection::new(LISTENER_VMAC, DIAL_UUID);
+    let mut refused = BytesMut::new();
+    encode_sc_message(&mut refused, &conn.build_connect_request());
+    let short = refused[..refused.len() - 1].to_vec();
+    let duplicate = (ErrorClass::COMMUNICATION, ErrorCode::NODE_DUPLICATE_VMAC);
+    let incomplete = (ErrorClass::COMMUNICATION, ErrorCode::MESSAGE_INCOMPLETE);
+    let timeout = (ErrorClass::COMMUNICATION, ErrorCode::TIMEOUT);
+    let cases = [
+        (Some(refused.to_vec()), duplicate, "Connect-Request refused"),
+        (Some(short), incomplete, "malformed Connect-Request"),
+    ];
+    for (frame, error, details) in cases {
+        let records = Arc::new(crate::sc::port_records::ScPortRecorder::new());
+        let membership = Arc::new(DirectMembership::recording(records.clone()));
+        let first = FirstFailure::default();
+        let (mut write, mut read) = (Stalled, Read(frame));
+        let warnings = DirectWarnings::default();
+        let handshake = bounded_handshake(
+            &mut write,
+            &mut read,
+            &config,
+            DirectSession::for_tests(loopback_addr()),
+            (&membership, &first),
+            &warnings,
+        );
+        // The paused clock runs the connect wait out once the write stalls.
+        assert!(handshake.await.is_none());
+        let failed = records.failed_requests();
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].error, error);
+        assert_eq!(failed[0].error_details.as_deref(), Some(details));
+        assert!(!first.take(), "a cause was kept for the attempt");
+    }
+    // Nothing kept by the handshake: the wait running out is the cause.
+    struct Silent;
+    impl DirectWsRead for Silent {
+        async fn next_frame(&mut self) -> Option<Result<DirectFrame, String>> {
+            std::future::pending().await
+        }
+    }
+    struct Quiet;
+    impl DirectWs for Quiet {
+        type Read = Silent;
+        async fn send_ping(&mut self, _payload: &[u8]) -> Result<(), ()> {
+            Ok(())
+        }
+        async fn send_data(&mut self, _bytes: &[u8]) -> Result<(), ()> {
+            Ok(())
+        }
+        async fn send_close(&mut self, _status: Option<u16>) -> Result<(), ()> {
+            Ok(())
+        }
+    }
+    let records = Arc::new(crate::sc::port_records::ScPortRecorder::new());
+    let membership = Arc::new(DirectMembership::recording(records.clone()));
+    let (first, warnings) = (FirstFailure::default(), DirectWarnings::default());
+    let (mut write, mut read) = (Quiet, Silent);
+    let session = DirectSession::for_tests(loopback_addr());
+    let recorder = (&membership, &first);
+    let handshake = bounded_handshake(&mut write, &mut read, &config, session, recorder, &warnings);
+    assert!(handshake.await.is_none());
+    let failed = records.failed_requests();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].error, timeout);
 }

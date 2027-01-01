@@ -2,7 +2,7 @@
 //! (#2047).
 //!
 //! Each durable object keeps its state through a storage trait, such as
-//! [`LogPersistence`] or [`WriteConfigPersistence`], and the hosted build
+//! [`LogStorage`] or [`WriteConfigPersistence`], and the hosted build
 //! ships a file backend for each. A device without std, or with storage of
 //! its own (flash, EEPROM, a database row), implements the trait itself.
 //! This module gives it the same octets the file backends write, so state
@@ -22,12 +22,16 @@
 //!
 //! A backend that keeps two copies, as the log and Audit Log file backends
 //! keep two slots, gets the file backend's choice between them from
-//! [`log::newest`] and [`audit_log::newest`].
+//! [`log::newest`] and [`audit_log::newest`]. Those choose between whole
+//! images. A log that keeps a [`journal`] beside its slots is read with
+//! [`log::recover`] or [`audit_log::recover`], which also replay the
+//! journal; `audit_log::newest` refuses the image of such a log (version 5)
+//! as an unknown version, and `log::newest` cannot tell one.
 //!
 //! | Module | Snapshot | Tag | Versions read (written) | File backend |
 //! | --- | --- | --- | --- | --- |
-//! | [`log`] | [`LogSnapshot`] | `RBLOGS01` | 1, 2, 3 (2, 3) | `FileLogPersistence`, one slot of two |
-//! | [`audit_log`] | [`AuditLogSnapshot`] | `RBALOG01` | 1, 2, 3, 4 (3, 4) | `FileAuditLogPersistence`, one slot of two |
+//! | [`log`] | [`LogSnapshot`] | `RBLOGS01` | 1, 2, 3, 4 (4) | `FileLogStorage`, one slot of two, beside the [`journal`] |
+//! | [`audit_log`] | [`AuditLogSnapshot`] | `RBALOG01` | 1 to 5 (5) | `FileLogStorage`, one slot of two, beside the [`journal`] |
 //! | [`write_config`] | [`WriteConfigSnapshot`] | `RBNWCF01` | kinds 1 to 6 (2 to 6) | `FileWriteConfigPersistence` |
 //! | [`notification_class`] | [`NotificationClassSnapshot`] | `RBNNCL01` | 1, 2 (1, 2) | `FileNotificationClassPersistence` |
 //! | [`notification_forwarder`] | [`ForwarderSnapshot`] | `RBNFWD01` | 1, 2 (1, 2) | `FileNotificationForwarderPersistence` |
@@ -35,19 +39,21 @@
 //! | [`color`] | [`ColorOutputSnapshot`] | `RBNCLR02` | 1 (`RBNCLR01`), 2, 3 (2, 3) | `FileColorOutputPersistence` |
 //! | [`access_rights`] | [`AccessRightsSnapshot`] | `RBNACR01` | 1, 2 (1, 2) | `FileAccessRightsPersistence` |
 //! | [`load_control`] | [`LoadControlSnapshot`] | `RBNLCT02` | 1 (`RBNLCT01`), 2 (1, 2) | `FileLoadControlPersistence` |
+//! | [`sc_port`] | [`ScPortSnapshot`] | `RBNSCP01` | 1 (1) | `FileScPortPersistence` |
 //!
-//! A written Description (#2364) takes the newest version (or kind) in each
-//! row it changed: log schema version 3, the Audit Log's schema version 4
-//! (#2407), write configuration kind 5, the colour output's version 3 and
-//! the other one-file formats' version 2.
-//! Only a snapshot holding one is written that
-//! way, so a snapshot without one keeps the octets an earlier release wrote,
-//! and a release that predates the version refuses one with it as
+//! The two logs' files write their newest version for every image (#2921),
+//! which 0.16 refuses. In the one-file formats a written Description (#2364)
+//! takes a version (or kind) of its own: write configuration kind 5, the colour
+//! output's version 3, and version 2 of the Notification Class, Notification
+//! Forwarder, Tags and Access Rights formats (a Load Control's has a place for
+//! one in each version). Only a snapshot holding one is written that way, so a
+//! snapshot without one keeps the octets an earlier release wrote, and a
+//! release that predates the version refuses one with it as
 //! [`UnknownVersion`](PersistenceErrorKind::UnknownVersion) or
 //! [`UnknownKind`](PersistenceErrorKind::UnknownKind). A written event
-//! algorithm parameter (#2331) takes write configuration kind 6 the same
-//! way, a written Shed_Levels element (#2502) the Load Control's version
-//! 2, and a Device's written zone half (#2395) the Tags format's version 3.
+//! algorithm parameter (#2331) takes write configuration kind 6 the same way, a
+//! written Shed_Levels element (#2502) the Load Control's version 2, and a
+//! Device's written zone half (#2395) the Tags format's version 3.
 //!
 //! The one-file formats share a header: the eight-octet tag, which names the
 //! format and its version, then the four-octet identifier of the object the
@@ -55,6 +61,9 @@
 //! newer version of a format's tag, or a kind this build doesn't know, is
 //! [`UnknownVersion`](PersistenceErrorKind::UnknownVersion) or
 //! [`UnknownKind`](PersistenceErrorKind::UnknownKind), never damage.
+//!
+//! [`journal`] is the format of the journal a durable log keeps beside its
+//! two slots (#2921): its header, transactions and replay.
 //!
 //! # Stability
 //!
@@ -123,7 +132,7 @@
 //! # Ok::<(), Error>(())
 //! ```
 //!
-//! [`LogPersistence`]: crate::log_persistence::LogPersistence
+//! [`LogStorage`]: crate::log_persistence::LogStorage
 //! [`LogSnapshot`]: crate::log_persistence::LogSnapshot
 //! [`AuditLogSnapshot`]: crate::audit::AuditLogSnapshot
 //! [`WriteConfigPersistence`]: crate::write_config::WriteConfigPersistence
@@ -134,17 +143,22 @@
 //! [`ColorOutputSnapshot`]: crate::color::ColorOutputSnapshot
 //! [`AccessRightsSnapshot`]: crate::access_control::AccessRightsSnapshot
 //! [`LoadControlSnapshot`]: crate::load_control::LoadControlSnapshot
+//! [`ScPortSnapshot`]: crate::network_port::ScPortSnapshot
 
 pub mod access_rights;
 pub mod audit_log;
 pub mod color;
 pub(crate) mod framing;
+pub mod journal;
 pub mod load_control;
 pub mod log;
 pub mod notification_class;
 pub mod notification_forwarder;
+pub mod sc_port;
 pub mod tags;
 pub mod write_config;
+
+use alloc::vec::Vec;
 
 // The codecs here return the stack's persisted-state error (#1833); its
 // home is `bacnet_types::error`, so this crate names it from there.
@@ -168,6 +182,29 @@ pub(crate) const fn refused_on_encode(detail: &'static str) -> PersistenceError 
 /// A storage backend's failure, with no OS error behind it.
 pub(crate) const fn backend_failed(detail: &'static str) -> PersistenceError {
     PersistenceError::new(PersistenceErrorKind::BackendFailed, detail)
+}
+
+/// Decide a tie: two slots whose images, `held` and `found` as each
+/// encodes in today's schema, have one generation. A tie is one image
+/// written twice, so the octets decide it, never a comparison of values
+/// (a record holding a NaN matches itself; -0.0 differs from +0.0).
+/// Returns the damage of each, `held`'s first: an image that does not
+/// encode is damaged, and is passed over as one that does not decode is.
+/// Two that encode to different octets are refused as damage, in
+/// `format`.
+pub(crate) fn tie(
+    held: Result<Vec<u8>, PersistenceError>,
+    found: Result<Vec<u8>, PersistenceError>,
+    format: &'static str,
+) -> Result<[Option<PersistenceError>; 2], PersistenceError> {
+    let damage = |error: PersistenceError| error.with_kind(PersistenceErrorKind::Damaged);
+    match (held, found) {
+        (Ok(held), Ok(found)) if held == found => Ok([None, None]),
+        (Ok(_), Ok(_)) => {
+            Err(damaged("slots hold different snapshots of one generation").in_format(format))
+        }
+        (held, found) => Ok([held.err().map(damage), found.err().map(damage)]),
+    }
 }
 
 #[cfg(test)]

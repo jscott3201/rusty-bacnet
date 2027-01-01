@@ -9,7 +9,7 @@ fn analog_input(instance: u32, name: &str, present_value: f32) -> Registration {
         name,
         RegistrationKind::AnalogInput {
             units: 62,
-            present_value,
+            present_value: Some(present_value),
         },
         None,
         AlgorithmKeywords::default(),
@@ -69,7 +69,7 @@ fn an_analog_input_value_must_be_finite() {
     Python::initialize();
     for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let error = analog_input(1, "AI", value)
-            .build(Storage::NONE)
+            .build(Storage::default())
             .map(|_| ())
             .unwrap_err();
         Python::attach(|py| {
@@ -79,7 +79,9 @@ fn an_analog_input_value_must_be_finite() {
             );
         });
     }
-    let object = analog_input(1, "AI", 21.5).build(Storage::NONE).unwrap();
+    let object = analog_input(1, "AI", 21.5)
+        .build(Storage::default())
+        .unwrap();
     assert_eq!(
         object
             .read_property(bacnet_types::enums::PropertyIdentifier::PRESENT_VALUE, None)

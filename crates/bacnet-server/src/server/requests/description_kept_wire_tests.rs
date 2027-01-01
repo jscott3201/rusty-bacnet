@@ -11,7 +11,7 @@ use super::access_rights_durable_tests::RightsStorage;
 use super::durable_write_wire_tests::{
     ERROR_PDU, HeldStorage, SIMPLE_ACK_WPM, SIMPLE_ACK_WRITE, destination,
 };
-use super::log_reporting_durable_tests::LogStorage;
+use super::log_reporting_durable_tests::HeldLogStorage;
 use super::mutation_list_wire_tests::wire;
 use super::mutation_tests::{Fixture, oid, value, wpm};
 use super::notification_class_durable_tests::ClassStorage;
@@ -26,7 +26,6 @@ use bacnet_objects::trend::{TrendLogMultipleObject, TrendLogObject};
 use bacnet_services::common::BACnetPropertyValue;
 use bacnet_services::wpm::WriteAccessSpecification;
 use bacnet_services::write_property::WritePropertyRequest;
-use bacnet_types::constructed::{BACnetEventLogRecord, BACnetLogMultipleRecord, BACnetLogRecord};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use PropertyIdentifier as P;
@@ -43,9 +42,9 @@ const KINDS: [ObjectType; 6] = [
 /// One storage per type.
 #[derive(Default)]
 struct Storages {
-    trend: Arc<LogStorage<BACnetLogRecord>>,
-    multiple: Arc<LogStorage<BACnetLogMultipleRecord>>,
-    event: Arc<LogStorage<BACnetEventLogRecord>>,
+    trend: Arc<HeldLogStorage>,
+    multiple: Arc<HeldLogStorage>,
+    event: Arc<HeldLogStorage>,
     class: Arc<ClassStorage>,
     forwarder: Arc<HeldStorage>,
     rights: Arc<RightsStorage>,
@@ -54,9 +53,9 @@ struct Storages {
 impl Storages {
     fn counts(&self, kind: ObjectType) -> (&AtomicUsize, &AtomicBool) {
         match kind {
-            ObjectType::TREND_LOG => (&self.trend.saves, &self.trend.fail),
-            ObjectType::TREND_LOG_MULTIPLE => (&self.multiple.saves, &self.multiple.fail),
-            ObjectType::EVENT_LOG => (&self.event.saves, &self.event.fail),
+            ObjectType::TREND_LOG => (&self.trend.held.saves, &self.trend.held.fail),
+            ObjectType::TREND_LOG_MULTIPLE => (&self.multiple.held.saves, &self.multiple.held.fail),
+            ObjectType::EVENT_LOG => (&self.event.held.saves, &self.event.held.fail),
             ObjectType::NOTIFICATION_CLASS => (&self.class.saves, &self.class.fail),
             ObjectType::NOTIFICATION_FORWARDER => (&self.forwarder.saves, &self.forwarder.fail),
             _ => (&self.rights.saves, &self.rights.fail),
@@ -77,12 +76,12 @@ impl Storages {
 /// wins.
 async fn served_by(storages: &Storages) -> Arc<Fixture> {
     let fixture = Fixture::new(None);
-    let mut trend = TrendLogObject::with_persistence(1, "TL", 8, storages.trend.clone()).unwrap();
+    let mut trend = TrendLogObject::with_storage(1, "TL", 8, storages.trend.clone()).unwrap();
     trend.set_description("configured");
     let mut multiple =
-        TrendLogMultipleObject::with_persistence(1, "TLM", 8, storages.multiple.clone()).unwrap();
+        TrendLogMultipleObject::with_storage(1, "TLM", 8, storages.multiple.clone()).unwrap();
     multiple.set_description("configured");
-    let mut event = EventLogObject::with_persistence(1, "EL", 8, storages.event.clone()).unwrap();
+    let mut event = EventLogObject::with_storage(1, "EL", 8, storages.event.clone()).unwrap();
     event.set_description("configured");
     let mut class = NotificationClass::with_persistence(1, "NC", storages.class.clone()).unwrap();
     class.set_description("configured");

@@ -12,7 +12,7 @@ use ratatui::crossterm::event::KeyCode;
 use super::site::{ClientLimits, Server, Site};
 use super::writes::*;
 use super::*;
-use crate::tui::app::safety::Modal;
+use crate::tui::app::safety::{CONFIRM_GUARD, Modal};
 use crate::tui::profile::Safety;
 use crate::tui::safety::Stored;
 use crate::tui::safety::ledger::{Entry, Ledger, State};
@@ -38,6 +38,7 @@ fn text(s: &str) -> PropertyValue {
 async fn revert_all(site: &mut Site) {
     site.press(KeyCode::Char('u')).await;
     site.press(KeyCode::Char('R')).await;
+    advance(&mut site.app, CONFIRM_GUARD);
     site.press(KeyCode::Char('y')).await;
     site.pump_until(|app| app.safety.pending.is_none()).await;
 }
@@ -96,7 +97,7 @@ fn unknown() -> Entry {
         commandable: false,
         before: None,
         written: Stored {
-            bytes: vec![0x73, 0x00, b'L', b'o', b'w'],
+            bytes: vec![0x74, 0x00, b'L', b'o', b'w'],
             text: "\"Low\"".into(),
         },
         state: State::Applied,
@@ -107,7 +108,8 @@ fn unknown() -> Entry {
 }
 
 fn leave_ledger(dir: &Path, entries: &[Entry]) {
-    let file = serde_json::json!({ "version": 1, "entries": entries });
+    let file =
+        serde_json::json!({ "version": crate::tui::safety::ledger::VERSION, "entries": entries });
     std::fs::write(dir.join("ledger.json"), file.to_string()).unwrap();
 }
 
@@ -125,6 +127,7 @@ async fn revert_leaves_an_entry_with_an_unknown_pre_image_and_says_why() {
     site.pump_until(|app| app.safety.policy.is_some()).await;
     assert!(matches!(modal(&site.app), Some(Modal::Ledger { .. })));
     site.press(KeyCode::Char('R')).await;
+    advance(&mut site.app, CONFIRM_GUARD);
     site.press(KeyCode::Char('y')).await;
     site.pump_until(|app| app.safety.pending.is_none()).await;
     assert_eq!(writes_sent(&site), 0);

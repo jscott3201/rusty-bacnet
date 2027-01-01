@@ -32,8 +32,9 @@ async fn site(stations: &[(u16, &[u8])]) -> (BACnetClient<TestTransport>, SendLo
         .build();
     let sent = transport.sent();
     let config = ClientConfig {
-        apdu_timeout_ms: 500,
-        apdu_retries: 0,
+        requests: bacnet_types::request_settings::RequestSettings::new()
+            .with_apdu_timeout(std::time::Duration::from_millis(500))
+            .with_apdu_retries(0),
         ..ClientConfig::default()
     };
     let client = BACnetClient::start(config, transport).await.unwrap();
@@ -57,7 +58,7 @@ async fn site(stations: &[(u16, &[u8])]) -> (BACnetClient<TestTransport>, SendLo
 #[tokio::test(start_paused = true)]
 async fn a_one_station_target_is_sent_to_its_dnet_and_dadr() {
     let wait = Duration::from_secs(1);
-    let (mut client, sent) = site(&[(5, &[0xFF]), (9, &[0x00, 0x12])]).await;
+    let (client, sent) = site(&[(5, &[0xFF]), (9, &[0x00, 0x12])]).await;
     let object = ObjectIdentifier::new(ObjectType::ANALOG_VALUE, 1).unwrap();
     let pv = PropertyIdentifier::PRESENT_VALUE;
     let sites: [(&str, u16, &[u8]); 2] = [
@@ -100,6 +101,18 @@ async fn a_one_station_target_is_sent_to_its_dnet_and_dadr() {
     client.stop().await.unwrap();
 }
 
+/// The mark names one station: a row on the same network or at the same MAC
+/// elsewhere is another device.
+#[tokio::test(start_paused = true)]
+async fn a_one_station_target_takes_no_other_station() {
+    let (client, _sent) = site(&[(5, &[0x05]), (6, &[0xFF]), (5, &[0xFF])]).await;
+    let to = resolve(&client, "5:0xFF:one-station", Duration::from_secs(1))
+        .await
+        .unwrap();
+    assert_eq!(to.instance, Some(102));
+    client.stop().await.unwrap();
+}
+
 /// A marked station on the client's own network lifts nothing: it is on
 /// this link, so the target is refused whatever the table holds.
 #[test]
@@ -121,7 +134,7 @@ fn a_one_station_target_on_the_own_network_is_refused() {
 /// suffix to suggest, since it would lift nothing there (#2738).
 #[tokio::test(start_paused = true)]
 async fn the_refusals_say_how_to_name_the_station() {
-    let (mut client, sent) = site(&[(5, &[0xFF])]).await;
+    let (client, sent) = site(&[(5, &[0xFF])]).await;
     let error = resolve(&client, "5:100", Duration::from_secs(1))
         .await
         .unwrap_err();

@@ -104,7 +104,7 @@ async fn a_revert_is_not_sent_once_its_address_is_another_device() {
     let reverted = desk.revert(&lab.client, &lab.rate, &Armed, |_| true).await;
     let why = "10.0.0.2:47808 is device 9 now, not device 7";
     assert!(
-        matches!(&reverted[0].1, Outcome::NotSent(text) if text.starts_with(why)),
+        matches!(&reverted[0].outcome, Outcome::NotSent(text) if text.starts_with(why)),
         "{reverted:?}"
     );
     assert!(lab.sent.is_empty(), "nothing to A, nor to B");
@@ -141,15 +141,17 @@ async fn a_revert_with_no_row_asks_the_device_which_it_is() {
             PropertyIdentifier::OBJECT_IDENTIFIER
         );
         if identity == Some(DEVICE) {
-            assert_eq!(done[0].1, Outcome::Ack, "{done:?}");
-            assert_eq!(requests(&lab.sent), [(rp, A.to_vec()), (wp, A.to_vec())]);
+            assert_eq!(done[0].outcome, Outcome::Ack, "{done:?}");
+            // The identity read, the slot read first (#2968), the write.
+            let sent = [(rp, A.to_vec()), (rp, A.to_vec()), (wp, A.to_vec())];
+            assert_eq!(requests(&lab.sent), sent);
             assert!(desk.entries().is_empty(), "undone");
         } else {
-            assert!(matches!(done[0].1, Outcome::NotSent(_)), "{done:?}");
+            assert!(matches!(done[0].outcome, Outcome::NotSent(_)), "{done:?}");
             if identity.is_some() {
                 let why = "10.0.0.2:47808 is device 9 now, not device 7";
                 assert!(
-                    matches!(&done[0].1, Outcome::NotSent(text) if text.starts_with(why)),
+                    matches!(&done[0].outcome, Outcome::NotSent(text) if text.starts_with(why)),
                     "{done:?}"
                 );
             }
@@ -197,13 +199,35 @@ async fn an_entry_from_before_addresses_merges_only_where_its_instance_is() {
         assert_eq!((old.id, old.address.as_ref()), (1, None), "kept apart");
         assert_eq!(new.address.as_ref(), Some(&at(&A)));
 
+        // The new entry may be for the same device, so the old one waits
+        // for it (#2988): reverts go newest first.
+        let old_only = |e: &Entry| e.address.is_none();
         lab.sent.clear();
+        let reverted = desk.revert(&lab.client, &lab.rate, &Armed, old_only).await;
+        let first = crate::safety::desk::NEWER_FIRST;
+        // It names that entry and its address: by instance alone, the two
+        // may be other devices.
+        let named = format!(
+            "{first}: ledger entry {}, {} at {}",
+            new.id,
+            new.label(),
+            at(&A)
+        );
+        assert!(
+            matches!(&reverted[0].outcome, Outcome::NotSent(text) if text.starts_with(&named)),
+            "{reverted:?}"
+        );
+        assert!(lab.sent.is_empty(), "nothing sent");
         let reverted = desk
-            .revert(&lab.client, &lab.rate, &Armed, |e| e.address.is_none())
+            .revert(&lab.client, &lab.rate, &Armed, |e| e.address.is_some())
             .await;
+        assert_eq!(reverted[0].outcome, Outcome::Ack, "{reverted:?}");
+
+        lab.sent.clear();
+        let reverted = desk.revert(&lab.client, &lab.rate, &Armed, old_only).await;
         let why = "revert it again once one address alone claims 7";
         assert!(
-            matches!(&reverted[0].1, Outcome::NotSent(text) if text.contains(why)),
+            matches!(&reverted[0].outcome, Outcome::NotSent(text) if text.contains(why)),
             "{reverted:?}"
         );
         assert!(lab.sent.is_empty(), "nothing sent");
@@ -224,14 +248,14 @@ async fn a_revert_that_may_not_look_sends_no_who_is() {
         let done = desk.revert(&lab.client, &lab.rate, &Agent, |_| true).await;
         let why = "this revert sends no Who-Is";
         assert!(
-            matches!(&done[0].1, Outcome::NotSent(text) if text.contains(why)),
+            matches!(&done[0].outcome, Outcome::NotSent(text) if text.contains(why)),
             "{done:?}"
         );
         assert!(lab.sent.is_empty(), "nothing sent");
         assert_eq!(desk.entries().len(), 1, "kept");
 
         let done = desk.revert(&lab.client, &lab.rate, &Armed, |_| true).await;
-        assert!(matches!(done[0].1, Outcome::NotSent(_)), "{done:?}");
+        assert!(matches!(done[0].outcome, Outcome::NotSent(_)), "{done:?}");
         assert_eq!(lab.sent.broadcasts().len(), 1, "the TUI looks");
     }
 }

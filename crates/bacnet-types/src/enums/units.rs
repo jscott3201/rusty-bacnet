@@ -65,7 +65,7 @@ bacnet_enum! {
     const VOLT_AMPERES_REACTIVE = 11;
     const KILOVOLT_AMPERES_REACTIVE = 12;
     const MEGAVOLT_AMPERES_REACTIVE = 13;
-    const VOLTS_PER_DEGREE_KELVIN = 176;
+    const VOLTS_PER_KELVIN = 176;
     const VOLTS_PER_METER = 177;
     const DEGREES_PHASE = 14;
     const POWER_FACTOR = 15;
@@ -75,9 +75,9 @@ bacnet_enum! {
     const VOLT_AMPERE_HOURS = 239;
     const KILOVOLT_AMPERE_HOURS = 240;
     const MEGAVOLT_AMPERE_HOURS = 241;
-    const VOLT_AMPERE_HOURS_REACTIVE = 242;
-    const KILOVOLT_AMPERE_HOURS_REACTIVE = 243;
-    const MEGAVOLT_AMPERE_HOURS_REACTIVE = 244;
+    const VOLT_AMPERE_REACTIVE_HOURS = 242;
+    const KILOVOLT_AMPERE_REACTIVE_HOURS = 243;
+    const MEGAVOLT_AMPERE_REACTIVE_HOURS = 244;
     const VOLT_SQUARE_HOURS = 245;
     const AMPERE_SQUARE_HOURS = 246;
     const JOULES = 16;
@@ -87,9 +87,9 @@ bacnet_enum! {
     const WATT_HOURS = 18;
     const KILOWATT_HOURS = 19;
     const MEGAWATT_HOURS = 146;
-    const WATT_HOURS_REACTIVE = 203;
-    const KILOWATT_HOURS_REACTIVE = 204;
-    const MEGAWATT_HOURS_REACTIVE = 205;
+    const WATT_REACTIVE_HOURS = 203;
+    const KILOWATT_REACTIVE_HOURS = 204;
+    const MEGAWATT_REACTIVE_HOURS = 205;
     const BTUS = 20;
     const KILO_BTUS = 147;
     const MEGA_BTUS = 148;
@@ -102,10 +102,10 @@ bacnet_enum! {
     const BTUS_PER_POUND_DRY_AIR = 24;
     const BTUS_PER_POUND = 117;
     // Entropy
-    const JOULES_PER_DEGREE_KELVIN = 127;
-    const KILOJOULES_PER_DEGREE_KELVIN = 151;
-    const MEGAJOULES_PER_DEGREE_KELVIN = 152;
-    const JOULES_PER_KILOGRAM_DEGREE_KELVIN = 128;
+    const JOULES_PER_KELVIN = 127;
+    const KILOJOULES_PER_KELVIN = 151;
+    const MEGAJOULES_PER_KELVIN = 152;
+    const JOULES_PER_KILOGRAM_KELVIN = 128;
     // Force
     const NEWTON = 153;
     // Frequency
@@ -157,7 +157,7 @@ bacnet_enum! {
     const MEGAWATTS = 49;
     const BTUS_PER_HOUR = 50;
     const KILO_BTUS_PER_HOUR = 157;
-    const JOULE_PER_HOURS = 247;
+    const JOULES_PER_HOUR = 247;
     const HORSEPOWER = 51;
     const TONS_REFRIGERATION = 52;
     // Pressure
@@ -175,14 +175,14 @@ bacnet_enum! {
     const INCHES_OF_MERCURY = 61;
     // Temperature
     const DEGREES_CELSIUS = 62;
-    const DEGREES_KELVIN = 63;
-    const DEGREES_KELVIN_PER_HOUR = 181;
-    const DEGREES_KELVIN_PER_MINUTE = 182;
+    const KELVIN = 63;
+    const KELVIN_PER_HOUR = 181;
+    const KELVIN_PER_MINUTE = 182;
     const DEGREES_FAHRENHEIT = 64;
     const DEGREE_DAYS_CELSIUS = 65;
     const DEGREE_DAYS_FAHRENHEIT = 66;
     const DELTA_DEGREES_FAHRENHEIT = 120;
-    const DELTA_DEGREES_KELVIN = 121;
+    const DELTA_KELVIN = 121;
     // Time
     const YEARS = 67;
     const MONTHS = 68;
@@ -266,8 +266,8 @@ bacnet_enum! {
     const RADIANS_PER_SECOND = 184;
     const REVOLUTIONS_PER_MINUTE = 104;
     const SQUARE_METERS_PER_NEWTON = 185;
-    const WATTS_PER_METER_PER_DEGREE_KELVIN = 189;
-    const WATTS_PER_SQUARE_METER_DEGREE_KELVIN = 141;
+    const WATTS_PER_METER_PER_KELVIN = 189;
+    const WATTS_PER_SQUARE_METER_KELVIN = 141;
     const PER_MILLE = 207;
     const GRAMS_PER_GRAM = 208;
     const KILOGRAMS_PER_KILOGRAM = 209;
@@ -299,7 +299,7 @@ bacnet_enum! {
     const NEPHELOMETRIC_TURBIDITY_UNIT = 233;
     const PH = 234;
     const GRAMS_PER_SQUARE_METER = 235;
-    const MINUTES_PER_DEGREE_KELVIN = 236;
+    const MINUTES_PER_KELVIN = 236;
     const DEGREES_LOVIBOND = 47816;
     const ALCOHOL_BY_VOLUME = 47817;
     const INTERNATIONAL_BITTERING_UNITS = 47818;
@@ -307,159 +307,175 @@ bacnet_enum! {
     const DEGREES_PLATO = 47820;
     const SPECIFIC_GRAVITY = 47821;
     const EUROPEAN_BREWING_CONVENTION = 47822;
-    // 47823-47981: units added after revision 22 (135-2020); ASHRAE's
-    // revision 24 data types name them. Values the file skips stay unnamed.
-    const PER_DAY = 47823;
-    const PER_MILLISECOND = 47824;
-    const YARDS = 47825;
-    const MILES = 47826;
-    const NAUTICAL_MILES = 47827;
-    const METRIC_TONNES = 47830;
-    const SHORT_TONS = 47831;
-    const LONG_TONS = 47832;
-    const GRAMS_PER_HOUR = 47833;
-    const GRAMS_PER_DAY = 47834;
-    const KILOGRAMS_PER_DAY = 47835;
-    const SHORT_TONS_PER_SECOND = 47836;
-    const SHORT_TONS_PER_MINUTE = 47837;
-    const SHORT_TONS_PER_HOUR = 47838;
-    const SHORT_TONS_PER_DAY = 47839;
-    const METRIC_TONNES_PER_SECOND = 47840;
-    const METRIC_TONNES_PER_MINUTE = 47841;
-    const METRIC_TONNES_PER_HOUR = 47842;
-    const METRIC_TONNES_PER_DAY = 47843;
-    const LONG_TONS_PER_SECOND = 47844;
-    const LONG_TONS_PER_MINUTE = 47845;
-    const LONG_TONS_PER_HOUR = 47846;
-    const LONG_TONS_PER_DAY = 47847;
-    const BTUS_PER_SECOND = 47848;
-    const BTUS_PER_MINUTE = 47849;
-    const BTUS_PER_DAY = 47850;
-    const KILO_BTUS_PER_SECOND = 47851;
-    const KILO_BTUS_PER_MINUTE = 47852;
-    const KILO_BTUS_PER_DAY = 47853;
-    const MEGA_BTUS_PER_SECOND = 47854;
-    const MEGA_BTUS_PER_MINUTE = 47855;
-    const MEGA_BTUS_PER_HOUR = 47856;
-    const MEGA_BTUS_PER_DAY = 47857;
-    const JOULES_PER_SECOND = 47858;
-    const JOULES_PER_MINUTE = 47859;
-    const JOULES_PER_DAY = 47860;
-    const KILOJOULES_PER_SECOND = 47861;
-    const KILOJOULES_PER_MINUTE = 47862;
-    const KILOJOULES_PER_HOUR = 47863;
-    const KILOJOULES_PER_DAY = 47864;
-    const MEGAJOULES_PER_SECOND = 47865;
-    const MEGAJOULES_PER_MINUTE = 47866;
-    const MEGAJOULES_PER_HOUR = 47867;
-    const MEGAJOULES_PER_DAY = 47868;
-    const DEGREES_CELSIUS_PER_DAY = 47869;
-    const DEGREES_FAHRENHEIT_PER_DAY = 47871;
-    const DELTA_DEGREES_CELSIUS = 47872;
-    const MILLION_CUBIC_FEET_PER_MINUTE = 47873;
-    const MILLION_CUBIC_FEET_PER_DAY = 47874;
-    const IMPERIAL_GALLONS_PER_SECOND = 47875;
-    const LITERS_PER_DAY = 47878;
-    const US_GALLONS_PER_SECOND = 47879;
-    const US_GALLONS_PER_DAY = 47880;
-    const PERCENT_PER_MINUTE = 47881;
-    const PERCENT_PER_HOUR = 47882;
-    const PERCENT_PER_DAY = 47883;
-    const PER_MILLION = 47884;
-    const PER_BILLION = 47885;
-    const MICROGRAMS_PER_KILOGRAM = 47888;
-    const NANOGRAMS_PER_KILOGRAM = 47889;
-    const MILLIGRAMS_PER_MILLILITER = 47890;
-    const MICROGRAMS_PER_MILLILITER = 47891;
-    const NANOGRAMS_PER_MILLILITER = 47892;
-    const KILOGRAMS_PER_LITER = 47893;
-    const NANOGRAMS_PER_LITER = 47894;
-    const MILLIGRAMS_PER_CUBIC_CENTIMETER = 47895;
-    const MICROGRAMS_PER_CUBIC_CENTIMETER = 47896;
-    const NANOGRAMS_PER_CUBIC_CENTIMETER = 47897;
-    const BTU_PER_HOUR_PER_WATT = 47898;
-    const BTU_PER_WATT_HOUR_SEASONAL = 47899;
-    const COEFFICIENT_OF_PERFORMANCE = 47900;
-    const COEFFICIENT_OF_PERFORMANCE_SEASONAL = 47901;
-    const KILOWATT_PER_TON_REFRIGERATION = 47902;
-    const LUMENS_PER_WATT = 47903;
-    const POUND_FORCE_FEET = 47904;
-    const POUND_FORCE_INCHES = 47905;
-    const OUNCE_FORCE_INCHES = 47906;
-    const POUNDS_FORCE_PER_SQUARE_INCH_ABSOLUTE = 47907;
-    const POUNDS_FORCE_PER_SQUARE_INCH_GAUGE = 47908;
-    const MICROSIEMENS_PER_CENTIMETER = 47909;
-    /// The revision 24 data file also lists the active-energy pulse-value
-    /// name at this value; we keep that name at 47918.
-    const MILLISIEMENS_PER_CENTIMETER = 47910;
-    const MILLISIEMENS_PER_METER = 47911;
-    const MILLIONS_OF_US_GALLONS = 47912;
-    const MILLIONS_OF_IMPERIAL_GALLONS = 47913;
-    const MILLILITERS_PER_MINUTE = 47914;
-    const MILS_PER_YEAR = 47915;
-    const MILLIMETERS_PER_YEAR = 47916;
-    const PULSES_PER_MINUTE = 47917;
-    /// The revision 24 data file lists this name at 47910 and no name
-    /// here; we keep it at 47918, next to the other pulse-value units.
-    const ACTIVE_ENERGY_PULSE_VALUE = 47918;
-    const REACTIVE_ENERGY_PULSE_VALUE = 47919;
-    const APPARENT_ENERGY_PULSE_VALUE = 47920;
-    const VOLT_SQUARED_HOUR_PULSE_VALUE = 47921;
-    const AMPERE_SQUARED_HOUR_PULSE_VALUE = 47922;
-    const CUBIC_METER_PULSE_VALUE = 47923;
-    const GIGAWATTS = 47924;
-    const BITS_PER_SECOND = 47929;
-    const KILOBITS_PER_SECOND = 47930;
-    const MEGABITS_PER_SECOND = 47931;
-    const GIGABITS_PER_SECOND = 47932;
-    const BYTES_PER_SECOND = 47933;
-    const KILOBYTES_PER_SECOND = 47934;
-    const MEGABYTES_PER_SECOND = 47935;
-    const GIGABYTES_PER_SECOND = 47936;
-    const VOLUME1 = 47937;
-    const VOLUME2 = 47938;
-    const VOLUME3 = 47939;
-    const VOLUME4 = 47940;
-    const VOLUME5 = 47941;
-    const VOLUME6 = 47942;
-    const VOLUME7 = 47943;
-    const VOLUME8 = 47944;
-    const VOLUME9 = 47945;
-    const VOLUME10 = 47946;
-    const VOLUMETRIC_FLOW1 = 47947;
-    const VOLUMETRIC_FLOW2 = 47948;
-    const VOLUMETRIC_FLOW3 = 47949;
-    const VOLUMETRIC_FLOW4 = 47950;
-    const VOLUMETRIC_FLOW5 = 47951;
-    const VOLUMETRIC_FLOW6 = 47952;
-    const VOLUMETRIC_FLOW7 = 47953;
-    const VOLUMETRIC_FLOW8 = 47954;
-    const VOLUMETRIC_FLOW9 = 47955;
-    const VOLUMETRIC_FLOW10 = 47956;
-    const SITE_UNIT1 = 47958;
-    const SITE_UNIT2 = 47959;
-    const SITE_UNIT3 = 47960;
-    const SITE_UNIT4 = 47961;
-    const SITE_UNIT5 = 47962;
-    const SITE_UNIT6 = 47963;
-    const SITE_UNIT7 = 47964;
-    const SITE_UNIT8 = 47965;
-    const SITE_UNIT9 = 47966;
-    const SITE_UNIT10 = 47967;
-    const PARTICLES_PER_CUBIC_FOOT = 47968;
-    const PARTICLES_PER_CUBIC_METER = 47969;
-    const PICOCURIES_PER_LITER = 47970;
-    const BECQUERELS_PER_CUBIC_METER = 47971;
-    const GRAINS_OF_WATER_PER_POUND_DRY_AIR = 47972;
-    const DEGREE_HOURS_CELSIUS = 47973;
-    const DEGREE_HOURS_FAHRENHEIT = 47974;
-    const DEGREE_MINUTES_CELSIUS = 47975;
-    const DEGREE_MINUTES_FAHRENHEIT = 47976;
-    const DEGREE_SECONDS_CELSIUS = 47977;
-    const DEGREE_SECONDS_FAHRENHEIT = 47978;
-    const MICROSECONDS = 47979;
-    const NANOSECONDS = 47980;
-    const PICOSECONDS = 47981;
+    // 47823-47967: units added by Addendum 135-2020cn; the two values it
+    // skips, 47813 and 47957, stay unnamed. 47968-47981 are in ASHRAE's
+    // data types file but in no addendum this crate's sources hold, so
+    // their revision is not confirmed.
+    const PER_DAY = 47823 => 26;
+    const PER_MILLISECOND = 47824 => 26;
+    const YARDS = 47825 => 26;
+    const MILES = 47826 => 26;
+    const NAUTICAL_MILES = 47827 => 26;
+    const NANOGRAMS = 47828 => 26;
+    const MICROGRAMS = 47829 => 26;
+    const METRIC_TONNES = 47830 => 26;
+    const SHORT_TONS = 47831 => 26;
+    const LONG_TONS = 47832 => 26;
+    const GRAMS_PER_HOUR = 47833 => 26;
+    const GRAMS_PER_DAY = 47834 => 26;
+    const KILOGRAMS_PER_DAY = 47835 => 26;
+    const SHORT_TONS_PER_SECOND = 47836 => 26;
+    const SHORT_TONS_PER_MINUTE = 47837 => 26;
+    const SHORT_TONS_PER_HOUR = 47838 => 26;
+    const SHORT_TONS_PER_DAY = 47839 => 26;
+    const METRIC_TONNES_PER_SECOND = 47840 => 26;
+    const METRIC_TONNES_PER_MINUTE = 47841 => 26;
+    const METRIC_TONNES_PER_HOUR = 47842 => 26;
+    const METRIC_TONNES_PER_DAY = 47843 => 26;
+    const LONG_TONS_PER_SECOND = 47844 => 26;
+    const LONG_TONS_PER_MINUTE = 47845 => 26;
+    const LONG_TONS_PER_HOUR = 47846 => 26;
+    const LONG_TONS_PER_DAY = 47847 => 26;
+    const BTUS_PER_SECOND = 47848 => 26;
+    const BTUS_PER_MINUTE = 47849 => 26;
+    const BTUS_PER_DAY = 47850 => 26;
+    const KILO_BTUS_PER_SECOND = 47851 => 26;
+    const KILO_BTUS_PER_MINUTE = 47852 => 26;
+    const KILO_BTUS_PER_DAY = 47853 => 26;
+    const MEGA_BTUS_PER_SECOND = 47854 => 26;
+    const MEGA_BTUS_PER_MINUTE = 47855 => 26;
+    const MEGA_BTUS_PER_HOUR = 47856 => 26;
+    const MEGA_BTUS_PER_DAY = 47857 => 26;
+    const JOULES_PER_SECOND = 47858 => 26;
+    const JOULES_PER_MINUTE = 47859 => 26;
+    const JOULES_PER_DAY = 47860 => 26;
+    const KILOJOULES_PER_SECOND = 47861 => 26;
+    const KILOJOULES_PER_MINUTE = 47862 => 26;
+    const KILOJOULES_PER_HOUR = 47863 => 26;
+    const KILOJOULES_PER_DAY = 47864 => 26;
+    const MEGAJOULES_PER_SECOND = 47865 => 26;
+    const MEGAJOULES_PER_MINUTE = 47866 => 26;
+    const MEGAJOULES_PER_HOUR = 47867 => 26;
+    const MEGAJOULES_PER_DAY = 47868 => 26;
+    const DEGREES_CELSIUS_PER_DAY = 47869 => 26;
+    const KELVIN_PER_DAY = 47870 => 26;
+    const DEGREES_FAHRENHEIT_PER_DAY = 47871 => 26;
+    const DELTA_DEGREES_CELSIUS = 47872 => 26;
+    const MILLION_CUBIC_FEET_PER_MINUTE = 47873 => 26;
+    const MILLION_CUBIC_FEET_PER_DAY = 47874 => 26;
+    const IMPERIAL_GALLONS_PER_SECOND = 47875 => 26;
+    const IMPERIAL_GALLONS_PER_HOUR = 47876 => 26;
+    const IMPERIAL_GALLONS_PER_DAY = 47877 => 26;
+    const LITERS_PER_DAY = 47878 => 26;
+    const US_GALLONS_PER_SECOND = 47879 => 26;
+    const US_GALLONS_PER_DAY = 47880 => 26;
+    const PERCENT_PER_MINUTE = 47881 => 26;
+    const PERCENT_PER_HOUR = 47882 => 26;
+    const PERCENT_PER_DAY = 47883 => 26;
+    const PER_MILLION = 47884 => 26;
+    const PER_BILLION = 47885 => 26;
+    const MICROGRAMS_PER_GRAM = 47886 => 26;
+    const NANOGRAMS_PER_GRAM = 47887 => 26;
+    const MICROGRAMS_PER_KILOGRAM = 47888 => 26;
+    const NANOGRAMS_PER_KILOGRAM = 47889 => 26;
+    const MILLIGRAMS_PER_MILLILITER = 47890 => 26;
+    const MICROGRAMS_PER_MILLILITER = 47891 => 26;
+    const NANOGRAMS_PER_MILLILITER = 47892 => 26;
+    const KILOGRAMS_PER_LITER = 47893 => 26;
+    const NANOGRAMS_PER_LITER = 47894 => 26;
+    const MILLIGRAMS_PER_CUBIC_CENTIMETER = 47895 => 26;
+    const MICROGRAMS_PER_CUBIC_CENTIMETER = 47896 => 26;
+    const NANOGRAMS_PER_CUBIC_CENTIMETER = 47897 => 26;
+    const BTU_PER_HOUR_PER_WATT = 47898 => 26;
+    const BTU_PER_WATT_HOUR_SEASONAL = 47899 => 26;
+    const COEFFICIENT_OF_PERFORMANCE = 47900 => 26;
+    const COEFFICIENT_OF_PERFORMANCE_SEASONAL = 47901 => 26;
+    const KILOWATT_PER_TON_REFRIGERATION = 47902 => 26;
+    const LUMENS_PER_WATT = 47903 => 26;
+    const POUND_FORCE_FEET = 47904 => 26;
+    const POUND_FORCE_INCHES = 47905 => 26;
+    const OUNCE_FORCE_INCHES = 47906 => 26;
+    const POUNDS_FORCE_PER_SQUARE_INCH_ABSOLUTE = 47907 => 26;
+    const POUNDS_FORCE_PER_SQUARE_INCH_GAUGE = 47908 => 26;
+    const MICROSIEMENS_PER_CENTIMETER = 47909 => 26;
+    /// ASHRAE's data types file also lists the active-energy pulse-value
+    /// name at this value, as one of Addendum cn's lists does; we keep that
+    /// name at 47918, the number cn's index gives it.
+    const MILLISIEMENS_PER_CENTIMETER = 47910 => 26;
+    const MILLISIEMENS_PER_METER = 47911 => 26;
+    const MILLIONS_OF_US_GALLONS = 47912 => 26;
+    const MILLIONS_OF_IMPERIAL_GALLONS = 47913 => 26;
+    const MILLILITERS_PER_MINUTE = 47914 => 26;
+    const MILS_PER_YEAR = 47915 => 26;
+    const MILLIMETERS_PER_YEAR = 47916 => 26;
+    const PULSES_PER_MINUTE = 47917 => 26;
+    /// Addendum cn's unit list numbers this 47910, already
+    /// millisiemens-per-centimeter, and its index 47918; ASHRAE's data types
+    /// file follows the list and names nothing here. We keep the index's
+    /// number, next to the other pulse-value units.
+    const ACTIVE_ENERGY_PULSE_VALUE = 47918 => 26;
+    const REACTIVE_ENERGY_PULSE_VALUE = 47919 => 26;
+    const APPARENT_ENERGY_PULSE_VALUE = 47920 => 26;
+    const VOLT_SQUARED_HOUR_PULSE_VALUE = 47921 => 26;
+    const AMPERE_SQUARED_HOUR_PULSE_VALUE = 47922 => 26;
+    const CUBIC_METER_PULSE_VALUE = 47923 => 26;
+    const GIGAWATTS = 47924 => 26;
+    const GIGAJOULES = 47925 => 26;
+    const TERAJOULES = 47926 => 26;
+    const GIGAWATT_HOURS = 47927 => 26;
+    const GIGAWATT_REACTIVE_HOURS = 47928 => 26;
+    const BITS_PER_SECOND = 47929 => 26;
+    const KILOBITS_PER_SECOND = 47930 => 26;
+    const MEGABITS_PER_SECOND = 47931 => 26;
+    const GIGABITS_PER_SECOND = 47932 => 26;
+    const BYTES_PER_SECOND = 47933 => 26;
+    const KILOBYTES_PER_SECOND = 47934 => 26;
+    const MEGABYTES_PER_SECOND = 47935 => 26;
+    const GIGABYTES_PER_SECOND = 47936 => 26;
+    const VOLUME1 = 47937 => 26;
+    const VOLUME2 = 47938 => 26;
+    const VOLUME3 = 47939 => 26;
+    const VOLUME4 = 47940 => 26;
+    const VOLUME5 = 47941 => 26;
+    const VOLUME6 = 47942 => 26;
+    const VOLUME7 = 47943 => 26;
+    const VOLUME8 = 47944 => 26;
+    const VOLUME9 = 47945 => 26;
+    const VOLUME10 = 47946 => 26;
+    const VOLUMETRIC_FLOW1 = 47947 => 26;
+    const VOLUMETRIC_FLOW2 = 47948 => 26;
+    const VOLUMETRIC_FLOW3 = 47949 => 26;
+    const VOLUMETRIC_FLOW4 = 47950 => 26;
+    const VOLUMETRIC_FLOW5 = 47951 => 26;
+    const VOLUMETRIC_FLOW6 = 47952 => 26;
+    const VOLUMETRIC_FLOW7 = 47953 => 26;
+    const VOLUMETRIC_FLOW8 = 47954 => 26;
+    const VOLUMETRIC_FLOW9 = 47955 => 26;
+    const VOLUMETRIC_FLOW10 = 47956 => 26;
+    const SITE_UNIT1 = 47958 => 26;
+    const SITE_UNIT2 = 47959 => 26;
+    const SITE_UNIT3 = 47960 => 26;
+    const SITE_UNIT4 = 47961 => 26;
+    const SITE_UNIT5 = 47962 => 26;
+    const SITE_UNIT6 = 47963 => 26;
+    const SITE_UNIT7 = 47964 => 26;
+    const SITE_UNIT8 = 47965 => 26;
+    const SITE_UNIT9 = 47966 => 26;
+    const SITE_UNIT10 = 47967 => 26;
+    const PARTICLES_PER_CUBIC_FOOT = 47968 => unknown;
+    const PARTICLES_PER_CUBIC_METER = 47969 => unknown;
+    const PICOCURIES_PER_LITER = 47970 => unknown;
+    const BECQUERELS_PER_CUBIC_METER = 47971 => unknown;
+    const GRAINS_OF_WATER_PER_POUND_DRY_AIR = 47972 => unknown;
+    const DEGREE_HOURS_CELSIUS = 47973 => unknown;
+    const DEGREE_HOURS_FAHRENHEIT = 47974 => unknown;
+    const DEGREE_MINUTES_CELSIUS = 47975 => unknown;
+    const DEGREE_MINUTES_FAHRENHEIT = 47976 => unknown;
+    const DEGREE_SECONDS_CELSIUS = 47977 => unknown;
+    const DEGREE_SECONDS_FAHRENHEIT = 47978 => unknown;
+    const MICROSECONDS = 47979 => unknown;
+    const NANOSECONDS = 47980 => unknown;
+    const PICOSECONDS = 47981 => unknown;
 }
 
 #[cfg(feature = "serde")]
@@ -498,6 +514,20 @@ mod serde_tests {
                 EngineeringUnits::DEGREES_CELSIUS,
                 "input: {input}"
             );
+        }
+    }
+
+    /// A config takes Addendum cn's names only (#2848).
+    #[test]
+    fn takes_the_newest_names_only() {
+        assert_eq!(parse("kelvin"), EngineeringUnits::KELVIN);
+        assert_eq!(
+            parse("watt-reactive-hours"),
+            EngineeringUnits::WATT_REACTIVE_HOURS
+        );
+        for old in ["degrees-kelvin", "watt-hours-reactive", "joule-per-hours"] {
+            let quoted = format!("\"{old}\"");
+            assert!(serde_json::from_str::<EngineeringUnits>(&quoted).is_err());
         }
     }
 

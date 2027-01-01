@@ -2,7 +2,8 @@
 //! a segmented request's negative acknowledgements (#2558). The request
 //! path's transaction guard covers the send from the moment the
 //! transaction is registered: a request dropped while its frame is held
-//! leaves no transaction, no invoke ID and no SegmentACK route behind. A
+//! leaves no transaction and no SegmentACK route behind, and its invoke ID
+//! only for one APDU timeout, while the frame may still go out (#3037). A
 //! segmented request fails after more than ten negative acknowledgements
 //! in a row, and a positive one in between starts the count again.
 
@@ -10,6 +11,7 @@ use std::sync::Arc;
 
 use bacnet_encoding::apdu::{Apdu, ConfirmedRequest, SegmentAck, SimpleAck, encode_apdu};
 use bacnet_encoding::npdu::{Npdu, encode_npdu};
+use bacnet_test_support::wait_until_for;
 use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};
 use bacnet_transport::test_transport::{StartMode, TestTransport, TestTransportHandle};
 use bacnet_types::MacAddr;
@@ -75,24 +77,39 @@ async fn sent_request(handle: &TestTransportHandle, index: usize) -> ConfirmedRe
     }
 }
 
-/// Wait until the dispatch task has applied a dropped request's cleanup:
-/// no transaction pending and no invoke ID held. The loop sleeps rather
-/// than yields: on paused time the clock moves only while the runtime is
-/// idle, so a yield loop would never let the timeout run out.
+/// How long the waits below give the TSM: their bound before the shared
+/// helpers (#2917), and under the APDU timeout of every client here (6 s by
+/// default, 60 s for the segmented ones). One APDU timeout after a drop the
+/// TSM gives the held invoke ID back by itself (#3037), so a longer wait
+/// could see that release in place of the one under test.
+const BEFORE_THE_APDU_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Wait until a request's end has reached the TSM: no transaction pending
+/// and no invoke ID held. [`wait_until_for`] sleeps rather than yields: on
+/// paused time the clock moves only while the runtime is idle, so a yield
+/// loop would never let its deadline run out.
 async fn wait_until_released(client: &BACnetClient<TestTransport>) {
-    timeout(Duration::from_secs(5), async {
-        loop {
-            {
-                let tsm = client.tsm.lock();
-                if tsm.pending_count() == 0 && tsm.coordinated_active_count() == 0 {
-                    return;
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
+    let what = "the request's transaction to be released";
+    wait_until_for(BEFORE_THE_APDU_TIMEOUT, what, async || {
+        let tsm = client.tsm.lock();
+        tsm.pending_count() == 0 && tsm.coordinated_active_count() == 0
     })
-    .await
-    .expect("the dropped request's transaction was never released");
+    .await;
+}
+
+/// Wait until the dispatch task has applied a dropped request's cleanup:
+/// no transaction pending, and its invoke ID still held while the frame
+/// may go out (#3037). One APDU timeout on, the invoke ID is free.
+async fn wait_until_held_then_released(client: &BACnetClient<TestTransport>) {
+    let what = "the dropped request's transaction to end";
+    wait_until_for(BEFORE_THE_APDU_TIMEOUT, what, async || {
+        client.tsm.lock().pending_count() == 0
+    })
+    .await;
+    assert_eq!(client.tsm.lock().coordinated_active_count(), 1, "held");
+    tokio::time::sleep(client.apdu_timeout()).await;
+    tokio::task::yield_now().await;
+    assert_eq!(client.tsm.lock().coordinated_active_count(), 0);
 }
 
 fn segment_ack(invoke_id: u8, sequence_number: u8, negative_ack: bool) -> Apdu {
@@ -110,7 +127,7 @@ fn segment_ack(invoke_id: u8, sequence_number: u8, negative_ack: bool) -> Apdu {
 /// window, with no segment timeout in a test's way.
 fn segmented_config() -> ClientConfig {
     ClientConfig {
-        apdu_timeout_ms: 60_000,
+        requests: crate::client::RequestSettings::new().with_apdu_timeout(Duration::from_secs(60)),
         max_apdu_length: 50,
         proposed_window_size: 1,
         ..ClientConfig::default()
@@ -118,7 +135,7 @@ fn segmented_config() -> ClientConfig {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_request_dropped_while_its_frame_is_held_leaves_nothing_registered() {
+async fn a_request_dropped_while_its_frame_is_held_ends_and_holds_its_invoke_id() {
     let (client, handle) = client(ClientConfig::default()).await;
     handle.block_next_send();
     let request_client = Arc::clone(&client);
@@ -135,7 +152,7 @@ async fn a_request_dropped_while_its_frame_is_held_leaves_nothing_registered() {
 
     request.abort();
     assert!(request.await.unwrap_err().is_cancelled());
-    wait_until_released(&client).await;
+    wait_until_held_then_released(&client).await;
 
     // The client goes on: the next request is sent and answered.
     let request_client = Arc::clone(&client);
@@ -154,12 +171,13 @@ async fn a_request_dropped_while_its_frame_is_held_leaves_nothing_registered() {
     )
     .await;
     assert!(next.await.unwrap().unwrap().is_empty());
-    let mut client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("client still shared"));
+    let client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("client still shared"));
     client.stop().await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_segmented_request_dropped_while_its_first_segment_is_held_leaves_nothing_registered() {
+async fn a_segmented_request_dropped_while_its_first_segment_is_held_ends_and_holds_its_invoke_id()
+{
     let (client, handle) = client(segmented_config()).await;
     handle.block_next_send();
     let request_client = Arc::clone(&client);
@@ -185,7 +203,7 @@ async fn a_segmented_request_dropped_while_its_first_segment_is_held_leaves_noth
 
     request.abort();
     assert!(request.await.unwrap_err().is_cancelled());
-    wait_until_released(&client).await;
+    wait_until_held_then_released(&client).await;
     timeout(Duration::from_secs(5), async {
         while client.seg_ack_senders.lock().contains_key(&route) {
             tokio::time::sleep(Duration::from_millis(1)).await;
@@ -193,7 +211,7 @@ async fn a_segmented_request_dropped_while_its_first_segment_is_held_leaves_noth
     })
     .await
     .expect("the dropped request's SegmentACK route was never removed");
-    let mut client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("client still shared"));
+    let client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("client still shared"));
     client.stop().await.unwrap();
 }
 
@@ -239,7 +257,7 @@ async fn eleven_negative_acknowledgements_in_a_row_end_a_segmented_request() {
     let route = (MacAddr::from_slice(SERVER_MAC), invoke_id.unwrap());
     assert!(!client.seg_ack_senders.lock().contains_key(&route));
     wait_until_released(&client).await;
-    let mut client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("client still shared"));
+    let client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("client still shared"));
     client.stop().await.unwrap();
 }
 
@@ -282,7 +300,7 @@ async fn a_positive_acknowledgement_starts_the_negative_count_again() {
         .unwrap();
     assert!(result.unwrap().is_empty());
     assert_eq!(handle.sent().len(), 13);
-    let mut client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("client still shared"));
+    let client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("client still shared"));
     client.stop().await.unwrap();
 }
 
@@ -293,7 +311,7 @@ async fn a_positive_acknowledgement_starts_the_negative_count_again() {
 #[tokio::test(start_paused = true)]
 async fn a_segmented_request_to_a_silent_peer_ends_after_its_last_retry_at_255() {
     let config = ClientConfig {
-        apdu_retries: u8::MAX,
+        requests: crate::client::RequestSettings::new().with_apdu_retries(u8::MAX),
         ..segmented_config()
     };
     let (client, handle) = client(config).await;
@@ -321,7 +339,7 @@ async fn a_segmented_request_to_a_silent_peer_ends_after_its_last_retry_at_255()
         Apdu::ConfirmedRequest(segment) if segment.segmented && segment.sequence_number == Some(0)
     )));
     wait_until_released(&client).await;
-    let mut client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("client still shared"));
+    let client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("client still shared"));
     client.stop().await.unwrap();
 }
 

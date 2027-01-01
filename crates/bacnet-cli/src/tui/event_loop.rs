@@ -63,7 +63,32 @@ pub(crate) struct LoopStats {
 }
 
 /// Run until the app quits, input ends, or a signal arrives.
+///
+/// However the loop ends (a signal, a fatal error, the worker stopping,
+/// input ending, or the terminal failing to draw or to read), a
+/// confirmation still open is declined on the way out, as far as a worker
+/// is still there to record it (#3022). A quit by key has already closed
+/// it.
 pub(crate) async fn run<B, I>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    io: &mut LoopIo<I>,
+) -> Result<LoopStats, Box<dyn std::error::Error>>
+where
+    B: Backend,
+    B::Error: Send + Sync + 'static,
+    I: Stream<Item = io::Result<Event>> + Unpin,
+{
+    let result = run_loop(terminal, app, io).await;
+    let mut declined = Vec::new();
+    app.decline_shown(false, &mut declined);
+    for command in declined {
+        let _ = io.commands.try_send(command);
+    }
+    result
+}
+
+async fn run_loop<B, I>(
     terminal: &mut Terminal<B>,
     app: &mut App,
     io: &mut LoopIo<I>,

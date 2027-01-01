@@ -243,6 +243,9 @@ fn log_record_decoder_rejects_malformed_records() {
         // [10] is constructed), then two alternatives.
         [&TIMESTAMP[..], &[0x1E, 0xA9, 0x01, 0x1F]].concat(),
         [&TIMESTAMP[..], &[0x1E, 0x78, 0x78, 0x1F]].concat(),
+        // An application-tagged Unsigned: its tag number and length are the
+        // ones a real-value has under a context tag.
+        [&TIMESTAMP[..], &[0x1E, 0x24, 0x42, 0x28, 0, 0, 0x1F]].concat(),
         // A null-value with contents, and a two-octet boolean.
         [&TIMESTAMP[..], &[0x1E, 0x79, 0x00, 0x1F]].concat(),
         [&TIMESTAMP[..], &[0x1E, 0x1A, 0x00, 0x01, 0x1F]].concat(),

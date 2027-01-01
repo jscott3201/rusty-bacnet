@@ -368,6 +368,10 @@ pub(crate) enum WorkerEvent {
     Fatal { error: String },
     /// A profile I/O operation completed.
     Profile(Result<super::profile::service::Reply, String>),
+    /// The key pin of a hub certificate file, for the profile editor
+    /// (#2903). Unlike a profile operation's, its failure says nothing of
+    /// the link: the file is read while a session may be up.
+    KeyPin(Result<super::profile::service::Reply, String>),
     /// An attempted command was not admitted.
     Rejected { error: String },
     /// A new session owns all subsequent tagged events.

@@ -15,7 +15,7 @@ use bacnet_types::enums::ShedState;
 use bacnet_types::primitives::{Date, Time};
 
 use super::{LoadControlObject, check_requested_level, choice_default};
-use crate::clock::{self, UNSPECIFIED_DATETIME};
+use crate::clock::{self, UNSPECIFIED_DATE_TIME};
 
 /// Hundredths of a second in a minute, the unit of Shed_Duration and
 /// Duty_Window.
@@ -233,7 +233,7 @@ impl LoadControlObject {
             // The unspecified Start_Time, which would cancel one at once,
             // starts none: while idle it changes nothing.
             (ShedState::SHED_INACTIVE, Prompt::StartTime)
-                if self.start_time != UNSPECIFIED_DATETIME =>
+                if self.start_time != UNSPECIFIED_DATE_TIME =>
             {
                 self.state = ShedState::SHED_REQUEST_PENDING;
             }
@@ -337,7 +337,7 @@ impl LoadControlObject {
         }
         self.state = ShedState::SHED_INACTIVE;
         self.requested_shed_level = choice_default(&self.requested_shed_level);
-        self.start_time = UNSPECIFIED_DATETIME;
+        self.start_time = UNSPECIFIED_DATE_TIME;
         self.shed_duration = 0;
         self.duty_window = self.agreed_duty_window;
     }

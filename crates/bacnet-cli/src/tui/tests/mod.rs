@@ -59,6 +59,15 @@ mod capture_frames;
 mod capture_live;
 mod capture_pcap;
 mod capture_views;
+mod cli_cert_files;
+mod cli_delete_object;
+mod cli_sc_cert;
+#[cfg(feature = "sc-tls")]
+mod cli_sc_cert_stage;
+mod cli_write_ledger;
+mod cli_write_refusals;
+mod cli_write_served;
+mod cli_writes;
 mod connections;
 #[cfg(unix)]
 mod crash;
@@ -85,9 +94,15 @@ mod mcp_approve;
 #[cfg(feature = "mcp")]
 mod mcp_approve_keys;
 #[cfg(feature = "mcp")]
+mod mcp_approve_pages;
+#[cfg(feature = "mcp")]
 mod mcp_approve_revert;
 #[cfg(feature = "mcp")]
 mod mcp_attach;
+#[cfg(feature = "mcp")]
+mod mcp_cert_files;
+#[cfg(feature = "mcp")]
+mod mcp_writers;
 mod mstp_join_audit;
 mod mstp_layout;
 mod mstp_monitor;
@@ -126,17 +141,23 @@ mod routed_path_hint;
 mod sc_codes;
 #[cfg(feature = "sc-tls")]
 mod sc_hub;
+#[cfg(feature = "sc-tls")]
+mod sc_hub_names;
 mod sc_layout;
 mod sc_lint;
+mod sc_pin_file;
+mod sc_profile_hub;
 mod sc_profile_tls;
 mod sc_profiles;
 #[cfg(feature = "sc-tls")]
 mod sc_reconnect;
+mod sc_records;
 mod sc_screen;
 /// Loopback datagrams judged by their sender (#2718), shared with the CLI's
 /// integration tests.
 #[path = "../../../tests/support/sender.rs"]
 mod sender;
+mod serving_front_ends;
 mod site;
 mod stray_datagrams;
 mod values;
@@ -146,11 +167,20 @@ mod watch_rows;
 mod writes;
 mod writes_app;
 mod writes_arrays;
+mod writes_audit;
 mod writes_by_instance;
 mod writes_by_name;
+mod writes_cert_files;
+mod writes_confirm_pages;
 mod writes_indexed;
 mod writes_ledger;
+mod writes_ledger_refused;
 mod writes_outcomes;
+mod writes_pages;
+mod writes_revert;
+mod writes_session_end;
+mod writes_tiers;
+mod writes_value_lines;
 
 use std::net::Ipv4Addr;
 use std::sync::OnceLock;

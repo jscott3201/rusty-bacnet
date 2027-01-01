@@ -37,7 +37,7 @@ async fn empty_npdu_hub_held_nak_retirement_and_replacement_preserve_other_owner
         let mut empty = vec![1, 4, 0x22, 0x33];
         empty.extend_from_slice(&[0x43; 6]);
         old.ws.send(Message::Binary(empty.into())).await.unwrap();
-        until(|| old.deadline.received.load(Ordering::Acquire) == 2).await;
+        until!(|| old.deadline.received.load(Ordering::Acquire) == 2).await;
         before.unchanged(hub.clients.lock().await.get(&[0x42; 6]).unwrap());
         // Current-thread dispatch has reached the real write-lock await. Queue
         // another frame: it must remain unread until retirement drops dispatch.
@@ -58,12 +58,12 @@ async fn empty_npdu_hub_held_nak_retirement_and_replacement_preserve_other_owner
             .await;
             None
         };
-        until(|| old.deadline.close_started.load(Ordering::Acquire)).await;
+        until!(|| old.deadline.close_started.load(Ordering::Acquire)).await;
         assert_eq!(old.deadline.received.load(Ordering::Acquire), 2);
         // This is the pre-existing cleanup close budget, not a NAK deadline.
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(6)).await;
-        until(|| hub.active.load(Ordering::Acquire) == if replace { 2 } else { 1 }).await;
+        until!(|| hub.active.load(Ordering::Acquire) == if replace { 2 } else { 1 }).await;
         if let Some(replacement) = &mut replacement {
             let map = hub.clients.lock().await;
             assert!(Arc::ptr_eq(

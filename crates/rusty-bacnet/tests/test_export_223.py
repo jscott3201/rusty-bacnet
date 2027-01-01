@@ -174,9 +174,9 @@ def stub_method(class_name: str, name: str) -> ast.FunctionDef:
 
 
 def lab() -> BACnetServer:
-    server = BACnetServer(
+    server = BACnetServer.bip(
         DEVICE,
-        "AHU-1 Controller",
+        device_name="AHU-1 Controller",
         interface="127.0.0.1",
         port=0,
         broadcast_address="127.0.0.1",
@@ -215,7 +215,7 @@ class ExportTests(unittest.IsolatedAsyncioTestCase):
     async def test_the_inventory_and_its_turtle(self) -> None:
         relay = await relay_to(self.address)
         try:
-            async with BACnetClient(
+            async with BACnetClient.bip(
                 interface="127.0.0.1", port=0, apdu_timeout_ms=2000
             ) as client:
                 await client.add_device(DEVICE, relay_address(relay))
@@ -302,7 +302,7 @@ class ExportTests(unittest.IsolatedAsyncioTestCase):
     async def test_types_narrow_what_is_read(self) -> None:
         relay = await relay_to(self.address)
         try:
-            async with BACnetClient(
+            async with BACnetClient.bip(
                 interface="127.0.0.1", port=0, apdu_timeout_ms=2000
             ) as client:
                 await client.add_device(DEVICE, relay_address(relay))
@@ -327,7 +327,7 @@ class ExportTests(unittest.IsolatedAsyncioTestCase):
         # silence.
         relay = await relay_to(await server.local_address(), passing=3)
         try:
-            async with BACnetClient(
+            async with BACnetClient.bip(
                 interface="127.0.0.1", port=0, apdu_timeout_ms=300
             ) as client:
                 await client.add_device(DEVICE, relay_address(relay))
@@ -352,7 +352,7 @@ class ExportTests(unittest.IsolatedAsyncioTestCase):
         # long timeout, so the export is still waiting when it is cancelled.
         relay = await relay_to(self.address, passing=2)
         try:
-            async with BACnetClient(
+            async with BACnetClient.bip(
                 interface="127.0.0.1", port=0, apdu_timeout_ms=10_000
             ) as client:
                 await client.add_device(DEVICE, relay_address(relay))
@@ -377,7 +377,7 @@ class ExportTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_failure_before_the_object_list_raises(self) -> None:
         relay = await relay_to(self.address, passing=1)
         try:
-            async with BACnetClient(
+            async with BACnetClient.bip(
                 interface="127.0.0.1", port=0, apdu_timeout_ms=300
             ) as client:
                 # Not in the discovery table.
@@ -397,7 +397,7 @@ class ExportTests(unittest.IsolatedAsyncioTestCase):
         relay = await relay_to(self.address, passing=5)
         relay.reject_whole_list = True
         try:
-            async with BACnetClient(
+            async with BACnetClient.bip(
                 interface="127.0.0.1", port=0, apdu_timeout_ms=300
             ) as client:
                 await client.add_device(DEVICE, relay_address(relay))
@@ -415,7 +415,7 @@ class ExportTests(unittest.IsolatedAsyncioTestCase):
 
 class RefusalTests(unittest.IsolatedAsyncioTestCase):
     async def test_options_are_refused_before_anything_is_sent(self) -> None:
-        async with BACnetClient(interface="127.0.0.1", port=0) as client:
+        async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
             with self.assertRaisesRegex(ValueError, "trend-log objects can't be exported"):
                 client.export_223_experimental(1, types=[ObjectType.TREND_LOG])
             with self.assertRaisesRegex(ValueError, "at least one object type"):
@@ -425,7 +425,7 @@ class RefusalTests(unittest.IsolatedAsyncioTestCase):
         server = lab()
         await server.start()
         try:
-            async with BACnetClient(
+            async with BACnetClient.bip(
                 interface="127.0.0.1", port=0, apdu_timeout_ms=2000
             ) as client:
                 await client.add_device(DEVICE, await server.local_address())

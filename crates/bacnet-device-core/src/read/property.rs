@@ -8,6 +8,7 @@ use bacnet_encoding::constructed::check_property_value;
 use bacnet_encoding::primitives::encode_property_value;
 use bacnet_encoding::sink::SinkEncodeError;
 use bacnet_objects::database::ObjectDatabase;
+use bacnet_objects::host::NetworkPorts;
 use bacnet_objects::property_metadata::{check_read_array_index, is_array_property};
 use bacnet_objects::traits::BACnetObject;
 use bacnet_services::read_property::{ReadPropertyAckRef, ReadPropertyRequest};
@@ -240,7 +241,7 @@ pub fn resolve_target(
     if oid.object_type() == ObjectType::NETWORK_PORT && oid.instance_number() == 4194303 {
         return scope
             .registered_port
-            .filter(|selected| Some(*selected) == db.registered_port_internal())
+            .filter(|selected| Some(*selected) == db.registered_port())
             .unwrap_or(*oid);
     }
     if is_device_wildcard(oid) {

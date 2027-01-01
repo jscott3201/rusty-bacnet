@@ -3,6 +3,7 @@
 use super::*;
 use crate::server::test_transport::TestTransport;
 use bacnet_objects::event_log::EventLogObject;
+use bacnet_objects::host::EventNumbers;
 use bacnet_objects::notification_class::NotificationClass;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_services::alarm_event::{ChangeOfValueChoice, NotificationParameters};

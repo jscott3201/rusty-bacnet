@@ -53,6 +53,7 @@ mod read_context;
 mod read_value;
 mod routed_target;
 mod rpm_wpm;
+mod sc_port_py;
 mod schedule;
 mod shed_level;
 mod tag_tree;
@@ -65,8 +66,10 @@ pub(crate) use access_rule::{access_rules_from_py, device_object_reference};
 pub(crate) use action_list::action_lists_from_py;
 pub use address::parse_address;
 pub(crate) use address::{PeerAddresses, parse_bip6_address};
-pub(crate) use audit::recipient as audit_recipient_from_py;
-pub(crate) use audit::{audit_log_query_request_from_py, audit_notification_request_from_py};
+pub(crate) use audit::{
+    audit_log_query_request_from_py, audit_notification_request_from_py,
+    operation_flags as audit_operation_flags, recipient as audit_recipient_from_py,
+};
 pub(crate) use audit_projection::{audit_log_query_ack_to_py, audit_log_record_to_py};
 pub(crate) use authentication_policy::authentication_policies_from_py;
 pub use bit_string::PyBitString;
@@ -91,6 +94,7 @@ pub(crate) use rpm_wpm::{
     PyDeviceWrite, PyPropertyWrite, PyReadAccessSpec, PyWriteAccessSpec, py_to_rpm_specs,
     py_to_wpm_specs, rpm_ack_to_py,
 };
+pub(crate) use sc_port_py::health_to_py;
 pub(crate) use schedule::{
     calendar_entries_from_py, date_range_from_py, special_events_from_py, weekly_schedule_from_py,
 };
@@ -115,57 +119,7 @@ pub(crate) fn not_picklable(object: &Bound<'_, PyAny>) -> PyErr {
 
 /// Register all type classes with the module.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    // Enum types — add class then populate constants from ALL_NAMED.
-    m.add_class::<PyObjectType>()?;
-    PyObjectType::register_constants(&m.getattr("ObjectType")?)?;
-
-    m.add_class::<PyPropertyIdentifier>()?;
-    PyPropertyIdentifier::register_constants(&m.getattr("PropertyIdentifier")?)?;
-
-    // EngineeringUnits, ErrorClass, ErrorCode, RejectReason and AbortReason
-    // are IntEnum classes (#1816).
     int_enums::register(m)?;
-
-    m.add_class::<PyAuditOperation>()?;
-    PyAuditOperation::register_constants(&m.getattr("AuditOperation")?)?;
-
-    m.add_class::<PyEnableDisable>()?;
-    PyEnableDisable::register_constants(&m.getattr("EnableDisable")?)?;
-
-    m.add_class::<PyReinitializedState>()?;
-    PyReinitializedState::register_constants(&m.getattr("ReinitializedState")?)?;
-
-    m.add_class::<PySegmentation>()?;
-    PySegmentation::register_constants(&m.getattr("Segmentation")?)?;
-
-    m.add_class::<PyLifeSafetyOperation>()?;
-    PyLifeSafetyOperation::register_constants(&m.getattr("LifeSafetyOperation")?)?;
-
-    m.add_class::<PyReliability>()?;
-    PyReliability::register_constants(&m.getattr("Reliability")?)?;
-
-    m.add_class::<PyEventState>()?;
-    PyEventState::register_constants(&m.getattr("EventState")?)?;
-
-    m.add_class::<PyAcknowledgmentFilter>()?;
-    PyAcknowledgmentFilter::register_constants(&m.getattr("AcknowledgmentFilter")?)?;
-
-    m.add_class::<PyEnrollmentSummaryEventStateFilter>()?;
-    PyEnrollmentSummaryEventStateFilter::register_constants(
-        &m.getattr("EnrollmentSummaryEventStateFilter")?,
-    )?;
-
-    m.add_class::<PyEventType>()?;
-    PyEventType::register_constants(&m.getattr("EventType")?)?;
-
-    m.add_class::<PyNotifyType>()?;
-    PyNotifyType::register_constants(&m.getattr("NotifyType")?)?;
-
-    m.add_class::<PyMessagePriority>()?;
-    PyMessagePriority::register_constants(&m.getattr("MessagePriority")?)?;
-
-    m.add_class::<PyVTClass>()?;
-    PyVTClass::register_constants(&m.getattr("VTClass")?)?;
 
     // Composite types
     m.add_class::<PyObjectIdentifier>()?;
@@ -176,6 +130,9 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyBitString>()?;
     m.add_function(wrap_pyfunction!(bit_string::enum_name, m)?)?;
     m.add_class::<PyBACnetTimeStamp>()?;
+    // A request's target behind a router, on `BACnetClient`'s typed calls
+    // (#2612, #2617).
+    m.add_class::<PyRoutedTarget>()?;
     m.add_class::<PyDiscoveredDevice>()?;
     m.add_class::<PyCovNotification>()?;
     m.add_class::<PyCovNotificationMultiple>()?;

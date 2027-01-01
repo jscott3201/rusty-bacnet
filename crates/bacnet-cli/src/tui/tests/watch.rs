@@ -6,7 +6,8 @@
 use std::time::Duration;
 
 use bacnet_device_core::write::local::LocalCommandSource;
-use bacnet_types::enums::{ObjectType, PropertyIdentifier};
+use bacnet_services::read_property::ReadPropertyRequest;
+use bacnet_types::enums::{ConfirmedServiceChoice, ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use insta::assert_snapshot;
 use ratatui::crossterm::event::KeyCode;
@@ -21,6 +22,7 @@ use crate::tui::worker::watch::WatchOptions;
 
 const LAB: u32 = 100;
 const LAB_MAC: [u8; 6] = [10, 0, 0, 100, 0xBA, 0xC0];
+const READ_PROPERTY: u8 = 12;
 const SUBSCRIBE_COV: u8 = 5;
 const SUBSCRIBE_COV_PROPERTY: u8 = 28;
 
@@ -149,8 +151,15 @@ async fn the_renewal_goes_before_the_lifetime_ends() {
         .filter(|(service, _)| *service == SUBSCRIBE_COV)
         .map(|(_, at)| at)
         .collect();
-    assert!(subscribes.len() >= 3, "{subscribes:?}");
-    for pair in subscribes.windows(2) {
+    // The first renewal has a time of its own within the first lifetime
+    // (#3241).
+    assert_eq!(subscribes.len(), 4, "{subscribes:?}");
+    let first = subscribes[1] - subscribes[0];
+    assert!(
+        first < Duration::from_secs(44),
+        "first renewed after {first:?}"
+    );
+    for pair in subscribes[1..].windows(2) {
         let gap = pair[1] - pair[0];
         assert!(
             // Renewed two 8 s request budgets early (#1791).
@@ -272,6 +281,55 @@ fn requests_in(
         .count()
 }
 
+/// Between `from`, when device 100 fell silent, and `to`, 300 s later, it is
+/// sent one small read after each wait (#3188): 2 s doubling to a minute,
+/// each taking its 2 s timeout more. Each fourth goes with all the client's
+/// attempts, four, as the device may have got slow, and the others once.
+///
+/// It still answers the hub's Who-Is, again and again. That cues a read of
+/// its restart time, with all the attempts, at a wait of its own: a minute
+/// after the first and two after the second, and none in between (#3233).
+/// Looked at from 40 s on, once the first of these is over.
+fn probed_alone(site: &Site, from: tokio::time::Instant, to: tokio::time::Instant) {
+    let from = from + Duration::from_secs(40);
+    let all = requests_in(site, 100, None, from, to);
+    let sent = site.hub.requests_to(&LAB_MAC);
+    let reads = sent
+        .into_iter()
+        .filter(|(service, _)| *service == READ_PROPERTY);
+    let bodies = site
+        .hub
+        .bodies_to(&LAB_MAC, ConfirmedServiceChoice::READ_PROPERTY);
+    // When each probe went, or each read of the restart time, and its frames:
+    // a retry follows after the timeout.
+    let mut probes: Vec<(tokio::time::Instant, usize)> = Vec::new();
+    let mut times = Vec::new();
+    for ((_, at), body) in reads.zip(bodies) {
+        if at < from || at >= to {
+            continue;
+        }
+        let property = ReadPropertyRequest::decode(&body)
+            .unwrap()
+            .property_identifier;
+        let these = match property {
+            PropertyIdentifier::TIME_OF_DEVICE_RESTART => &mut times,
+            _ => &mut probes,
+        };
+        match these.last_mut() {
+            Some((first, frames)) if at - *first == Duration::from_secs(2) * *frames as u32 => {
+                *frames += 1;
+            }
+            _ => these.push((at, 1)),
+        }
+    }
+    let frames = |these: &[(_, usize)]| these.iter().map(|(_, n)| *n).collect::<Vec<_>>();
+    let (sent, reads) = (frames(&probes), frames(&times));
+    assert_eq!(sent.iter().chain(&reads).sum::<usize>(), all, "no poll");
+    assert_eq!(sent, [4, 1, 1, 1, 4]);
+    assert_eq!(reads, [4, 4], "the restart time");
+    assert_eq!(times[1].0 - times[0].0, Duration::from_secs(120));
+}
+
 /// Four devices without COV: every row is polled by RPM, and over 30 s the
 /// requests stay within the cap of 2 a second, which binds: each device on
 /// its own would be polled about once a second.
@@ -333,7 +391,6 @@ async fn devices_without_cov_are_polled_within_the_rate_cap() {
 /// initial subscription adds its own first reads at the separate backoff.
 #[tokio::test(start_paused = true)]
 async fn a_silent_device_is_polled_with_a_growing_wait() {
-    const RPM: u8 = 14;
     let silent = Quirks {
         silent: true,
         ..Quirks::default()
@@ -349,15 +406,7 @@ async fn a_silent_device_is_polled_with_a_growing_wait() {
     let from = tokio::time::Instant::now();
     site.run_for(Duration::from_secs(300)).await;
     let to = tokio::time::Instant::now();
-    // Each poll is sent four times (three retries) before it times out.
-    let reads = requests_in(&site, 100, Some(RPM), from, to) / 4;
-    // Preserve the ten-poll ceiling, allowing the three first reads from
-    // subscription retries: waits 30, 60 and 120 s, each ending 8 s later.
-    // The next 240 s wait cannot finish within this 300 s observation.
-    assert!(
-        (4..=10 + 3).contains(&reads),
-        "{reads} read transactions in 300 s"
-    );
+    probed_alone(&site, from, to);
     let row = &site.app.watch.rows()[0];
     assert!(row.value.as_ref().unwrap().is_err(), "{:?}", row.value);
     site.stop().await;
@@ -403,8 +452,8 @@ async fn a_failed_renewal_subscribes_again() {
     command(&mut site, "watch 100 ai:2").await;
     settle(&mut site).await;
     assert_eq!(sources(&site), [Source::Cov { lifetime: 60 }]);
-    // Renewed 8 s early, at 52 s; four tries time out by 60 s.
-    site.run_for(Duration::from_secs(70)).await;
+    // The first renewal goes at 27 s (#3241); its four tries time out by 35 s.
+    site.run_for(Duration::from_secs(45)).await;
     let sources_now = sources(&site);
     let [Source::Polled(reason)] = sources_now.as_slice() else {
         panic!("{:?}", sources(&site));
@@ -501,3 +550,6 @@ mod initial_retry;
 
 #[path = "watch_flags.rs"]
 mod flags;
+
+#[path = "watch_restarts.rs"]
+mod restarts;

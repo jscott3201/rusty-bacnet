@@ -196,7 +196,8 @@ impl<'a> TagReader<'a> {
         let offset = self.pos;
         if offset >= data.len() {
             let inner = self.depth.checked_sub(1)?;
-            let open = self.open[inner];
+            // `depth` counts the frames in `open`, so its last one is there.
+            let open = *self.open.get(inner)?;
             let unclosed = TagTreeFault::Unclosed {
                 number: open.number,
             };
@@ -212,7 +213,10 @@ impl<'a> TagReader<'a> {
         };
         let depth = self.depth;
         let (end, item_depth) = if tag.is_closing {
-            let open = depth.checked_sub(1).map(|inner| self.open[inner].number);
+            let open = depth
+                .checked_sub(1)
+                .and_then(|inner| self.open.get(inner))
+                .map(|open| open.number);
             if open != Some(tag.number) {
                 let unmatched = TagTreeFault::UnmatchedClosing {
                     number: tag.number,
@@ -223,10 +227,12 @@ impl<'a> TagReader<'a> {
             self.depth -= 1;
             (after, self.depth)
         } else if tag.is_opening {
-            if depth == MAX_TAG_TREE_DEPTH {
+            // `depth` never passes the array's length, so the array has no
+            // slot exactly when the nesting is at its limit.
+            let Some(slot) = self.open.get_mut(depth) else {
                 return Some(Err(self.fault(TagTreeFault::TooDeep, offset)));
-            }
-            self.open[depth] = Open {
+            };
+            *slot = Open {
                 number: tag.number,
                 offset,
             };

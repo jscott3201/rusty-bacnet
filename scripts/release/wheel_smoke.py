@@ -69,16 +69,16 @@ async def round_trip(rb):
     pv, name = rb.PropertyIdentifier.PRESENT_VALUE, rb.PropertyIdentifier.OBJECT_NAME
     ai = rb.ObjectIdentifier(rb.ObjectType.ANALOG_INPUT, 1)
     av = rb.ObjectIdentifier(rb.ObjectType.ANALOG_VALUE, 2)
-    server = rb.BACnetServer(DEVICE, "Release smoke test", interface="127.0.0.1", port=0,
-                             broadcast_address="127.0.0.1")
+    server = rb.BACnetServer.bip(DEVICE, device_name="Release smoke test", interface="127.0.0.1", port=0,
+                                 broadcast_address="127.0.0.1")
     server.add_analog_input(1, "Zone temperature", units=62, present_value=22.5)
     server.add_analog_value(2, "Setpoint", units=62)
     await asyncio.wait_for(server.start(), 10)
     try:
         address = await asyncio.wait_for(server.local_address(), 10)
         print(f"server listening at {address}")
-        client = rb.BACnetClient(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
-                                 apdu_timeout_ms=3000)
+        client = rb.BACnetClient.bip(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
+                                     apdu_timeout_ms=3000)
         async with client:
             value = await asyncio.wait_for(client.read_property(address, ai, pv), 10)
             print(f"ReadProperty AI 1 present value: {value.value}")
@@ -88,7 +88,7 @@ async def round_trip(rb):
             results = await asyncio.wait_for(
                 client.read_property_multiple(address, [(ai, [(pv, None), (name, None)])]), 10)
             got = {r["property_id"]: r["value"] for r in results[0]["results"]}
-            print(f"ReadPropertyMultiple AI 1: {[(str(k), getattr(v, 'value', v)) for k, v in got.items()]}")
+            print(f"ReadPropertyMultiple AI 1: {[(repr(k), getattr(v, 'value', v)) for k, v in got.items()]}")
             if got.get(pv) is None or got[pv].value != 22.5 or got.get(name) is None \
                     or got[name].value != "Zone temperature":
                 raise SystemExit(f"ReadPropertyMultiple returned {results!r}")

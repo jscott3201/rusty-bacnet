@@ -81,10 +81,12 @@ fn expected_rows(kind: ObjectType) -> Vec<PropertyRow> {
 fn pics_elevator_property_metadata_is_exact() {
     let fresh: [FreshObject; 3] = [
         || {
-            (
-                Box::new(ElevatorGroupObject::new(7, "EG-7").unwrap()),
-                ObjectType::ELEVATOR_GROUP,
-            )
+            // A group of lifts, which lists all of Table 12-76 (#2961).
+            let mut group = ElevatorGroupObject::new(7, "EG-7").unwrap();
+            group
+                .add_member(ObjectIdentifier::new(ObjectType::LIFT, 1).unwrap())
+                .unwrap();
+            (Box::new(group), ObjectType::ELEVATOR_GROUP)
         },
         || {
             (

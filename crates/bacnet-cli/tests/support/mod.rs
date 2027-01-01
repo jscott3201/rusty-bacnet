@@ -10,6 +10,7 @@ use std::time::Duration;
 pub mod alarm;
 pub mod lab;
 pub mod paused;
+pub mod profile;
 pub mod relay;
 #[cfg(feature = "sc-tls")]
 pub mod sc;
@@ -19,11 +20,9 @@ pub mod unsent;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-pub async fn bounded<T>(future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(10), future)
-        .await
-        .expect("loopback test exceeded deadline")
-}
+// Not every test binary that takes this module awaits a bounded step.
+#[allow(unused_imports)]
+pub use bacnet_test_support::bounded;
 
 /// Create the future `make` returns, in a frame of its own, and move it to
 /// the heap, as the CLI's own `heap::boxed` does (#2656). A debug build
@@ -38,9 +37,12 @@ pub struct Files(pub PathBuf);
 
 impl Files {
     pub fn new() -> Self {
+        // Each test file has its own copy of this module and so of `NEXT`:
+        // the module's name keeps two copies in one process apart.
         let path = std::env::temp_dir().join(format!(
-            "cli-sc-required-ca-{}-{}",
+            "cli-sc-required-ca-{}-{}-{}",
             std::process::id(),
+            module_path!().replace("::", "-"),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         // Owner-only where the OS has Unix modes.

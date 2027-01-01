@@ -16,8 +16,8 @@ def present_value(notification):
 
 class CovRedeliveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_cancelled_wait_for_loses_no_notification(self):
-        server = BACnetServer(503_858, interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1")
+        server = BACnetServer.bip(503_858, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1")
         server.add_analog_input(1, "Redelivered COV", present_value=10.0)
         target = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
         await server.start()
@@ -25,8 +25,8 @@ class CovRedeliveryTests(unittest.IsolatedAsyncioTestCase):
         async def stop_server():
             await server.stop()
         self.addAsyncCleanup(stop_server)
-        async with BACnetClient(interface="127.0.0.1", port=0,
-                                broadcast_address="127.0.0.1", apdu_timeout_ms=2000) as client:
+        async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                    broadcast_address="127.0.0.1", apdu_timeout_ms=2000) as client:
             iterator = await client.cov_notifications()
             address = await server.local_address()
             await client.subscribe_cov(address, 1, target, confirmed=False, lifetime=60)

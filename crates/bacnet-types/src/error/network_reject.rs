@@ -6,6 +6,7 @@ use bacnet_npdu::{Mac, RejectMessageReason};
 
 use crate::data_link::DataLink;
 use crate::enums::ErrorCode;
+use crate::mac_text::{MacText, StationText};
 
 /// A router's reject (Reject-Message-To-Network) of a confirmed request: a
 /// router on the way would not pass it on toward the station's network
@@ -21,7 +22,9 @@ use crate::enums::ErrorCode;
 ///
 /// It displays the router in its link's own address form (`10.0.0.1:47808`
 /// on BACnet/IP, `mstp:5`, `bip6:0x0004D2`, colon-separated hex on
-/// BACnet/SC), the router farther along that sent it when it came through
+/// BACnet/SC; `0x` and hex on a link the transport doesn't name, since no
+/// MAC length says which host it is), the router farther along that sent
+/// it when it came through
 /// this one, the network, the reason by name in lower case with hyphens
 /// beside its number, and whether the device can have received the request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,18 +45,34 @@ pub struct NetworkReject {
     /// [`router`](Self::router) from farther along: the network and MAC its
     /// NPDU named as its source. `None` when `router` sent it itself.
     pub refused_by: Option<(u16, Mac)>,
-    /// Whether the request had sent one frame when the reject came, so the
-    /// reject was for that frame and the device never received the
-    /// request. `false` after a retry or a segment went before it: an
-    /// earlier attempt may have reached the device, and a write may have
+    /// Whether the reject was for the one frame the request had sent, so
+    /// the device never received the request. `false` after a retry or a
+    /// segment: an earlier one may have reached the device. `false` also
+    /// after one frame while the reject may have been for an earlier
+    /// request to the same network through the same router (#3240), or for
+    /// another frame the client sent there, such as the acknowledgment of a
+    /// notification, an unconfirmed request or a Segment-ACK (#3244): a
+    /// reject names no request, so one for any of them can end this one.
+    /// Then the device may have received the request, and a write may have
     /// taken effect.
+    ///
+    /// A client that takes confirmed notifications, of COV or of events,
+    /// from behind that router acknowledges them all the time, so nearly
+    /// every request refused there is `false`. That is no fault: the reject
+    /// may have been for an acknowledgment. A watch of `bacnet-ops` doesn't
+    /// cause it, however many points it has: it subscribes for unconfirmed
+    /// notifications, which nobody acknowledges.
+    ///
+    /// It is always `false` for a client on a node with a server: the server
+    /// sends its replies and notifications over the same link, where the
+    /// client can't see them, and the reject may have been for one.
     pub single_frame: bool,
 }
 
 impl NetworkReject {
     /// The reject the router at `router` on `link` sent for `network`,
-    /// from that router itself, after more than one frame: the device may
-    /// have received the request ([`Self::after_one_frame`] says otherwise).
+    /// from that router itself. The device may have received the request
+    /// ([`Self::after_one_frame`] says otherwise).
     pub const fn new(
         router: Mac,
         link: Option<DataLink>,
@@ -78,7 +97,8 @@ impl NetworkReject {
         self
     }
 
-    /// This reject, for the one frame the request sent.
+    /// This reject, for the one frame the request sent, and for no other
+    /// frame of the client's: the device never received it.
     #[must_use]
     pub const fn after_one_frame(mut self) -> Self {
         self.single_frame = true;
@@ -86,21 +106,19 @@ impl NetworkReject {
     }
 
     /// The router in its link's own address form, as [`NetworkReject`]
-    /// displays it and the tools' address arguments read it back.
+    /// displays it and the tools' address arguments read it back; `0x` and
+    /// hex when [`link`](Self::link) is `None` or the loopback
+    /// ([`MacText::new`]).
     pub fn router(&self) -> impl fmt::Display + '_ {
-        RouterText {
-            mac: self.router.as_slice(),
-            link: self.link,
-        }
+        MacText::new(self.link, self.router.as_slice())
     }
 
     /// The router farther along that sent the reject, as `5:0x0A` (its
     /// network and MAC), when it came through [`router`](Self::router).
     pub fn refused_by(&self) -> Option<impl fmt::Display + '_> {
-        self.refused_by.as_ref().map(|(network, mac)| Station {
-            network: *network,
-            mac: mac.as_slice(),
-        })
+        self.refused_by
+            .as_ref()
+            .map(|(network, mac)| StationText::new(*network, mac.as_slice()))
     }
 
     /// What the reject says, without whether the device can have received
@@ -134,7 +152,7 @@ impl fmt::Display for NetworkReject {
         f.write_str(if self.single_frame {
             "the request never reached the device"
         } else {
-            "an earlier attempt may have reached the device"
+            "the request may have reached the device"
         })
     }
 }
@@ -190,59 +208,4 @@ impl fmt::Display for What<'_> {
         }
         write!(f, "reason {})", reject.reason.to_raw())
     }
-}
-
-/// A station on a network, as the target grammar writes one: `5:0x0A`.
-struct Station<'a> {
-    network: u16,
-    mac: &'a [u8],
-}
-
-impl fmt::Display for Station<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:0x", self.network)?;
-        self.mac
-            .iter()
-            .try_for_each(|octet| write!(f, "{octet:02X}"))
-    }
-}
-
-/// A router MAC in the form the tools write an address on its link: as
-/// `bacnet_ops`' address style for the link has it, `ip:port` for six
-/// octets unless the link is BACnet/SC or B/IPv6 or MS/TP, `bip6:0x...` for
-/// a B/IPv6 VMAC, `mstp:N` for an MS/TP station, and colon-separated hex
-/// otherwise.
-struct RouterText<'a> {
-    mac: &'a [u8],
-    link: Option<DataLink>,
-}
-
-impl fmt::Display for RouterText<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match (self.link, self.mac) {
-            (Some(DataLink::Mstp), [station]) => write!(f, "mstp:{station}"),
-            (Some(DataLink::Bip6), [high, middle, low]) => {
-                write!(
-                    f,
-                    "bip6:{}",
-                    crate::bip6_vmac::VmacHex([*high, *middle, *low])
-                )
-            }
-            (Some(DataLink::Mstp | DataLink::Bip6 | DataLink::Sc), _) => hex(f, self.mac),
-            (_, [a, b, c, d, high, low]) => {
-                write!(f, "{a}.{b}.{c}.{d}:{}", u16::from_be_bytes([*high, *low]))
-            }
-            _ => hex(f, self.mac),
-        }
-    }
-}
-
-fn hex(f: &mut fmt::Formatter<'_>, mac: &[u8]) -> fmt::Result {
-    for (i, octet) in mac.iter().enumerate() {
-        if i > 0 {
-            f.write_str(":")?;
-        }
-        write!(f, "{octet:02x}")?;
-    }
-    Ok(())
 }

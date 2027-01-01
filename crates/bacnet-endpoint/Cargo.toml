@@ -9,6 +9,8 @@ description = "BACnet endpoint that owns one transport and runs client and serve
 keywords = ["bacnet", "building-automation", "client", "server", "async"]
 categories = ["network-programming"]
 readme = "README.md"
+# The integration tests are one binary, tests/all.rs (docs/ci.md, "Test binaries").
+autotests = false
 
 [package.metadata.docs.rs]
 no-default-features = true
@@ -50,6 +52,8 @@ bacnet-client = { workspace = true, features = ["test-support"] }
 # The control-writer count, to tell a control's queued write from the
 # server's own tasks' (#2507).
 bacnet-server = { workspace = true, features = ["test-support"] }
+# The count of held leases, for the node's hold tests (#3024).
+bacnet-endpoint-core = { workspace = true, features = ["test-support"] }
 # The local-write sources the tests hand the server, and the I-Am a Device
 # builds (#2617).
 bacnet-device-core = { workspace = true, features = ["std"] }
@@ -59,17 +63,32 @@ bacnet-device-core = { workspace = true, features = ["std"] }
 bacnet-transport = { workspace = true, features = ["ipv6", "test-support"] }
 # A router known at once, for tests of sends through one (#2831).
 bacnet-network = { workspace = true, features = ["test-support"] }
+# A claim token for the forwarding test's `tell_claim` row (#2882).
+bacnet-objects = { workspace = true, features = ["test-support"] }
 socket2.workspace = true
 tokio-tungstenite.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "test-util", "net"] }
-# The tests' certificates (#2917).
+# The tests' certificates, deadlines and waits (#2917).
 bacnet-test-pki.workspace = true
+bacnet-test-support.workspace = true
 futures-util.workspace = true
 tokio-rustls.workspace = true
 # The instants the forwarding probe and intrinsic tests pass to event
 # reporting (#2303).
 bacnet-time.workspace = true
 rustls.workspace = true
+
+# The node's SC port store runs wherever a hub link can name a port: with
+# the transport's `sc-tls` alone too, which another crate can turn on
+# without this crate's (#2852). So its test is a binary of its own.
+[[test]]
+name = "sc_port_store"
+path = "tests/sc_port_store.rs"
+required-features = ["bacnet-transport/sc-tls"]
+
+[[test]]
+name = "all"
+path = "tests/all.rs"
 
 [lints]
 workspace = true

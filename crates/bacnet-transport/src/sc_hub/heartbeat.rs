@@ -178,7 +178,7 @@ pub(super) async fn send_request(
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &hb);
-    let frame = Message::Binary(buf.to_vec().into());
+    let frame = Message::Binary(buf.freeze());
     // Encode first; publish atomically before any externally observable send.
     let Some(attempt) = reserve(clients, candidate, message_id, io).await else {
         return;
@@ -263,6 +263,14 @@ fn retire_locked(
         }
     }
     let mut client = map.remove(&attempt.vmac)?;
+    if let Some(record) = &mut client.record {
+        use super::port_records as port;
+        record.fail(match reason {
+            Retirement::AckTimeout => port::HEARTBEAT_TIMEOUT,
+            Retirement::SendFailed => port::HEARTBEAT_SEND_FAILED,
+            Retirement::GenerationExhausted => port::HEARTBEAT_EXHAUSTED,
+        });
+    }
     super::outcomes::increment(&outcomes.heartbeat_retirements);
     client.heartbeat.pending = None;
     client.closed.store(true, Ordering::Release);

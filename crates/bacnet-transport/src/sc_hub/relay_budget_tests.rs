@@ -72,7 +72,7 @@ async fn broadcast_budget(function: u8) {
     tokio::time::advance(budget - Duration::from_millis(1)).await;
     assert_eq!(source.deadline.received.load(Ordering::Acquire), 2);
     tokio::time::advance(Duration::from_millis(2)).await;
-    until(|| source.deadline.received.load(Ordering::Acquire) == 3).await;
+    until!(|| source.deadline.received.load(Ordering::Acquire) == 3).await;
     assert_eq!(
         recv(&mut source).await,
         [0, 0, 0x55, 0x66, 8, 1, 0, 0, 7, 0, 7]
@@ -142,12 +142,12 @@ async fn forwarded_result_budget_releases_source_without_replay_or_retirement() 
         raw(0, 23, None, Some([0x43; 6]), 0, &[2, 0]),
     ))
     .await;
-    until(|| source.deadline.received.load(Ordering::Acquire) == 2).await;
+    until!(|| source.deadline.received.load(Ordering::Acquire) == 2).await;
     poll_io(send(&mut source, vec![8, 0, 0x55, 0x66, 0x42])).await;
     tokio::time::advance(budget - Duration::from_millis(1)).await;
     assert_eq!(source.deadline.received.load(Ordering::Acquire), 2);
     tokio::time::advance(Duration::from_millis(2)).await;
-    until(|| source.deadline.received.load(Ordering::Acquire) == 3).await;
+    until!(|| source.deadline.received.load(Ordering::Acquire) == 3).await;
     assert_eq!(
         recv(&mut source).await,
         [0, 0, 0x55, 0x66, 8, 1, 0, 0, 7, 0, 7]
@@ -269,8 +269,8 @@ async fn concurrent_tls_peer_close_wave_reclaims_capacity_and_joins_shutdown() {
         },
     )))
     .await;
-    until(|| hub.active.load(Ordering::Acquire) == 0).await;
-    until(|| hub.hub.tasks.len() == 1).await; // only the Hub probe worker remains
+    until!(|| hub.active.load(Ordering::Acquire) == 0).await;
+    until!(|| hub.hub.tasks.len() == 1).await; // only the Hub probe worker remains
     assert!(hub.clients.lock().await.is_empty());
     assert!(sockets.iter().all(|s| s.upgrade().is_none()));
     let mut recovery = tls.websocket(hub.address).await;

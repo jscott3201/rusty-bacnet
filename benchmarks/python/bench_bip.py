@@ -49,10 +49,9 @@ MAX_CONCURRENCY_CLIENTS = 4
 
 @pytest_asyncio.fixture(scope="module")
 async def bip_server():
-    server = BACnetServer(
-        1000, "BenchServer", "127.0.0.1",
-        PORT_BIP_SERVER_RUST, "127.0.0.255", "bip",
-    )
+    server = BACnetServer.bip(
+        1000, device_name="BenchServer", interface="127.0.0.1",
+        port=PORT_BIP_SERVER_RUST, broadcast_address="127.0.0.255", )
     populate_server(server)
     await server.start()
     yield server
@@ -61,7 +60,7 @@ async def bip_server():
 
 @pytest_asyncio.fixture(scope="module")
 async def bip_client(bip_server):
-    client = BACnetClient("127.0.0.1", 47820, "127.0.0.255", 3000, "bip")
+    client = BACnetClient.bip(interface="127.0.0.1", port=47820, broadcast_address="127.0.0.255", apdu_timeout_ms=3000)
     await client.__aenter__()
     await client.read_property(SERVER_ADDR, AI_0, PV)
     yield client
@@ -73,9 +72,8 @@ async def bip_clients(bip_server):
     """Several clients, each its own peer to the server."""
     clients = []
     for i in range(MAX_CONCURRENCY_CLIENTS):
-        client = BACnetClient(
-            "127.0.0.1", PORT_CONCURRENCY_CLIENTS + i, "127.0.0.255", 3000, "bip",
-        )
+        client = BACnetClient.bip(
+            interface="127.0.0.1", port=PORT_CONCURRENCY_CLIENTS + i, broadcast_address="127.0.0.255", apdu_timeout_ms=3000, )
         await client.__aenter__()
         await client.read_property(SERVER_ADDR, AI_0, PV)
         clients.append(client)

@@ -72,7 +72,7 @@ async fn still_routed(site: &Site) {
 /// no routed row, and the client does not take the number.
 #[tokio::test(start_paused = true)]
 async fn an_unasked_number_folds_no_routed_row() {
-    let mut site = holding_a_routed_device().await;
+    let site = holding_a_routed_device().await;
     inject(&site.inbound, &number(REMOTE_NETWORK, 1), true).await;
     tokio::time::sleep(PAST_THE_WINDOW).await;
     assert_eq!(site.client.network_number(), None);
@@ -85,7 +85,7 @@ async fn an_unasked_number_folds_no_routed_row() {
 /// this link cannot answer it; the router's relayed answer completes it.
 #[tokio::test(start_paused = true)]
 async fn requests_to_a_routed_device_still_go_through_its_router() {
-    let mut site = holding_a_routed_device().await;
+    let site = holding_a_routed_device().await;
     inject(&site.inbound, &number(REMOTE_NETWORK, 1), true).await;
     tokio::time::sleep(PAST_THE_WINDOW).await;
     site.sent.take();
@@ -143,7 +143,7 @@ async fn requests_to_a_routed_device_still_go_through_its_router() {
 #[tokio::test(start_paused = true)]
 async fn answers_that_disagree_decide_nothing_and_are_counted() {
     for known in [false, true] {
-        let mut site = holding_a_routed_device().await;
+        let site = holding_a_routed_device().await;
         if known {
             taught(&site).await;
         }
@@ -169,7 +169,7 @@ async fn answers_that_disagree_decide_nothing_and_are_counted() {
 /// decides.
 #[tokio::test(start_paused = true)]
 async fn repeated_announcements_ask_once_per_hold() {
-    let mut site = holding_a_routed_device().await;
+    let site = holding_a_routed_device().await;
     // Each a second for three and a half minutes: questions at 0, 60 and
     // 180 seconds.
     for _ in 0..210 {
@@ -192,7 +192,7 @@ async fn repeated_announcements_ask_once_per_hold() {
 /// router check finds no router.
 #[tokio::test(start_paused = true)]
 async fn a_station_answering_the_question_alone_still_decides() {
-    let mut site = holding_a_routed_device().await;
+    let site = holding_a_routed_device().await;
     for _ in 0..2 {
         inject(&site.inbound, &number(REMOTE_NETWORK, 1), true).await;
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -224,7 +224,7 @@ async fn taught(site: &Site) {
 #[tokio::test(start_paused = true)]
 async fn an_unasked_number_does_not_replace_a_learned_one() {
     for forged in [THIS_NETWORK + 1, REMOTE_NETWORK] {
-        let mut site = holding_a_routed_device().await;
+        let site = holding_a_routed_device().await;
         taught(&site).await;
         inject(&site.inbound, &number(forged, 1), true).await;
         tokio::time::sleep(PAST_THE_WINDOW).await;
@@ -242,7 +242,7 @@ async fn an_unasked_number_does_not_replace_a_learned_one() {
 /// routing there.
 #[tokio::test(start_paused = true)]
 async fn a_routers_announcement_is_asked_about_and_taken() {
-    let mut site = open_site(true).await;
+    let site = open_site(true).await;
     broadcast_from(&site.inbound, &number(THIS_NETWORK, 1), &ROUTER).await;
     tokio::time::sleep(Duration::from_millis(10)).await;
     assert_eq!(site.client.network_number(), None, "not taken unasked");

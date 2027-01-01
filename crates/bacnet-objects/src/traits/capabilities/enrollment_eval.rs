@@ -21,9 +21,9 @@ use crate::event_enrollment::{
 ///
 /// None of this is a BACnet property, so it bypasses the network property
 /// model: the pending countdown, the CHANGE_OF_VALUE baseline and the last
-/// OFFNORMAL value are local matters (Clause 13.3). Not public API yet
-/// (#2179).
-#[doc(hidden)]
+/// OFFNORMAL value are local matters (Clause 13.3). This is the stack's own
+/// capability, in [`host`](crate::host) (#2929): an application's own type
+/// doesn't lend it.
 pub trait EnrollmentEval {
     /// Snapshot the evaluation state: the pending (delayed) transition, the
     /// CHANGE_OF_VALUE baseline (Clause 13.3.3) and the monitored value

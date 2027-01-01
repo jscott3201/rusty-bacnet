@@ -6,6 +6,7 @@ use crate::coordinator::{
     AdmissionOutcome, CanonicalPeer, LeaseHolder, LeaseMetadata, OutboundTransactionCoordinator,
     TerminalPolicy,
 };
+use crate::host::ClientSeatParts;
 use crate::seat::{ClientSeat, SeatRoles};
 use bacnet_types::enums::ConfirmedServiceChoice;
 
@@ -67,7 +68,7 @@ fn requester(peer: &[u8]) -> LeaseMetadata {
 
 /// Nothing is queued for the seat or for either of the endpoint's queues.
 fn assert_quiet(seated: &mut Seated) {
-    assert!(seated.seat.apdus.try_recv().is_err());
+    assert!(seated.seat.0.apdus.try_recv().is_err());
     assert!(seated.ingress.inbound_requests.try_recv().is_err());
     assert!(seated.ingress.terminal_or_segment.try_recv().is_err());
     assert!(seated.ingress.policy_outcomes.try_recv().is_err());
@@ -79,7 +80,7 @@ async fn an_unconfirmed_request_reaches_the_server_and_a_copy_reaches_the_seat()
     let _reply = inject_expecting_reply(&seated.link, WHO_IS).await;
 
     let served = receive(&mut seated.ingress.inbound_requests).await;
-    let copy = receive(&mut seated.seat.apdus).await;
+    let copy = receive(&mut seated.seat.0.apdus).await;
     assert_eq!(served.apdu.as_ref(), WHO_IS);
     assert_eq!(copy.apdu.as_ref(), WHO_IS);
     assert_eq!(copy.source_mac.as_slice(), PEER);
@@ -110,7 +111,7 @@ async fn beside_a_server_only_its_own_notifications_are_the_seats() {
     // segmented or not.
     for apdu in [COV_NOTIFICATION, SEGMENTED_COV_NOTIFICATION] {
         let _reply = inject_expecting_reply(&seated.link, apdu).await;
-        let received = receive(&mut seated.seat.apdus).await;
+        let received = receive(&mut seated.seat.0.apdus).await;
         assert_eq!(received.apdu.as_ref(), apdu);
         assert!(received.reply_tx.is_some());
         assert_quiet(&mut seated);
@@ -120,7 +121,7 @@ async fn beside_a_server_only_its_own_notifications_are_the_seats() {
     // hears a copy.
     let _reply = inject_expecting_reply(&seated.link, EVENT_NOTIFICATION).await;
     let served = receive(&mut seated.ingress.inbound_requests).await;
-    let copy = receive(&mut seated.seat.apdus).await;
+    let copy = receive(&mut seated.seat.0.apdus).await;
     assert_eq!(served.apdu.as_ref(), EVENT_NOTIFICATION);
     assert!(served.reply_tx.is_some());
     assert_eq!(copy.apdu.as_ref(), EVENT_NOTIFICATION);
@@ -141,7 +142,7 @@ async fn with_no_server_every_confirmed_request_is_the_seats() {
     let mut seated = seated(false, 8).await;
     for apdu in [READ_PROPERTY, COV_NOTIFICATION, EVENT_NOTIFICATION] {
         let _reply = inject_expecting_reply(&seated.link, apdu).await;
-        let received = receive(&mut seated.seat.apdus).await;
+        let received = receive(&mut seated.seat.0.apdus).await;
         assert_eq!(received.apdu.as_ref(), apdu);
         assert!(received.reply_tx.is_some());
         assert_quiet(&mut seated);
@@ -187,7 +188,7 @@ async fn an_answer_goes_to_the_role_that_holds_its_lease_and_nothing_is_claimed(
     ];
     for apdu in answers {
         inject(&seated.link, apdu).await;
-        assert_eq!(receive(&mut seated.seat.apdus).await.apdu.as_ref(), apdu);
+        assert_eq!(receive(&mut seated.seat.0.apdus).await.apdu.as_ref(), apdu);
         assert_quiet(&mut seated);
     }
     // The lookup claimed nothing: the client's own admission still does.
@@ -214,7 +215,7 @@ async fn an_answer_goes_to_the_role_that_holds_its_lease_and_nothing_is_claimed(
             apdu
         );
         if apdu[0] == 0x70 {
-            let copy = receive(&mut seated.seat.apdus).await;
+            let copy = receive(&mut seated.seat.0.apdus).await;
             assert_eq!(copy.apdu.as_ref(), apdu);
             assert!(copy.direct_response.is_none() && copy.router_response.is_none());
         }
@@ -265,7 +266,7 @@ async fn a_routed_answer_finds_its_lease_by_the_source_network() {
     received.npdu = buffer.freeze();
     seated.link.sender.send(received).await.unwrap();
 
-    assert_eq!(receive(&mut seated.seat.apdus).await.apdu.as_ref(), apdu);
+    assert_eq!(receive(&mut seated.seat.0.apdus).await.apdu.as_ref(), apdu);
     assert_quiet(&mut seated);
 }
 
@@ -313,7 +314,7 @@ async fn the_seat_takes_answers_before_notifications_before_copies() {
     let counters = seated.endpoint.client_seat_counters();
     assert_eq!((counters.apdus, counters.full_drops), (8, 8));
 
-    let queued: Vec<Bytes> = std::iter::from_fn(|| seated.seat.apdus.try_recv().ok())
+    let queued: Vec<Bytes> = std::iter::from_fn(|| seated.seat.0.apdus.try_recv().ok())
         .map(|received| received.apdu)
         .collect();
     assert!(queued[..4].iter().all(|apdu| apdu.as_ref() == WHO_IS));
@@ -366,7 +367,7 @@ async fn the_seats_tiers_at_small_capacities() {
         receive(&mut seated.ingress.policy_outcomes).await;
 
         let mut taken = [0; 3];
-        while let Ok(received) = seated.seat.apdus.try_recv() {
+        while let Ok(received) = seated.seat.0.apdus.try_recv() {
             let tier = match received.apdu[0] >> 4 {
                 1 => 0,
                 0 => 1,
@@ -399,7 +400,7 @@ async fn confirmed_requests_leave_a_serverless_seat_room_for_the_clients_answers
     let counters = seated.endpoint.client_seat_counters();
     assert_eq!((counters.apdus, counters.full_drops), (7, 4));
     let queued: Vec<ReceivedApdu> =
-        std::iter::from_fn(|| seated.seat.apdus.try_recv().ok()).collect();
+        std::iter::from_fn(|| seated.seat.0.apdus.try_recv().ok()).collect();
     assert!(queued[..6].iter().all(|r| r.apdu.as_ref() == READ_PROPERTY));
     assert_eq!(queued[6].apdu.as_ref(), answer);
     // The four dropped requests' reply senders were released, never handed
@@ -465,8 +466,11 @@ async fn a_client_that_stops_reading_is_skipped_and_counted() {
     let counters = seated.endpoint.client_seat_counters();
     assert_eq!((counters.apdus, counters.full_drops), (1, 6));
     // Only the one that fit is the client's.
-    assert_eq!(receive(&mut seated.seat.apdus).await.apdu.as_ref(), WHO_IS);
-    assert!(seated.seat.apdus.try_recv().is_err());
+    assert_eq!(
+        receive(&mut seated.seat.0.apdus).await.apdu.as_ref(),
+        WHO_IS
+    );
+    assert!(seated.seat.0.apdus.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -498,7 +502,7 @@ async fn one_client_at_a_time_and_a_seat_whose_client_is_gone_takes_nothing() {
         .unwrap();
     inject(&link, COV_NOTIFICATION).await;
     assert_eq!(
-        receive(&mut again.apdus).await.apdu.as_ref(),
+        receive(&mut again.0.apdus).await.apdu.as_ref(),
         COV_NOTIFICATION
     );
     assert!(matches!(
@@ -522,7 +526,7 @@ fn router_announcement() -> ReceivedNpdu {
 #[tokio::test]
 async fn network_controls_reach_the_seat_on_a_link_with_no_number_owner() {
     let mut seated = seated(true, 8).await;
-    assert!(seated.ingress.network_controls.is_none());
+    assert!(seated.ingress.link.network_controls.is_none());
     seated
         .link
         .sender
@@ -530,7 +534,7 @@ async fn network_controls_reach_the_seat_on_a_link_with_no_number_owner() {
         .await
         .unwrap();
 
-    let control = receive(&mut seated.seat.controls).await;
+    let control = receive(&mut seated.seat.0.controls).await;
     assert_eq!(control.source_mac.as_slice(), PEER);
     assert_eq!(control.npdu.payload.as_ref(), [0x00, 0x07]);
     assert_quiet(&mut seated);
@@ -557,7 +561,11 @@ async fn number_controls_reach_the_number_owner_and_every_control_the_seat() {
         .build();
     let mut endpoint = EndpointIngress::new(transport, 8);
     let mut ingress = endpoint.start().await.unwrap();
-    let mut owner = ingress.network_controls.take().expect("a Number owner");
+    let mut owner = ingress
+        .link
+        .network_controls
+        .take()
+        .expect("a Number owner");
     let question = NumberControl::WhatIs { broadcast: false };
     // Before any seat, and with one whose client reads nothing, the owner
     // gets every Number control.
@@ -574,11 +582,11 @@ async fn number_controls_reach_the_number_owner_and_every_control_the_seat() {
         sender.send(number_question()).await.unwrap();
         assert_eq!(receive(&mut owner).await.control, question);
     }
-    assert_eq!(receive(&mut seat.controls).await.ingress_sequence, 2);
+    assert_eq!(receive(&mut seat.0.controls).await.ingress_sequence, 2);
     assert_eq!(endpoint.client_seat_counters().control_full_drops, 1);
     // A router's announcement is no Number control: the seat's alone.
     sender.send(router_announcement()).await.unwrap();
-    assert_eq!(receive(&mut seat.controls).await.ingress_sequence, 3);
+    assert_eq!(receive(&mut seat.0.controls).await.ingress_sequence, 3);
     sender.send(number_question()).await.unwrap();
     assert_eq!(receive(&mut owner).await.control, question);
     assert!(owner.try_recv().is_err());
@@ -597,8 +605,12 @@ async fn a_number_control_the_owners_full_queue_turns_away_is_counted() {
         .build();
     let mut endpoint = EndpointIngress::new(transport, 8);
     let mut ingress = endpoint.start().await.unwrap();
-    let mut owner = ingress.network_controls.take().expect("a Number owner");
-    let slot = ingress.egress.local_network_number().clone();
+    let mut owner = ingress
+        .link
+        .network_controls
+        .take()
+        .expect("a Number owner");
+    let slot = ingress.link.egress.local_network_number().clone();
     // One more than the owner's queue holds, sent while nothing reads it. A
     // Who-Is behind them shows ingress has passed them all.
     assert_eq!(slot.losses(), 0);
@@ -619,12 +631,12 @@ async fn stop_ends_the_seat_and_waits_for_the_tasks_that_hold_the_layer() {
         seat,
         ..
     } = seated(true, 8).await;
-    let ClientSeat {
+    let ClientSeatParts {
         network,
         mut apdus,
         holds,
         ..
-    } = seat;
+    } = seat.into_parts();
     // A client's task: it keeps the layer and a hold until its queue closes,
     // and lets go of the layer first.
     let hold = holds.hold().expect("a hold while the endpoint runs");
@@ -658,7 +670,7 @@ async fn stop_aborts_a_seated_clients_task_that_would_never_end_by_itself() {
         seat,
         ..
     } = seated(true, 8).await;
-    let ClientSeat { network, holds, .. } = seat;
+    let ClientSeatParts { network, holds, .. } = seat.into_parts();
     // A client's task stuck in the middle of a turn: it holds the layer and
     // never looks at its queue again. The client named it to the endpoint.
     let hold = holds.hold().unwrap();
@@ -688,7 +700,7 @@ async fn a_dropped_client_frees_the_seat_before_its_tasks_have_ended() {
     // until the runtime next runs it; the client itself is what `alive`
     // stands for.
     let alive: Arc<dyn std::any::Any + Send + Sync> = Arc::new(());
-    seat.holds.alive_while(Arc::downgrade(&alive));
+    seat.0.holds.alive_while(Arc::downgrade(&alive));
     let again = |endpoint: &EndpointIngress<TestTransport>| {
         endpoint.client_seat(Arc::clone(&coordinator), SeatRoles::new(true), 8)
     };
@@ -726,7 +738,7 @@ async fn one_stop_stops_the_link_while_a_seat_still_keeps_the_layer() {
         ClassifierExit::Cancelled
     ));
     assert_eq!(link.stops(), 1);
-    assert!(seat.holds.hold().is_none());
+    assert!(seat.0.holds.hold().is_none());
     assert!(matches!(
         endpoint.client_seat(coordinator, SeatRoles::new(true), 8),
         Err(Error::State(error::Lifecycle::Closed, _))
@@ -735,12 +747,13 @@ async fn one_stop_stops_the_link_while_a_seat_still_keeps_the_layer() {
     // or straight to its transport, fails as a stopped link's send does.
     let sent = link.counters.sent().len();
     let through_layer = seat
+        .0
         .network
         .broadcast_apdu(WHO_IS, false, NetworkPriority::Normal)
         .await
         .unwrap_err();
     assert!(is_stopped(&through_layer), "{through_layer}");
-    let direct = seat.network.transport().send_broadcast(WHO_IS).await;
+    let direct = seat.0.network.transport().send_broadcast(WHO_IS).await;
     assert!(is_stopped(&direct.unwrap_err()));
     assert_eq!(link.counters.sent().len(), sent, "nothing reached the link");
     // Dropping the seat afterwards changes nothing.

@@ -1,7 +1,7 @@
 //! The one `TransportPort` double the workspace's tests share (#904, #2557).
 //!
-//! Test support, behind the `test-support` feature and hidden from the
-//! documentation: it is not a stable surface, and nothing outside a
+//! Test support, built only for this crate's tests and with the
+//! `test-support` feature: it is not a stable surface, and nothing outside a
 //! `dev-dependencies` table may enable the feature.
 //!
 //! `BACnetServer<T>`, `NetworkLayer<T>` and `BACnetRouter` are generic over
@@ -22,8 +22,9 @@
 //! takes any `TransportPort` (a real link, a double, another `TestTransport`)
 //! behind an object-safe adapter, so the type stays concrete. The inner
 //! transport answers whatever the test does not set, rule by rule, runs
-//! `start`, `stop` and `abort`, and takes the unicasts and broadcasts sent
-//! under [`SendMode::Forward`].
+//! `start`, `stop` and `abort`, says whether its link was closed on purpose
+//! where its receive queue is the one handed out, and takes the unicasts
+//! and broadcasts sent under [`SendMode::Forward`].
 //!
 //! Every send runs this pipeline, unless the transport has stopped: from a
 //! stop's return, or an abort, to the next start every send fails at once
@@ -222,6 +223,8 @@ pub struct TestTransport {
     bip_port: Option<BipPort>,
     /// See [`TestTransportBuilder::bip6_port`].
     bip6_port: Option<Bip6Port>,
+    /// See [`TestTransportBuilder::sc_port_status`].
+    sc_port_status: Option<Arc<dyn bacnet_types::sc_port::ScPortStatus>>,
     /// See [`TestTransportBuilder::max_npdu_changes`].
     max_npdu_changes: Option<watch::Receiver<NpduLimits>>,
     /// See [`TestTransportBuilder::link_returns`].
@@ -273,6 +276,7 @@ impl TestTransport {
                 number_controls: None,
                 bip_port: None,
                 bip6_port: None,
+                sc_port_status: None,
                 data_link: None,
                 max_npdu_changes: None,
                 link_returns: None,
@@ -466,7 +470,12 @@ impl TransportPort for TestTransport {
             .or_else(|| self.inner.as_ref().and_then(|i| i.bip6_port()))
     }
 
-    fn retain_network_port_lease_internal(&mut self, lease: Arc<()>) -> Result<(), Error> {
+    fn sc_port_status(&self) -> Option<Arc<dyn bacnet_types::sc_port::ScPortStatus>> {
+        (self.sc_port_status.clone())
+            .or_else(|| self.inner.as_ref().and_then(|i| i.sc_port_status()))
+    }
+
+    fn retain_network_port_lease(&mut self, lease: Arc<()>) -> Result<(), Error> {
         if let Some(hook) = &self.hooks.on_retain_lease {
             hook(&lease);
         }
@@ -612,6 +621,10 @@ impl TransportPort for TestTransport {
             (Ok(()), Some(hook)) => hook().await,
             (result, _) => result,
         };
+        // Here the link closes, as on a real link: a stop that fails in
+        // `before_stop`, or is cancelled before this, leaves it running
+        // (#3160).
+        self.stop_gate.mark_closed();
         self.shared.stopped.store(true, Ordering::Release);
         self.close_fresh_channel();
         // Stopping releases a Network Port lease the transport holds, as a
@@ -647,6 +660,24 @@ impl TransportPort for TestTransport {
         if let Some(inner) = &self.inner {
             inner.abort();
         }
+    }
+
+    /// A stop has closed the link, or an abort come, since the last start,
+    /// as on a real link (#3160), or, where the receive queue handed out is
+    /// the inner transport's (`Closed` and `Relay`), the inner transport
+    /// says so: one stopped past this one, or a share of something its
+    /// owner stopped, as a wrapper must forward. In the other modes the
+    /// queue is not the inner one's, so its answer does not count: `Fresh`
+    /// and `Inbound` leave it unstarted, and one it kept from an earlier
+    /// stop would stay.
+    fn closed_on_purpose(&self) -> bool {
+        let inner_queue = matches!(self.start, StartMode::Closed | StartMode::Relay(_));
+        self.stop_gate.closed_on_purpose()
+            || (inner_queue
+                && self
+                    .inner
+                    .as_ref()
+                    .is_some_and(|inner| inner.closed_on_purpose()))
     }
 
     async fn send_unicast(&self, npdu: &[u8], mac: &[u8]) -> Result<(), Error> {

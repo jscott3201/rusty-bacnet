@@ -98,9 +98,11 @@ pub(crate) struct Lookup {
     pub(crate) candidate: Option<(u16, Vec<u8>)>,
     /// What the device at `at` did, asked which device it is (#2824):
     /// `"silent"`, `"another-device"`, `"no-device-object"`, `"refused"` or
-    /// `"failed"`; `None` when it wasn't asked.
+    /// `"failed"`; `None` when it wasn't asked. `"another-device"` also when
+    /// it announced itself so while a write waited for its turn (#3268).
     pub(crate) answer: Option<&'static str>,
-    /// The instance the device at `at` answered as, for `"another-device"`.
+    /// The instance the device at `at` answered as, or announced, for
+    /// `"another-device"`.
     pub(crate) answer_instance: Option<u32>,
 }
 

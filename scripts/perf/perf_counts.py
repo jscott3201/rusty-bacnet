@@ -58,9 +58,25 @@ before any build.
    OUT/profiles/*.md (per-function and per-line slopes) and OUT/items.md;
 6. removes the volumes and trees (unless --keep).
 
-A comparison exits 1 when it isn't accepted, 2 on a usage error. A run of
-fewer round trips than rp, wp and rpm on both runtimes judges its rows but
-isn't accepted, however they come out; its summary says so.
+A comparison exits 1 when it isn't accepted, 2 on a usage error; any run
+exits 3 when a tree doesn't build the node binary (below). A run of fewer
+round trips than rp, wp and rpm on both runtimes judges its rows but isn't
+accepted, however they come out; its summary says so.
+
+Node round trips (#2617): `--workloads node` (or node-rp, node-wp,
+node-rpm) adds rows for the same requests between two nodes, the harness's
+`node-counts` binary. `all` leaves them out: it is rp, wp, rpm and the
+codec workloads, as before them, so its run time and its older baselines
+stay as they were. The node binary builds only with the harness's `node`
+feature, so step 3 builds it, in a second `cargo build`, only for these
+workloads, and the `counts` and `codec-counts` binaries are the same with
+or without it. Both trees then need the node's seats, and the harness its
+node binary (from #2617 on): a harness without it stops the run before any
+tree builds, and a tree whose node binary doesn't build (one from before
+the seats) stops it at that build, with a line saying so (exit 3). A
+comparison with node rows is accepted only with all six of them and all
+six standalone ones; one planned without them says so in a warning before
+it builds, then runs, since its rows are still judged.
 
 Hash-map keys (#2591): `std` seeds each process's hash maps at random, and
 the server's object map then probes more slots in about one process in
@@ -90,6 +106,7 @@ import gzip
 import hashlib
 import json
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -101,7 +118,18 @@ import count_analysis as ca
 REPO = Path(__file__).resolve().parents[2]
 DOCKERFILE = REPO / "scripts/perf/Dockerfile"
 HARNESS_FILES = ("Cargo.toml", "Cargo.lock", "src")
+# What `cargo build --bins` builds in every tree, and the node round trips'
+# binary (#2617), built with the harness's `node` feature only when they run.
 BINARIES = ("counts", "codec-counts")
+NODE_BINARY = "node-counts"
+NODE_SOURCE = "src/bin/node_counts.rs"
+# When the node binary doesn't build, the build script prints why it most
+# likely didn't and exits NODE_BUILD_FAILED (beside a run's 97 for a binary
+# whose hash changed); `main` then prints it again and exits NODE_BUILD_EXIT.
+NODE_BUILD_FAILED = 96
+NODE_BUILD_EXIT = 3
+NODE_BUILD_HINT = (f"{NODE_BINARY} did not build: the tree predates the node seats (#2617), or the node harness "
+                   "does not compile against it; node rows need both trees from after the seats")
 VALGRIND = ["valgrind", "--tool=callgrind", "--compress-pos=no"]
 # The glibc allocator settings every counted run uses (#2314; Benchmarks.md
 # section 10.4). A per-thread cache of 32 chunks per size, not 7, and fixed
@@ -288,35 +316,83 @@ def refresh_lock(image, variant, registry):
     variant["lock_refreshed"] = after != before
 
 
-def build_variant(image, variant, registry):
-    """Builds the harness in a fresh volume; returns the binaries' hashes."""
-    sh(["docker", "volume", "create", variant["volume"]], stdout=subprocess.DEVNULL)
-    script = (
+def binaries_for(workloads):
+    """The binaries a run of `workloads` builds and hashes."""
+    return BINARIES + ((NODE_BINARY,) if any(w in ca.NODE for w in workloads) else ())
+
+
+def build_script(binaries):
+    """The build each tree gets, under `set -e`: every binary without
+    features, then the node binary with the `node` feature when it is among
+    `binaries`. The second build makes only that binary, so it leaves the
+    first build's binaries as they were. When it fails, the script prints
+    NODE_BUILD_HINT and exits NODE_BUILD_FAILED."""
+    node = (
+        f"cargo build --release --locked --features node --bin {NODE_BINARY} "
+        f"|| {{ echo {shlex.quote(NODE_BUILD_HINT)} >&2; exit {NODE_BUILD_FAILED}; }}; "
+    )
+    return (
         "set -e; cd /wt/benchmarks/counts; rustc -vV; "
         "cargo build --release --locked --bins; "
-        "cd /target/release && sha256sum " + " ".join(BINARIES)
+        + (node if NODE_BINARY in binaries else "")
+        + "cd /target/release && sha256sum " + " ".join(binaries)
     )
-    result = sh(
-        [
-            "docker", "run", "--rm",
-            "-v", f"{variant['root']}:/wt:ro",
-            "-v", f"{variant['volume']}:/target",
-            "-v", f"{registry}:/opt/cargo/registry",
-            "-e", "CARGO_TARGET_DIR=/target", "-e", "CARGO_INCREMENTAL=0",
-            image["id"], "sh", "-c", script,
-        ],
-        stdout=subprocess.PIPE,
-    ).stdout
-    hashes = {}
-    for line in result.splitlines():
+
+
+def check_harness(files, workloads):
+    """Node workloads need a harness with the node binary (#2617): one from
+    before it would build every tree and then fail at the first node run."""
+    node = [w for w in workloads if w in ca.NODE]
+    if node and NODE_SOURCE not in files:
+        raise ValueError(f"the harness has no {NODE_SOURCE}, so it can't run {', '.join(node)}; count them with a "
+                         "harness from #2617 on (--harness, or the workflow's harness: workflow), in trees that "
+                         "have the node's seats")
+
+
+class NodeBuildError(RuntimeError):
+    """A tree that didn't build the node binary (#2617): `main` prints it
+    and exits NODE_BUILD_EXIT."""
+
+
+def build_variant(image, variant, registry, binaries=BINARIES):
+    """Builds the harness in a fresh volume; returns the binaries' hashes."""
+    sh(["docker", "volume", "create", variant["volume"]], stdout=subprocess.DEVNULL)
+    script = build_script(binaries)
+    try:
+        result = sh(
+            [
+                "docker", "run", "--rm",
+                "-v", f"{variant['root']}:/wt:ro",
+                "-v", f"{variant['volume']}:/target",
+                "-v", f"{registry}:/opt/cargo/registry",
+                "-e", "CARGO_TARGET_DIR=/target", "-e", "CARGO_INCREMENTAL=0",
+                image["id"], "sh", "-c", script,
+            ],
+            stdout=subprocess.PIPE,
+        ).stdout
+    except subprocess.CalledProcessError as error:
+        if NODE_BINARY in binaries and error.returncode == NODE_BUILD_FAILED:
+            raise NodeBuildError(f"{variant['label']} ({variant['ref']}, {variant['sha'][:12]}): "
+                                 f"{NODE_BUILD_HINT}") from error
+        raise
+    hashes, rustc = build_output(result, binaries)
+    if rustc:
+        variant["rustc"] = rustc
+    if set(hashes) != set(binaries):
+        raise RuntimeError(f"build of {variant['label']} reported no hashes for {sorted(set(binaries) - set(hashes))}")
+    return hashes
+
+
+def build_output(text, binaries):
+    """The hashes `sha256sum` printed for `binaries`, and rustc's release."""
+    hashes, rustc = {}, None
+    for line in text.splitlines():
         parts = line.split()
-        if len(parts) == 2 and parts[1] in BINARIES:
+        if len(parts) == 2 and parts[1] in binaries:
             hashes[parts[1]] = parts[0]
         elif line.startswith("release:"):
-            variant["rustc"] = line.split()[1]
-    if set(hashes) != set(BINARIES):
-        raise RuntimeError(f"build of {variant['label']} reported no binary hashes")
-    return hashes
+            rustc = line.split()[1]
+    return hashes, rustc
 
 
 def run_command(image, variant, raw, name, binary, args, environment=None, valgrind_extra=()):
@@ -339,6 +415,8 @@ def run_command(image, variant, raw, name, binary, args, environment=None, valgr
 
 
 def workload_command(workload, runtime, n):
+    if workload in ca.NODE:
+        return NODE_BINARY, [workload, runtime, str(n)]
     if workload in ca.ROUND_TRIP:
         return "counts", [workload, runtime, str(n)]
     return "codec-counts", [workload, str(n)]
@@ -738,9 +816,13 @@ def expand_workloads(spec):
     for part in spec.split(","):
         part = part.strip()
         if part == "all":
-            out += list(ca.ROUND_TRIP) + list(ca.CODEC)
+            # What it meant before the node rows (#2617): they are asked
+            # for by name or as `node`.
+            out += list(ca.STANDALONE) + list(ca.CODEC)
         elif part == "codec":
             out += list(ca.CODEC)
+        elif part == "node":
+            out += list(ca.NODE)
         elif part in ca.ROUND_TRIP or part in ca.CODEC:
             out.append(part)
         elif part:
@@ -817,8 +899,29 @@ def plan(args):
     return mode, refs, order * args.blocks, workloads, runtimes, aim, allow, floors
 
 
+def node_coverage_warning(mode, workloads, runtimes):
+    """The warning a planned comparison with node rows (#2617) gets when it
+    lacks rows an acceptance needs: with any node row, that is all six
+    standalone and all six node rows (count_analysis.coverage_problems). It
+    runs anyway, since its rows are judged and their floors measured, but
+    its summary can't accept it. None when it has them, or isn't a
+    comparison."""
+    if mode != "compare" or not any(w in ca.NODE for w in workloads):
+        return None
+    planned = {(w, r) for w in workloads for r in runtimes}
+    missing = [f"{w}/{r}" for w in ca.ROUND_TRIP for r in ca.RUNTIMES if (w, r) not in planned]
+    if not missing:
+        return None
+    return (f"warning: a comparison with node rows is accepted only beside rp, wp and rpm, with all three node rows, "
+            f"on ct and mt (--workloads rp,wp,rpm,node); this one lacks {', '.join(missing)}, so it judges its rows "
+            "but can't be accepted")
+
+
 def run(args):
     mode, refs, order, workloads, runtimes, aim, allow, floors = plan(args)
+    warning = node_coverage_warning(mode, workloads, runtimes)
+    if warning:
+        print(warning, file=sys.stderr, flush=True)
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=False)
     run_id = uuid.uuid4().hex[:8]
@@ -863,6 +966,7 @@ def run(args):
         for name in HARNESS_FILES:
             (shutil.copytree if (harness / name).is_dir() else shutil.copy2)(harness / name, staged / name)
         manifest["harness"] = {"source": str(harness), "files": harness_hashes(staged)}
+        check_harness(manifest["harness"]["files"], workloads)
         for variant in manifest["variants"].values():
             if install_harness(staged, Path(variant["root"])) != manifest["harness"]["files"]:
                 raise RuntimeError("harness copy differs")
@@ -874,7 +978,7 @@ def run(args):
             refresh_lock(manifest["image"], variant, registry)
             log("BUILD", variant["label"], variant["sha"])
             volumes.append(variant["volume"])
-            variant["binaries"] = build_variant(manifest["image"], variant, registry)
+            variant["binaries"] = build_variant(manifest["image"], variant, registry, binaries_for(workloads))
             save()
         run_matrix(manifest, out, save)
         manifest["completed"] = True
@@ -913,7 +1017,9 @@ def main(argv=None):
     run_parser.add_argument("--baseline")
     run_parser.add_argument("--candidate")
     run_parser.add_argument("--noise", metavar="REF", help="A vs A': two clean builds of REF")
-    run_parser.add_argument("--workloads", default="rp,wp,rpm", help="rp,wp,rpm, codec workload names, codec or all")
+    run_parser.add_argument("--workloads", default="rp,wp,rpm",
+                            help="rp,wp,rpm; node-rp,node-wp,node-rpm or node (between two nodes, #2617; not in "
+                                 "all); codec workload names or codec; or all (rp,wp,rpm and codec)")
     run_parser.add_argument("--runtimes", default="ct,mt")
     run_parser.add_argument("--blocks", type=int, default=3, help="order blocks, at least 3 (six runs per build)")
     run_parser.add_argument("--out", required=True, help="a new directory for the outputs")
@@ -966,6 +1072,9 @@ def main(argv=None):
     except ValueError as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
+    except NodeBuildError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return NODE_BUILD_EXIT
     return exit_code(summary)
 
 

@@ -61,10 +61,8 @@ async fn routed_rows_subscribe_renew_and_cancel_through_the_router() {
     assert_eq!(row.value.as_ref().unwrap().as_deref(), Ok("77 °F"));
 
     // Renewals fall due every 44 s, so the quit below lands on the third:
-    // the cancels must wait for the renewals in flight rather than abort
-    // them. A request cancelled after it went out holds its routed path for
-    // the APDU timeout times the attempts, longer than the cancel wait; one
-    // the device answered frees it at once (#2651).
+    // the cancels wait for the renewals in flight rather than abort them,
+    // and take the routed path in turn as each one ends (#2651, #3240).
     site.run_for(Duration::from_secs(130)).await;
     assert_eq!(active(&site), 2, "renewals kept both subscriptions");
     assert_eq!(
@@ -127,7 +125,7 @@ async fn a_routed_row_is_cancelled_after_its_device_leaves_the_table() {
 
     assert!(hub.shutdown(Duration::from_secs(5)).await);
     drop(hub);
-    let Ok(mut client) = Arc::try_unwrap(client) else {
+    let Ok(client) = Arc::try_unwrap(client) else {
         panic!("client still retained");
     };
     client.stop().await.unwrap();

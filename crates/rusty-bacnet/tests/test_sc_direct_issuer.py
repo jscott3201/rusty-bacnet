@@ -6,7 +6,7 @@ from pathlib import Path
 
 from openssl_fixture import run as openssl
 from rusty_bacnet import inspect_sc_pem, inspect_sc_pem_files
-from test_endpoint_stub_parity import installed_stub, stub_classes
+from test_node_stub_parity import installed_stub, stub_classes
 
 
 class ScDirectIssuerTests(unittest.TestCase):

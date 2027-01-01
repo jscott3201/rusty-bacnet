@@ -2,7 +2,7 @@
 
 **As of 2026-12-04**, on `dev` after #2880, #2885 and #2886 (issue #2871)
 and the change for #2887.
-All of it ships in 0.16.0. Release 0.15.0 has no key-exchange
+All of it shipped in 0.16.0. Release 0.15.0 has no key-exchange
 policy, session report or PICS TLS section, and, built with the project's
 default features, lists its one hybrid group last, so two 0.15.0 peers
 settle on a classical group. When a later change moves a fact below, it updates this
@@ -191,8 +191,8 @@ command line, `--sc-authentication ml-dsa-required` beside `--sc-key-exchange
 hybrid-required`; in a profile, `authentication` beside `key_exchange` in
 the `[sc]` table, which the TUI's profile editor edits and an MCP server
 reads (a changed policy is authorized again). In Python,
-`sc_authentication=` on `BACnetClient`, `BACnetServer` and `ScEndpoint` and
-`authentication=` on `ScHub`. Each refuses the policy without
+`authentication=` on `BACnetClient.sc`, `BACnetServer.sc`,
+`BACnetNode.sc` and `ScHub`. Each refuses the policy without
 `hybrid-required` before anything is read or dialled. The session report
 every front end shares carries `authentication_policy`, the TUI doctor and
 the CLI print one hint for every refusal, naming both policies, and the PICS
@@ -244,7 +244,7 @@ release carries the fix.
   sessions.
 - SecP384r1MLKEM1024, ML-KEM alone, and TLS 1.2 in any form.
 - **A measured connect-time cost** of the hybrid: it goes in
-  `Benchmarks.md` under #2883 once it has been measured on a quiet machine.
+  `Benchmarks.md` under #3172 once it has been measured on a quiet machine.
 
 ## What is not tested
 

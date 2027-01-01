@@ -1,12 +1,14 @@
-//! The session's stop and a full client's task that no abort can end: one
+//! The node's stop and a full client's task that no abort can end: one
 //! inside the link's send, which runs synchronously on its worker thread.
 //!
 //! Real time, by design: the send is held on a worker of a multi-threaded
 //! runtime, which paused time can't stand in for. The one wait is a short
 //! release of that send (300 ms), and the test takes about that long.
 use super::*;
+use bacnet_endpoint::{Node, read_only_server};
 use bacnet_services::common::BACnetPropertyValue;
 use bacnet_services::cov::CovNotificationRequest;
+use bacnet_transport::link::Prebuilt;
 use bacnet_types::enums::{ConfirmedServiceChoice, PropertyIdentifier};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -40,12 +42,12 @@ fn notification(invoke_id: u8) -> Apdu {
 }
 
 /// A full client's task inside the link's send, held there on its worker
-/// so no abort can end it, has returned before the session's stop reaches
+/// so no abort can end it, has returned before the node's stop reaches
 /// the link's stop (#2617): the stop waits for the client's hold on the
 /// seat. (An await the abort can end is not waited for: see
-/// `the_sessions_stop_does_not_wait_on_a_client_task_stuck_in_a_turn`.)
+/// `the_nodes_stop_does_not_wait_on_a_client_task_stuck_in_a_turn`.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_sessions_stop_reaches_the_link_only_once_a_client_send_returns() {
+async fn the_nodes_stop_reaches_the_link_only_once_a_client_send_returns() {
     let wire = Wire::new();
     let hold = Arc::new(AtomicBool::new(false));
     let in_send = Arc::new(AtomicBool::new(false));
@@ -94,13 +96,15 @@ async fn the_sessions_stop_reaches_the_link_only_once_a_client_send_returns() {
     let mut input = AnalogInputObject::new(1, "AI-1", EngineeringUnits::DEGREES_CELSIUS).unwrap();
     input.set_present_value(20.0);
     let database = build_database_with_extra(&identity, vec![Box::new(input)]).unwrap();
-    let mut session =
-        EndpointSession::new(port.build(), SessionRole::Both, SessionConfig::default())
-            .unwrap()
-            .device(identity)
-            .with_database(database);
-    session.start().await.unwrap();
-    let client = session.client().unwrap();
+    let mut node = Node::builder(Prebuilt::new(port.build()))
+        .device(identity)
+        .database(database)
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
+    node.start().await.unwrap();
+    let client = node.client().unwrap();
     let _notifications = client.cov_notifications();
 
     hold.store(true, Ordering::SeqCst);
@@ -108,7 +112,7 @@ async fn the_sessions_stop_reaches_the_link_only_once_a_client_send_returns() {
         &Wire::mac(NODE),
         wire::frame(&Wire::mac(OTHER), npdu_of(&notification(7), true), false),
     );
-    eventually(
+    wait_until_for(
         WAIT,
         "the client's acknowledgment in the link's send",
         async || entered.load(Ordering::SeqCst),
@@ -120,9 +124,8 @@ async fn the_sessions_stop_reaches_the_link_only_once_a_client_send_returns() {
         std::thread::sleep(RELEASE);
         let _ = release_tx.send(());
     });
-    tokio::time::timeout(WAIT, session.stop())
+    bounded_for(WAIT, node.stop())
         .await
-        .expect("the stop returns")
         .expect("the stop succeeds");
     release.join().unwrap();
     assert_eq!(node_link.stops(), 1);

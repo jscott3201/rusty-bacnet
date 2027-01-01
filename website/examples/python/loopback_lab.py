@@ -1,6 +1,6 @@
 """A bounded BACnet/IP learning lab on this machine only.
 
-Requires rusty-bacnet==0.16.0 and Python >=3.11. No physical device is needed.
+Requires rusty-bacnet==0.17.0 and Python >=3.11. No physical device is needed.
 Default: create an example server, read its analog input, verify it, and stop.
 --serve: keep that server available for directed CLI reads for a limited time.
 The server also holds a commandable analog value (av:1) for CLI write samples.
@@ -15,7 +15,7 @@ import os
 import sys
 
 LOOPBACK = "127.0.0.1"
-EXPECTED_VERSION = "0.16.0"
+EXPECTED_VERSION = "0.17.0"
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -55,7 +55,7 @@ async def run_lab(args: argparse.Namespace) -> None:
     # Deferred import means --help and argument checks do not need the extension.
     from rusty_bacnet import BACnetClient, BACnetServer, ObjectIdentifier, ObjectType, PropertyIdentifier
 
-    server = BACnetServer(
+    server = BACnetServer.bip(
         device_instance=1234,
         device_name="Local documentation lab",
         interface=LOOPBACK,
@@ -74,7 +74,7 @@ async def run_lab(args: argparse.Namespace) -> None:
             print(f"Stops after {args.seconds} seconds, or press Ctrl+C.", flush=True)
             await asyncio.sleep(args.seconds)
         else:
-            async with BACnetClient(
+            async with BACnetClient.bip(
                 interface=LOOPBACK, port=0, broadcast_address=LOOPBACK, apdu_timeout_ms=1500
             ) as client:
                 value = await asyncio.wait_for(

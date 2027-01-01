@@ -510,24 +510,20 @@ fn rpm_handler_required_vs_optional() {
     .unwrap();
     let oid = ObjectIdentifier::new(ObjectType::DATE_VALUE, 1).unwrap();
 
-    // Metadata routing fixtures mirror the Time Value precedent: REQUIRED
-    // carries the RequiredRead rows (Property_List excluded from the wire
-    // expansion), OPTIONAL the Optional rows, and ALL the 11-row projection.
+    // REQUIRED carries the RequiredRead rows (Property_List excluded from
+    // the wire expansion) and the three rows a commandable Value requires
+    // (#2959), OPTIONAL the rest, and ALL the 11-row projection.
     let req_pids = [
         P::OBJECT_IDENTIFIER,
         P::OBJECT_NAME,
         P::OBJECT_TYPE,
         P::PRESENT_VALUE,
         P::STATUS_FLAGS,
-    ];
-    let opt_pids = [
-        P::DESCRIPTION,
-        P::OUT_OF_SERVICE,
-        P::RELIABILITY,
         P::PRIORITY_ARRAY,
         P::RELINQUISH_DEFAULT,
         P::CURRENT_COMMAND_PRIORITY,
     ];
+    let opt_pids = [P::DESCRIPTION, P::OUT_OF_SERVICE, P::RELIABILITY];
     // ALL omits Property_List although required_properties keeps it.
     let all = [
         P::OBJECT_IDENTIFIER,

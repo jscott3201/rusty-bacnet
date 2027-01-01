@@ -37,7 +37,7 @@ pub async fn run(_transport: &str, steps: &[u64]) -> Vec<DegradationPoint> {
             .await
             .unwrap();
         let server_mac = server.local_mac().to_vec();
-        let mut client = make_stress_client().await.unwrap();
+        let client = make_stress_client().await.unwrap();
 
         let specs: Vec<ReadAccessSpecification> = (1..=count as u32)
             .map(|i| ReadAccessSpecification {

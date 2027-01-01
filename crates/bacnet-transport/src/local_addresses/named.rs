@@ -333,7 +333,10 @@ mod tests {
             index: Some(index),
         };
         let v6 = InterfaceAddress {
-            address: Address::V6(std::net::Ipv6Addr::LOCALHOST),
+            address: Address::V6 {
+                ip: std::net::Ipv6Addr::LOCALHOST,
+                prefix_length: Some(128),
+            },
             ..entry([0; 4], 2, true)
         };
         let entries = vec![

@@ -53,8 +53,9 @@ async fn client_on(
         .build();
     let sent = transport.sent();
     let config = super::ClientConfig {
-        apdu_timeout_ms: 20,
-        apdu_retries: retries,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(std::time::Duration::from_millis(20))
+            .with_apdu_retries(retries),
         ..super::ClientConfig::default()
     };
     let client = BACnetClient::start_with_options(config, transport, options)
@@ -105,14 +106,14 @@ fn link_cases() -> Vec<LinkCase> {
             link: DataLink::Mstp,
             local_mac: vec![1],
             groups: mstp.group_destinations(),
-            group_routers: vec![(vec![0xFF], "MS/TP station 255")],
+            group_routers: vec![(vec![0xFF], "mstp:255")],
             router: vec![9],
         },
         LinkCase {
             link: DataLink::Sc,
             local_mac: vec![0x02; 6],
             groups: sc.group_destinations(),
-            group_routers: vec![(vec![0xFF; 6], "FF:FF:FF:FF:FF:FF")],
+            group_routers: vec![(vec![0xFF; 6], "ff:ff:ff:ff:ff:ff")],
             router: vec![0x02, 0, 0, 0, 0, 9],
         },
         // The IEEE 802 rule the Ethernet transport keeps (built on Linux
@@ -122,8 +123,8 @@ fn link_cases() -> Vec<LinkCase> {
             local_mac: vec![0x02, 0, 0, 0, 0, 1],
             groups: GroupDestinations::new(|mac| mac.len() == 6 && mac[0] & 1 == 1),
             group_routers: vec![
-                (vec![0xFF; 6], "FF:FF:FF:FF:FF:FF"),
-                (vec![0x01, 0x80, 0xC2, 0, 0, 0], "01:80:C2:00:00:00"),
+                (vec![0xFF; 6], "ff:ff:ff:ff:ff:ff"),
+                (vec![0x01, 0x80, 0xC2, 0, 0, 0], "01:80:c2:00:00:00"),
             ],
             router: vec![0x02, 0, 0, 0, 0, 9],
         },
@@ -137,7 +138,7 @@ fn link_cases() -> Vec<LinkCase> {
 #[tokio::test(start_paused = true)]
 async fn a_routed_request_through_a_group_router_is_refused_on_every_link() {
     for case in link_cases() {
-        let (mut client, sent, _inbound) = client_on(
+        let (client, sent, _inbound) = client_on(
             case.link,
             &case.local_mac,
             case.groups,
@@ -196,6 +197,43 @@ async fn a_routed_request_through_a_group_router_is_refused_on_every_link() {
     }
 }
 
+/// On a transport that doesn't name its link (a router's application port,
+/// or one keeping the trait's default), the refusal names the router as
+/// hex: six octets there may be an SC VMAC, which isn't some B/IP host's
+/// address (#2926).
+#[tokio::test(start_paused = true)]
+async fn a_group_router_on_an_unnamed_link_is_named_in_hex() {
+    const SC_VMAC: [u8; 6] = [0x0A, 0x00, 0x00, 0x01, 0xBA, 0xC0];
+    let (_inbound_tx, inbound_rx) = mpsc::channel(8);
+    let transport = TestTransport::builder()
+        .local_mac(&[0x02; 6])
+        .inbound(inbound_rx)
+        .on_is_group_destination(|mac| mac == [0xFF; 6].as_slice() || mac == SC_VMAC.as_slice())
+        .build();
+    assert_eq!(transport.data_link(), None);
+    let sent = transport.sent();
+    let client = BACnetClient::start_with_options(
+        super::ClientConfig::default(),
+        transport,
+        ClientOptions::default(),
+    )
+    .await
+    .unwrap();
+    for (router, text) in [([0xFF; 6], "0xFFFFFFFFFFFF"), (SC_VMAC, "0x0A000001BAC0")] {
+        let to = Station::routed(&router, NETWORK, STATION);
+        let refused = client.confirmed_request(&to, READ, &[0x0C]).await;
+        assert!(
+            refused_with(
+                &refused,
+                &format!("the router {text} is a broadcast or group address on this link:")
+            ),
+            "{refused:?}"
+        );
+    }
+    assert!(sent.is_empty());
+    client.stop().await.unwrap();
+}
+
 /// A B/IPv6 MAC is a 3-octet VMAC, which never names a group: any router's
 /// VMAC takes a routed request, so there is nothing for the check to refuse.
 #[cfg(feature = "ipv6")]
@@ -203,7 +241,7 @@ async fn a_routed_request_through_a_group_router_is_refused_on_every_link() {
 async fn a_bip6_router_vmac_is_never_a_group() {
     use bacnet_transport::bip6::Bip6Transport;
     let bip6 = Bip6Transport::new(std::net::Ipv6Addr::LOCALHOST, 0, Some(10));
-    let (mut client, sent, _inbound) = client_on(
+    let (client, sent, _inbound) = client_on(
         DataLink::Bip6,
         &[0, 0, 10],
         bip6.group_destinations(),
@@ -232,7 +270,7 @@ fn no_groups() -> GroupDestinations {
 /// unconfirmed request to one is left alone.
 #[tokio::test(start_paused = true)]
 async fn a_confirmed_request_to_a_remote_broadcast_form_is_refused_in_every_form() {
-    let (mut client, sent, _inbound) = client_on(
+    let (client, sent, _inbound) = client_on(
         DataLink::Mstp,
         &[1],
         no_groups(),
@@ -304,7 +342,7 @@ async fn a_confirmed_request_to_a_remote_broadcast_form_is_refused_in_every_form
 /// local broadcast form.
 #[tokio::test(start_paused = true)]
 async fn an_empty_router_is_refused() {
-    let (mut client, sent, _inbound) = client_on(
+    let (client, sent, _inbound) = client_on(
         DataLink::Mstp,
         &[1],
         no_groups(),
@@ -372,7 +410,7 @@ fn relayed_ack(frame: &bacnet_transport::test_transport::SentFrame, router: &[u8
 #[tokio::test(start_paused = true)]
 async fn a_request_by_local_broadcast_names_its_station_and_takes_the_relayed_answer() {
     let mstp_broadcast = GroupDestinations::new(|mac| mac == [0xFF]);
-    let (mut client, sent, inbound) = client_on(
+    let (client, sent, inbound) = client_on(
         DataLink::Mstp,
         &[1],
         mstp_broadcast,
@@ -428,7 +466,7 @@ async fn a_request_by_local_broadcast_names_its_station_and_takes_the_relayed_an
 /// this link's, and the request goes to its MAC.
 #[tokio::test(start_paused = true)]
 async fn a_request_by_local_broadcast_to_this_network_goes_to_the_station() {
-    let (mut client, sent, _inbound) = client_on(
+    let (client, sent, _inbound) = client_on(
         DataLink::Mstp,
         &[1],
         no_groups(),

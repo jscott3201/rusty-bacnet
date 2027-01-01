@@ -14,10 +14,14 @@ use fixture::{
 };
 
 fn receive(router: &mut TestRouter, packet: &[u8]) {
+    receive_on(router, 0, NODE_A, packet);
+}
+
+fn receive_on(router: &mut TestRouter, port: u8, source: &[u8], packet: &[u8]) {
     let _ = router.receive(
         Frame {
-            port: PortId(0),
-            source: NODE_A,
+            port: PortId(port),
+            source,
             link_group: false,
             npdu: packet,
         },
@@ -27,7 +31,12 @@ fn receive(router: &mut TestRouter, packet: &[u8]) {
 }
 
 fn origin(router: &mut TestRouter, packet: &[u8]) -> RejectOrigin {
-    receive(router, packet);
+    origin_on(router, 0, NODE_A, packet)
+}
+
+/// The origin a frame `port` heard from `source` leaves on its send.
+fn origin_on(router: &mut TestRouter, port: u8, source: &[u8], packet: &[u8]) -> RejectOrigin {
+    receive_on(router, port, source, packet);
     let Action::Send(send) = router.poll_action() else {
         panic!("routed send")
     };
@@ -43,23 +52,28 @@ fn late_refusal_keeps_original_dnet_and_local_routed_or_attached_return_path() {
     let attached = [0x55];
     let local = [0x66];
     for dnet in [2, 9] {
-        for (source, port, to, destination) in [
-            (None, 0, NODE_A, None),
+        // An SNET of the router's own passes the source check only
+        // through its own port (#2837): the attached origin on network 2
+        // is relayed by R7.
+        for (arrival, source, port, to, destination) in [
+            ((0, NODE_A), None, 0, NODE_A, None),
             (
+                (0, NODE_A),
                 Some(addr(70, &remote)),
                 0,
                 NODE_A,
                 Some((70, remote.to_vec())),
             ),
-            (Some(addr(2, &attached)), 1, &attached[..], None),
-            (Some(addr(1, &local)), 0, &local[..], None),
+            ((1, R7), Some(addr(2, &attached)), 1, &attached[..], None),
+            ((0, NODE_A), Some(addr(1, &local)), 0, &local[..], None),
         ] {
             let mut router = router();
             learn_9_via_r7(&mut router, at(0));
             let mut npdu = Npdu::apdu(UNCONFIRMED);
             npdu.destination = Some(addr(dnet, &[9]));
             npdu.source = source;
-            let saved = origin(&mut router, &bytes(&npdu));
+            let (from, link) = arrival;
+            let saved = origin_on(&mut router, from, link, &bytes(&npdu));
             // Both the incoming frame and later scratch contents may be gone.
             // The directly attached case lost its DNET on the queued NPDU.
             router.start();

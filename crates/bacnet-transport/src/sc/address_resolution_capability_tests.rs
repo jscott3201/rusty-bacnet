@@ -29,7 +29,7 @@ async fn answer(hub: &LoopbackWebSocket, id: u16, source: Option<Vmac>, uris: Op
     if let Some(vmac) = source {
         request.extend(vmac);
     }
-    hub.send(&request).await.unwrap();
+    hub.send(Bytes::copy_from_slice(&request)).await.unwrap();
     let mut expected = vec![
         if uris.is_some() { 3 } else { 0 },
         if source.is_some() { 4 } else { 0 },
@@ -51,12 +51,14 @@ async fn answer(hub: &LoopbackWebSocket, id: u16, source: Option<Vmac>, uris: Op
         expected
     );
     // Strict ordering: a duplicate/unexpected reply cannot be drained away.
-    hub.send(&[10, 0, 0x44, 0x55, 0x42]).await.unwrap();
+    hub.send(Bytes::copy_from_slice(&[10, 0, 0x44, 0x55, 0x42]))
+        .await
+        .unwrap();
     assert_eq!(
         timeout(Duration::from_secs(2), hub.recv())
             .await
             .unwrap()
-            .unwrap(),
+            .unwrap()[..],
         [0, 0, 0x44, 0x55, 10, 1, 0, 0, 7, 0, 7]
     );
 }

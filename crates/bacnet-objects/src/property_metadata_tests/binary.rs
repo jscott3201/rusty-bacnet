@@ -138,11 +138,13 @@ fn property_metadata_binary_exact_required_and_instance_projections() {
                 requires.extend(intrinsic_required);
                 if kind == ObjectType::BINARY_OUTPUT {
                     expected.push(P::FEEDBACK_VALUE);
-                    requires.extend(commandable);
                 }
                 expected.extend(detector);
+                // A commandable Value requires them as an Output does
+                // (#2959).
                 if commanded {
                     expected.extend(commandable);
+                    requires.extend(commandable);
                 }
                 if kind != ObjectType::BINARY_VALUE {
                     expected.push(P::POLARITY);

@@ -6,6 +6,7 @@ use bacnet_objects::{
     device::{DeviceConfig, DeviceObject},
 };
 use bacnet_server::server::BACnetServer;
+use bacnet_test_support::{bounded, wait_until};
 use bacnet_transport::{
     any::AnyTransport,
     port::TransportPort,
@@ -42,12 +43,6 @@ const CLIENT_UUID: [u8; 16] = [
 // tests needed about 1.1 MiB of stack in a macOS debug build (#953).
 fn boxed<F: Future>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
     Box::pin(make())
-}
-
-async fn bounded<T>(f: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(5), f)
-        .await
-        .expect("node TLS barrier timed out")
 }
 
 fn reconnect() -> ScReconnectConfig {
@@ -208,15 +203,12 @@ impl Fixture {
     }
 
     async fn reads_after_reconnect(&self) {
-        bounded(boxed(|| async {
-            loop {
+        boxed(|| {
+            wait_until("a read through the redialled connection", async || {
                 let attempt = tokio::time::timeout(POLL_ATTEMPT, boxed(|| self.read())).await;
-                if matches!(attempt, Ok(Ok(()))) {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        }))
+                matches!(attempt, Ok(Ok(())))
+            })
+        })
         .await;
     }
 

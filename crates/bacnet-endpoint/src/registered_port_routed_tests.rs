@@ -16,10 +16,7 @@ async fn send(peer: &UdpSocket, address: SocketAddrV4, apdu: &[u8], routed: bool
 }
 async fn receive(peer: &UdpSocket, routed: bool) -> Apdu {
     let mut frame = [0; 2048];
-    let (size, _) = tokio::time::timeout(Duration::from_secs(3), peer.recv_from(&mut frame))
-        .await
-        .unwrap()
-        .unwrap();
+    let (size, _) = bounded(peer.recv_from(&mut frame)).await.unwrap();
     assert_eq!(&frame[..2], &[0x81, 0x0a]);
     let npdu = decode_npdu(Bytes::copy_from_slice(&frame[4..size])).unwrap();
     if routed {
@@ -56,10 +53,10 @@ async fn registered_port_routed_read_uses_receiving_owner_not_remote_number() {
         owner.stop().await;
     }
 }
-/// A server and an endpoint session alike reassemble a segmented read of
-/// the registered port, the session segmenting as its identity says (#2617).
+/// A server and an endpoint node alike reassemble a segmented read of
+/// the registered port, the node segmenting as its identity says (#2617).
 #[tokio::test]
-async fn registered_port_reassembled_routed_read_on_a_server_and_a_session() {
+async fn registered_port_reassembled_routed_read_on_a_server_and_a_node() {
     for full in [true, false] {
         let mut owner = if full {
             let id =

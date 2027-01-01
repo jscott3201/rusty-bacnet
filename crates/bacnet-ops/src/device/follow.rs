@@ -29,10 +29,13 @@ use std::time::{Duration, Instant};
 use bacnet_client::client::DeviceEventKind;
 use bacnet_services::who_is::DeviceInstanceRange;
 use bacnet_transport::port::TransportPort;
-use bacnet_types::error::Error;
+// The discovery table's clock, which is Tokio's: a paused test clock moves it.
+use bacnet_transport::runtime_clock::now;
+use bacnet_types::error::{Error, TogetherError};
 use tokio::sync::broadcast::error::TryRecvError;
 
 use super::confirm::{Answer, left_silence, silence};
+use super::contest::{Heard, Row, Target, Window};
 use super::resolve::{ambiguous, unknown};
 use super::{ClientEvent, Device, DeviceAddress, Pin, QUIET};
 use crate::client::{Client, ResolveScope, Scope, lock, timed_out};
@@ -55,17 +58,17 @@ pub(crate) struct Place {
     /// discovery table alone isn't confirmed until then. What changes at
     /// the address later is for the handles' own rules to judge
     /// ([`Client::joining`], [`Device::target`]).
-    confirmed: bool,
+    pub(super) confirmed: bool,
     /// A watch hub settled the place once already ([`Client::settle_place`]):
     /// its later starts there go by the hub's own reads, sending no Who-Is.
     pub(super) settled: bool,
-    /// A handle's placement on a lone claim, the one address claiming the
-    /// instance when the Who-Is settled (#2824): from when the resolution
-    /// began until the resolve wait after the placement. Another address
-    /// claiming the instance within that time clears `confirmed`, as the
-    /// device may only have been slow to answer, so the next handle or
-    /// write asks again ([`Client::sweep`]).
-    pub(super) provisional: Option<(Instant, Instant)>,
+    /// The window of the placement that confirmed the place, until it is
+    /// found over: a claim to the instance in it at an address nobody asked
+    /// contests the place, which clears `confirmed` and keeps this, as the
+    /// device may only have been slow to answer
+    /// ([`contest`](super::contest)). `None` for a place a row registered by
+    /// hand gave, and one made from the table alone.
+    pub(super) window: Option<Window>,
 }
 
 /// What the device at an address said of itself to one of the client's
@@ -94,8 +97,9 @@ pub(crate) type FollowKey = (Option<u16>, u32);
 pub(crate) type Follows = HashMap<FollowKey, Weak<Mutex<Place>>>;
 
 /// The most entries the client keeps in its follow table, and in its
-/// memory of instances read by the wildcard: as many as the low-level
-/// client's discovery table holds rows. When every entry is in use, making
+/// memory of instances read by the wildcard: as many as the rows the
+/// low-level client's discovery table holds for devices nobody asked for
+/// (it keeps 1,024 more, #2833). When every entry is in use, making
 /// room drops an arbitrary one, live or not: a remembered instance is read
 /// again, and the handles of a dropped follow entry keep working and keep
 /// sharing their place, but handles made after it share another.
@@ -177,7 +181,9 @@ impl<T: TransportPort + 'static> Device<T> {
     /// When the device here isn't the instance:
     /// [`Error::UnknownDevice`] with no other address claiming it, or one
     /// that doesn't answer as it, and [`Error::AmbiguousDevice`] with two
-    /// or more. Nothing but those asks is sent then.
+    /// or more. Nothing but those asks is sent then. [`Error::Together`]
+    /// when either ask was held back (#3231): which device is here isn't
+    /// known, and no other's value may be read as this one's.
     pub(crate) async fn target(&self) -> Result<DeviceAddress, Error> {
         let here = self.address();
         let Pin::Follows {
@@ -188,13 +194,13 @@ impl<T: TransportPort + 'static> Device<T> {
         else {
             return Ok(here);
         };
-        if self.client.holds(&here, *instance).await || self.client.stays(&here, *instance).await {
+        if self.client.holds(&here, *instance).await || self.client.stays(&here, *instance).await? {
             return Ok(here);
         }
         let key = self.client.key(*network, *instance);
         match self.client.elsewhere(*instance, key.0, &here).await {
             Elsewhere::Moved(to) | Elsewhere::Shared { to, .. } => {
-                match self.client.answers_as(&to, *instance).await {
+                match self.client.answers_as(&to, *instance).await? {
                     true => Ok(self.client.move_to(key, followed, &here, to)),
                     false => Err(unknown(*instance, *network)),
                 }
@@ -212,9 +218,10 @@ impl<T: TransportPort + 'static> Device<T> {
     /// here, and an answer as the instance, an unclear one or the client's
     /// own failure keeps the write there. A write never moves a handle
     /// (#2795): else nothing is sent, and the error names where the table
-    /// has the instance now, unconfirmed. A place a lone claim's placement
-    /// gave, which another address then contested within the resolve wait
-    /// ([`Place::provisional`]), is placed again first, as a new handle is.
+    /// has the instance now, unconfirmed. A place another claim contests
+    /// ([`contest`](super::contest)) is placed again first, as a new handle
+    /// is. For [`Device::change_turn`], which judges the place once more, by
+    /// what the row there said before it was judged here.
     ///
     /// # Errors
     ///
@@ -222,33 +229,40 @@ impl<T: TransportPort + 'static> Device<T> {
     /// is silent or another device. Nothing but the ask is sent then. For a
     /// place placed again, as a new handle's placement fails
     /// ([`OpsError::Ambiguous`] when another address answers as the
-    /// instance too).
-    pub(crate) async fn write_target(&self) -> Result<DeviceAddress, OpsError> {
-        let here = self.address();
+    /// instance too). [`OpsError::Together`] when the ask was held back
+    /// (#3231): a write never goes unasked where the table has another
+    /// device.
+    pub(super) async fn write_target(&self) -> Result<Target, OpsError> {
         let Pin::Follows {
             instance,
             network,
-            at,
+            at: own,
         } = &self.pin
         else {
-            return Ok(here);
+            let at = self.address();
+            return Ok(Target { at, place: None });
         };
-        self.client.sweep();
-        if !lock(at).confirmed {
-            // A lone claim's placement another address contested within the
-            // resolve wait (#2824): placed again first, as a new handle is,
-            // which never moves the handles.
-            let key = self.client.key(*network, *instance);
-            self.client.reconfirm(key, *network).await?;
+        let key = self.client.key(*network, *instance);
+        self.client.look_at(key, own);
+        let confirmed = lock(own).confirmed;
+        let place = match confirmed {
+            true => Arc::clone(own),
+            // Boxed, as the question below: seldom needed, and every
+            // write's future would hold it.
+            false => Box::pin(self.client.reconfirm((key, *network), own)).await?,
+        };
+        let at = self.address();
+        // Read before the question: a word that comes while that is out is
+        // news as the change's turn comes, whichever of the two was later.
+        let row = self.client.row_at(&at).await;
+        if !self.client.holds_by(row, &at, *instance) {
+            let answer = Box::pin(self.client.which_at(&at, *instance, left_silence)).await;
+            if !stays_on(answer, *instance)? {
+                return Err(self.not_confirmed(at, Some(answer)).await);
+            }
         }
-        if self.client.holds(&here, *instance).await {
-            return Ok(here);
-        }
-        let answer = self.client.which_at(&here, *instance, left_silence).await;
-        if stays_on(answer, *instance) {
-            return Ok(here);
-        }
-        Err(self.not_confirmed(here, Some(answer)).await)
+        let place = Some((place, row));
+        Ok(Target { at, place })
     }
 
     /// The error of a write a following handle won't send from `here`,
@@ -333,10 +347,18 @@ impl<T: TransportPort + 'static> Client<T> {
     /// no other device there, or the device there last named itself the
     /// instance to the client.
     pub(super) async fn holds(&self, here: &DeviceAddress, instance: u32) -> bool {
-        here.row(self.low_level())
-            .await
-            .is_none_or(|row| row.object_identifier.instance_number() == instance)
-            || self.said(here) == Some(instance)
+        self.holds_by(self.row_at(here).await, here, instance)
+    }
+
+    /// [`holds`](Self::holds), by the `row` just read `here`.
+    pub(super) fn holds_by(&self, row: Option<Row>, here: &DeviceAddress, instance: u32) -> bool {
+        row.is_none_or(|(there, _)| there == instance) || self.said(here) == Some(instance)
+    }
+
+    /// What the discovery table's row at `here` says, if it has one.
+    pub(super) async fn row_at(&self, here: &DeviceAddress) -> Option<Row> {
+        let row = here.row(self.low_level()).await?;
+        Some((row.object_identifier.instance_number(), row.last_announced))
     }
 
     /// What a handle made for `key`'s instance does with the place the
@@ -351,13 +373,11 @@ impl<T: TransportPort + 'static> Client<T> {
     /// placed by asking, the place's address with the claims, and with
     /// what its device answered already.
     pub(super) async fn joining(&self, key: FollowKey) -> Joining {
-        // A lone claim's placement another address contested within the
-        // resolve wait loses its confirmation here (#2824).
-        self.sweep();
         let Some(followed) = self.live_place(key) else {
             return Joining::Ask(None);
         };
         let instance = key.1;
+        self.look_at(key, &followed);
         let (here, confirmed) = {
             let place = lock(&followed);
             (self.localized(place.at.clone()), place.confirmed)
@@ -372,7 +392,9 @@ impl<T: TransportPort + 'static> Client<T> {
             return Joining::Join(followed);
         }
         match self.which_at(&here, instance, left_silence).await {
-            Answer::Unclear | Answer::Failed => Joining::Join(followed),
+            Answer::Unclear | Answer::Failed | Answer::Together(_) | Answer::Announced(_) => {
+                Joining::Join(followed)
+            }
             answer if answer.confirms(instance) => Joining::Join(followed),
             answer => Joining::Ask(Some((here, Some(answer)))),
         }
@@ -387,8 +409,8 @@ impl<T: TransportPort + 'static> Client<T> {
     /// The place of the handles following `key`, at `address`, where its
     /// device has just confirmed the instance (#2824), with what each claim
     /// `asked` answered: a new one, or the live one there, marked
-    /// confirmed, `provisional` for a placement on a lone claim
-    /// ([`Place::provisional`]). A new handle's placement never moves the
+    /// confirmed, with the `window` in which another claim contests it
+    /// ([`Place::window`]). A new handle's placement never moves the
     /// handles or a watch hub following the instance already (#2795: only
     /// their own reads move them).
     ///
@@ -403,7 +425,7 @@ impl<T: TransportPort + 'static> Client<T> {
         key: FollowKey,
         address: DeviceAddress,
         asked: &[(DeviceAddress, Answer)],
-        provisional: Option<(Instant, Instant)>,
+        window: Option<Window>,
     ) -> Result<Followed, OpsError> {
         let held = {
             let mut follows = lock(&self.shared.follows);
@@ -415,7 +437,7 @@ impl<T: TransportPort + 'static> Client<T> {
                         asked: None,
                         confirmed: true,
                         settled: false,
-                        provisional,
+                        window,
                     }));
                     keep_room(&mut follows, |entry| entry.strong_count() > 0);
                     follows.insert(key, Arc::downgrade(&followed));
@@ -427,7 +449,7 @@ impl<T: TransportPort + 'static> Client<T> {
         let here = self.localized(place.at.clone());
         if here == address {
             place.confirmed = true;
-            place.provisional = provisional;
+            place.window = window;
             drop(place);
             return Ok(held);
         }
@@ -491,7 +513,7 @@ impl<T: TransportPort + 'static> Client<T> {
             asked: None,
             confirmed: false,
             settled: false,
-            provisional: None,
+            window: None,
         }));
         keep_room(&mut follows, |entry| entry.strong_count() > 0);
         follows.insert(key, Arc::downgrade(&followed));
@@ -510,8 +532,19 @@ impl<T: TransportPort + 'static> Client<T> {
     /// the wildcard for the first time). The second only counts for a place
     /// a handle moves to once its own place was asked and didn't answer as
     /// the instance (#2795): its callers ask that first.
-    pub(crate) async fn answers_as(&self, address: &DeviceAddress, instance: u32) -> bool {
-        self.which_at(address, instance, silence).await.instance() == Some(instance)
+    ///
+    /// # Errors
+    ///
+    /// When the question was held back (#3231): it isn't known.
+    async fn answers_as(
+        &self,
+        address: &DeviceAddress,
+        instance: u32,
+    ) -> Result<bool, TogetherError> {
+        match self.which_at(address, instance, silence).await {
+            Answer::Together(held) => Err(held),
+            answer => Ok(answer.confirms(instance)),
+        }
     }
 
     /// Whether a handle following `instance` stays at `here`, the device
@@ -519,7 +552,15 @@ impl<T: TransportPort + 'static> Client<T> {
     /// as the instance, or says nothing of which it is (another error, a
     /// Reject or an Abort), or the client failed the ask, a router's reject
     /// included. Only silence or another device moves a handle (#2795).
-    pub(crate) async fn stays(&self, here: &DeviceAddress, instance: u32) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// When the question was held back (#3231): it isn't known.
+    pub(crate) async fn stays(
+        &self,
+        here: &DeviceAddress,
+        instance: u32,
+    ) -> Result<bool, TogetherError> {
         stays_on(self.which_at(here, instance, left_silence).await, instance)
     }
 
@@ -534,13 +575,18 @@ impl<T: TransportPort + 'static> Client<T> {
     /// With no route to `from`, its station is asked for first, by a
     /// Who-Is for the instance addressed to it, then one to its network:
     /// found as the instance, the read goes there again; silent, or
-    /// another device answering, that is its answer. If another handle
+    /// another device answering, that is its answer. An answer the full
+    /// discovery table dropped is no silence (#2833): the handle stays, and
+    /// a later read asks again. If another handle
     /// sharing `followed` moved it meanwhile, where it went. `None` to stay
     /// and keep the read's error (#2795).
     ///
     /// # Errors
     ///
     /// [`Error::AmbiguousDevice`] when two or more other addresses claim it.
+    /// With no route to `from`, so with nothing of the read sent,
+    /// [`Error::Together`] when a question was held back (#3231); a read
+    /// that went out keeps its own error then.
     pub(crate) async fn relocate(
         &self,
         key: FollowKey,
@@ -562,31 +608,44 @@ impl<T: TransportPort + 'static> Client<T> {
                 // Another device answers there, or none, asked: look
                 // elsewhere.
                 Ok(_) | Err(OpsError::UnknownDevice { asked: Some(_), .. }) => {}
-                // Nothing asked (a clone that sends no Who-Is), or the
-                // client failed: no word of the device's.
+                Err(OpsError::Together(held)) => return Err(held.into()),
+                // Nothing asked (a clone that sends no Who-Is), an answer
+                // the full table dropped, or the client failed: no word of
+                // the device's.
                 Err(_) => return Ok(None),
             }
         }
         let Some(to) = self.candidate(key, followed, from, wait).await? else {
             return Ok(None);
         };
-        if !routeless && self.stays(from, key.1).await {
-            tracing::debug!(
-                "device {} is said to answer at {to}, and still answers at {from}; the handle \
-                 stays",
-                key.1
-            );
-            return Ok(None);
+        if !routeless {
+            match self.stays(from, key.1).await {
+                Ok(false) => {}
+                Ok(true) => {
+                    tracing::debug!(
+                        "device {} is said to answer at {to}, and still answers at {from}; the \
+                         handle stays",
+                        key.1
+                    );
+                    return Ok(None);
+                }
+                // Held back: the read keeps the error it ended with.
+                Err(_) => return Ok(None),
+            }
         }
-        if !self.answers_as(&to, key.1).await {
-            tracing::debug!(
-                "device {} is said to answer at {to}, which doesn't answer as it; the handle \
-                 stays at {from}",
-                key.1
-            );
-            return Ok(None);
+        match self.answers_as(&to, key.1).await {
+            Ok(true) => Ok(Some(self.move_to(key, followed, from, to))),
+            Ok(false) => {
+                tracing::debug!(
+                    "device {} is said to answer at {to}, which doesn't answer as it; the handle \
+                     stays at {from}",
+                    key.1
+                );
+                Ok(None)
+            }
+            Err(held) if routeless => Err(held.into()),
+            Err(_) => Ok(None),
         }
-        Ok(Some(self.move_to(key, followed, from, to)))
     }
 
     /// Where `key`'s instance may be now, for a following handle whose
@@ -661,16 +720,19 @@ impl<T: TransportPort + 'static> Client<T> {
     /// handles sharing `followed` last reached it, never on every network,
     /// unless they sent one less than [`QUIET`] ago: who answers it decides
     /// their next timeout. A Who-Is that can't be sent is one asked all the
-    /// same.
+    /// same, but for one held back from requests kept together (#3231): the
+    /// next timeout asks then.
     async fn ask(&self, key: FollowKey, followed: &Followed) {
         let (_, instance) = key;
         let Ok(range) = DeviceInstanceRange::single(instance) else {
             return;
         };
         let asked = now();
+        let before;
         {
             let mut place = lock(followed);
-            let recent = place.asked.is_some_and(|last| {
+            before = place.asked;
+            let recent = before.is_some_and(|last| {
                 asked
                     .checked_duration_since(last)
                     .is_none_or(|since| since < QUIET)
@@ -686,6 +748,9 @@ impl<T: TransportPort + 'static> Client<T> {
         let scope = Scope::from(ResolveScope::on(seen));
         if let Err(error) = self.who_is(&scope, Some(range)).await {
             tracing::debug!("asking where device {instance} went: {error}");
+            if matches!(error, OpsError::Together(_)) {
+                lock(followed).asked = before;
+            }
         }
     }
 
@@ -708,18 +773,22 @@ impl<T: TransportPort + 'static> Client<T> {
             if now != *from {
                 return now;
             }
-            place.at = to.clone();
-            place.confirmed = true;
-            place.provisional = None;
+            self.moved_place(key, &mut place, &to);
         }
         self.moved(key.1, from.clone(), to.clone());
-        // Shared again by the next handle made for it, if none holds it.
+        self.share(key, followed);
+        to
+    }
+
+    /// `followed` is shared by the next handle made for `key`'s instance,
+    /// if no place of it is: the follow table may have dropped it, or have
+    /// it under the network's number before that was known as this client's.
+    pub(super) fn share(&self, key: FollowKey, followed: &Followed) {
         let mut follows = lock(&self.shared.follows);
         if follows.get(&key).and_then(Weak::upgrade).is_none() {
             keep_room(&mut follows, |entry| entry.strong_count() > 0);
             follows.insert(key, Arc::downgrade(followed));
         }
-        to
     }
 
     /// What the discovery table says of `instance` besides `here`, among
@@ -812,33 +881,35 @@ impl<T: TransportPort + 'static> Client<T> {
     /// ([`Client::rpm_limit`]) on the same terms, and, after a loss, the
     /// follow table's entries no handle holds. After a burst of the table's
     /// changes this client missed, it forgets every remembered instance and
-    /// limit: a later call learns them again.
+    /// limit: a later call learns them again. The places the claims among
+    /// the changes contest are judged first ([`contest`](super::contest)).
+    /// The changes stay locked until all of this is done: another caller
+    /// that finds none waiting finds what they did, so no write goes by what
+    /// one of them has just undone (#3268).
     pub(crate) fn sweep(&self) {
         // Each address changed, with the instance announced there; `None`
         // for a row lost.
         let mut changed = Vec::new();
         // Each I-Am among them: its address, instance and time.
-        let mut announced = Vec::new();
+        let mut announced: Vec<Heard> = Vec::new();
         let mut missed = false;
-        {
-            let mut changes = lock(&self.shared.changes);
-            loop {
-                match changes.try_recv() {
-                    Ok(event) => {
-                        let Some(address) = DeviceAddress::of(&event.device) else {
-                            continue;
-                        };
-                        let named = (event.kind != DeviceEventKind::Lost)
-                            .then(|| event.device.object_identifier.instance_number());
-                        let address = self.localized(address);
-                        if let (Some(instance), Some(at)) = (named, event.device.last_announced) {
-                            announced.push((address.clone(), instance, at));
-                        }
-                        changed.push((address, named));
+        let mut changes = lock(&self.shared.changes);
+        loop {
+            match changes.try_recv() {
+                Ok(event) => {
+                    let Some(address) = DeviceAddress::of(&event.device) else {
+                        continue;
+                    };
+                    let named = (event.kind != DeviceEventKind::Lost)
+                        .then(|| event.device.object_identifier.instance_number());
+                    let address = self.localized(address);
+                    if let (Some(instance), Some(at)) = (named, event.device.last_announced) {
+                        announced.push((address.clone(), instance, at));
                     }
-                    Err(TryRecvError::Lagged(_)) => missed = true,
-                    Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+                    changed.push((address, named));
                 }
+                Err(TryRecvError::Lagged(_)) => missed = true,
+                Err(TryRecvError::Empty | TryRecvError::Closed) => break,
             }
         }
         if changed.is_empty() && !missed {
@@ -859,62 +930,14 @@ impl<T: TransportPort + 'static> Client<T> {
                 }
             }
         }
-        {
-            let mut limits = lock(&self.shared.rpm_limits);
-            if missed {
-                limits.clear();
-            }
-            for (address, named) in &changed {
-                if limits
-                    .get(address)
-                    .is_some_and(|&(instance, _)| Some(instance) != *named)
-                {
-                    limits.remove(address);
-                }
-            }
-        }
+        self.forget_sizes(&changed, missed);
         if missed || changed.iter().any(|(_, named)| named.is_none()) {
             lock(&self.shared.follows).retain(|_, entry| entry.strong_count() > 0);
         }
 
         // And the COV support learned there, on the same terms (#2603).
         self.forget_cov(&changed, missed);
-    }
-}
-
-impl<T: TransportPort + 'static> Client<T> {
-    /// Clear the confirmation of each live place a lone claim's placement
-    /// gave ([`Place::provisional`]) whose instance another address
-    /// `announced` within its window (#2824): its next handle or write asks
-    /// again. A burst of the table's changes missed (`missed`) clears those
-    /// whose window is still open. A window that is over, every I-Am within
-    /// it seen by now, ends: the place is the handles' own rules' to judge.
-    fn contest(&self, announced: &[(DeviceAddress, u32, Instant)], missed: bool) {
-        let places: Vec<(u32, Followed)> = lock(&self.shared.follows)
-            .iter()
-            .filter_map(|(key, place)| Some((key.1, place.upgrade()?)))
-            .collect();
-        let now = now();
-        for (instance, place) in places {
-            let mut place = lock(&place);
-            let Some((from, until)) = place.provisional else {
-                continue;
-            };
-            let here = self.localized(place.at.clone());
-            let claimed = announced.iter().any(|(at, claimed, when)| {
-                *claimed == instance && *at != here && (from..=until).contains(when)
-            });
-            if claimed || (missed && now <= until) {
-                tracing::debug!(
-                    "device {instance}, placed at {here} on its one claim, may be claimed \
-                     elsewhere too: its next handle or write asks again"
-                );
-                place.confirmed = false;
-                place.provisional = None;
-            } else if now > until {
-                place.provisional = None;
-            }
-        }
+        drop(changes);
     }
 }
 
@@ -922,11 +945,18 @@ impl<T: TransportPort + 'static> Client<T> {
 /// which it is ([`Client::stays`]): as the instance, or with no word of
 /// which it is (another error, a Reject or an Abort, or the client's own
 /// failure). Only silence or another device moves a handle (#2795).
-pub(super) fn stays_on(answer: Answer, instance: u32) -> bool {
+///
+/// # Errors
+///
+/// When the question was held back (#3231). It wasn't asked, so the caller
+/// sends nothing on: the table may have another device there, and the
+/// requests that held the question back may be done before the next one.
+pub(super) fn stays_on(answer: Answer, instance: u32) -> Result<bool, TogetherError> {
     match answer {
-        Answer::Is(found) | Answer::Has(found) => found == instance,
-        Answer::Unclear | Answer::Failed => true,
-        Answer::Not | Answer::Silent => false,
+        Answer::Is(found) | Answer::Has(found) | Answer::Announced(found) => Ok(found == instance),
+        Answer::Unclear | Answer::Failed => Ok(true),
+        Answer::Not | Answer::Silent => Ok(false),
+        Answer::Together(held) => Err(held),
     }
 }
 
@@ -956,10 +986,4 @@ pub(super) fn announced_before(own: Option<Instant>, other: Option<Instant>) -> 
         (Some(own), Some(other)) => other.checked_duration_since(own) >= Some(QUIET),
         _ => false,
     }
-}
-
-/// Now on the discovery table's clock, which is tokio's: a paused test
-/// clock moves it.
-fn now() -> Instant {
-    tokio::time::Instant::now().into_std()
 }

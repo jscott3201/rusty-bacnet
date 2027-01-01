@@ -1,5 +1,6 @@
 use super::*;
 use PropertyIdentifier as P;
+use bacnet_objects::host::NetworkPorts;
 use bacnet_objects::{network_port::NetworkPortObject, traits::BACnetObject};
 use bacnet_types::primitives::PropertyValue;
 
@@ -113,14 +114,25 @@ fn pics_non_bip_application_profiles_exclude_ipv4_rows() {
         (P::CHANGES_PENDING, false, false),
         (P::PROPERTY_LIST, false, false),
     ];
-    for kind in [
-        bacnet_types::enums::NetworkType::ETHERNET,
-        bacnet_types::enums::NetworkType::VIRTUAL,
-    ] {
-        let object =
-            NetworkPortObject::new_non_bip(0, "non-B/IP", kind, 0, Default::default(), 1476)
-                .unwrap();
-        let mut db = ObjectDatabase::new();
+    let non_bip = |kind| {
+        NetworkPortObject::new_non_bip(0, "non-B/IP", kind, 0, Default::default(), 1476).unwrap()
+    };
+    // A BACnet/SC port serves the same rows below 24 (#2852): addendum cc's
+    // rows come with the claim of 24, which the port refuses for now.
+    let claimed = [
+        bacnet_types::protocol_revision::ProtocolRevision::R22,
+        bacnet_types::protocol_revision::ProtocolRevision::R23,
+    ];
+    let objects = claimed.into_iter().flat_map(|claimed| {
+        [
+            non_bip(bacnet_types::enums::NetworkType::ETHERNET),
+            non_bip(bacnet_types::enums::NetworkType::VIRTUAL),
+            NetworkPortObject::new_sc(0, "SC", 0, [2; 6], 1476).unwrap(),
+        ]
+        .map(move |object| (claimed, object))
+    });
+    for (claimed, object) in objects {
+        let mut db = ObjectDatabase::with_protocol_revision(claimed);
         db.add(Box::new(object)).unwrap();
         let pics = generate_pics(&db, &ServerConfig::default(), &PicsConfig::default())
             .instance_types_only(&db);
@@ -219,10 +231,8 @@ fn pics_network_port_lists_the_rows_its_bip_mode_adds() {
             .unwrap(),
         ))
         .unwrap();
-        let (_, _lease) = db
-            .reserve_bip_port_internal(oid, [127, 0, 0, 1], 47808)
-            .unwrap();
-        db.publish_bip_port_internal(oid, [127, 0, 0, 1], 47808, 1476, mode)
+        let (_, _lease) = db.reserve_bip_port(oid, [127, 0, 0, 1], 47808).unwrap();
+        db.publish_bip_port(oid, [127, 0, 0, 1], 47808, 1476, mode)
             .unwrap();
         let pics = generate_pics(&db, &ServerConfig::default(), &PicsConfig::default())
             .instance_types_only(&db);
@@ -315,13 +325,10 @@ fn pics_lists_the_pending_rows_writable_only_when_their_view_can_change() {
                     .unwrap(),
                 ))
                 .unwrap();
-                let (_, _lease) = db
-                    .reserve_bip_port_internal(oid, [127, 0, 0, 1], 47808)
+                let (_, _lease) = db.reserve_bip_port(oid, [127, 0, 0, 1], 47808).unwrap();
+                db.publish_bip_port(oid, [127, 0, 0, 1], 47808, 1476, mode)
                     .unwrap();
-                db.publish_bip_port_internal(oid, [127, 0, 0, 1], 47808, 1476, mode)
-                    .unwrap();
-                db.set_network_port_activation_internal(oid, activation)
-                    .unwrap();
+                db.set_network_port_activation(oid, activation).unwrap();
                 let pics = generate_pics(&db, &ServerConfig::default(), &PicsConfig::default())
                     .instance_types_only(&db);
                 let listed = &pics.supported_object_types[0].supported_properties;
@@ -425,10 +432,8 @@ fn pics_network_port_lists_the_ipv6_rows_in_each_mode() {
             NetworkPortObject::new_bip6(1, "NP-1", config.clone()).unwrap(),
         ))
         .unwrap();
-        let (_, _lease) = db
-            .reserve_bip6_port_internal(oid, ip.octets(), 47808)
-            .unwrap();
-        db.publish_bip6_port_internal(
+        let (_, _lease) = db.reserve_bip6_port(oid, ip.octets(), 47808).unwrap();
+        db.publish_bip6_port(
             oid,
             ip.octets(),
             47808,
@@ -438,8 +443,7 @@ fn pics_network_port_lists_the_ipv6_rows_in_each_mode() {
             mode,
         )
         .unwrap();
-        db.set_network_port_activation_internal(oid, activation)
-            .unwrap();
+        db.set_network_port_activation(oid, activation).unwrap();
         let pics = generate_pics(&db, &ServerConfig::default(), &PicsConfig::default())
             .instance_types_only(&db);
         let rows: Vec<_> = pics.supported_object_types[0]
@@ -507,16 +511,13 @@ fn pics_lists_the_nat_rows_of_a_nat_capable_ipv4_bbmd() {
             NetworkPortObject::new_bip(1, "NP-1", config).unwrap(),
         ))
         .unwrap();
-        let (_, _lease) = db
-            .reserve_bip_port_internal(oid, [127, 0, 0, 1], 47808)
-            .unwrap();
+        let (_, _lease) = db.reserve_bip_port(oid, [127, 0, 0, 1], 47808).unwrap();
         let mode = BipPortMode::Bbmd {
             tables: Some(Arc::new(NatViews(can_change))),
         };
-        db.publish_bip_port_internal(oid, [127, 0, 0, 1], 47808, 1476, mode)
+        db.publish_bip_port(oid, [127, 0, 0, 1], 47808, 1476, mode)
             .unwrap();
-        db.set_network_port_activation_internal(oid, activation)
-            .unwrap();
+        db.set_network_port_activation(oid, activation).unwrap();
         let pics = generate_pics(&db, &ServerConfig::default(), &PicsConfig::default())
             .instance_types_only(&db);
         let listed = &pics.supported_object_types[0].supported_properties;
@@ -573,16 +574,13 @@ fn pics_lists_the_multicast_row_of_a_port_that_can_use_multicast() {
             NetworkPortObject::new_bip(1, "NP-1", config).unwrap(),
         ))
         .unwrap();
-        let (_, _lease) = db
-            .reserve_bip_port_internal(oid, [127, 0, 0, 1], 47808)
-            .unwrap();
-        db.publish_bip_port_internal(oid, [127, 0, 0, 1], 47808, 1476, BipPortMode::Normal)
+        let (_, _lease) = db.reserve_bip_port(oid, [127, 0, 0, 1], 47808).unwrap();
+        db.publish_bip_port(oid, [127, 0, 0, 1], 47808, 1476, BipPortMode::Normal)
             .unwrap();
         let view = lent
             .then(|| Arc::new(Group(can_change)) as Arc<dyn bacnet_types::bip_port::IpMulticast>);
-        db.set_network_port_multicast_internal(oid, view).unwrap();
-        db.set_network_port_activation_internal(oid, activation)
-            .unwrap();
+        db.set_network_port_multicast(oid, view).unwrap();
+        db.set_network_port_activation(oid, activation).unwrap();
         let pics = generate_pics(&db, &ServerConfig::default(), &PicsConfig::default())
             .instance_types_only(&db);
         let row = pics.supported_object_types[0]
@@ -602,4 +600,71 @@ fn pics_lists_the_multicast_row_of_a_port_that_can_use_multicast() {
             None => assert!(!lent, "{case}"),
         }
     }
+}
+
+/// A hub function that never ran, for a port's profile; the PICS reads only
+/// the port's metadata.
+struct NoHub;
+impl bacnet_types::sc_port::ScHubFunctionStatus for NoHub {
+    fn enabled(&self) -> bool {
+        false
+    }
+    fn connections(&self) -> Vec<bacnet_types::constructed::BACnetSCHubFunctionConnection> {
+        Vec::new()
+    }
+    fn failed_requests(&self) -> Vec<bacnet_types::constructed::BACnetSCFailedConnectionRequest> {
+        Vec::new()
+    }
+}
+
+/// At claim 24 a BACnet/SC port's PICS lists its read-only status rows
+/// (#2852): the record of each hub connection, optional, on every SC port;
+/// and with a hub lent, its connections and the requests it refused, which
+/// their presence conditions (footnotes 2 and 8 of Table 12-71.8) then
+/// require.
+#[test]
+fn pics_lists_the_sc_status_rows_at_24() {
+    use bacnet_objects::network_port::{ScHubFunction, ScPortProfile};
+    use bacnet_types::protocol_revision::ProtocolRevision;
+    let status_rows = |hub: bool| {
+        let profile = match hub {
+            true => ScPortProfile::default()
+                .with_hub_function(ScHubFunction::new(std::sync::Arc::new(NoHub))),
+            false => ScPortProfile::default(),
+        };
+        let port =
+            NetworkPortObject::new_sc_with_profile(0, "SC", 0, [2; 6], 1476, profile).unwrap();
+        let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R24);
+        db.add(Box::new(port)).unwrap();
+        let pics = generate_pics(&db, &ServerConfig::default(), &PicsConfig::default())
+            .instance_types_only(&db);
+        let rows: Vec<_> = pics.supported_object_types[0]
+            .supported_properties
+            .iter()
+            .map(|row| (row.property_id, row.access.optional, row.access.writable))
+            .filter(|(property, _, _)| {
+                [
+                    P::SC_PRIMARY_HUB_CONNECTION_STATUS,
+                    P::SC_FAILOVER_HUB_CONNECTION_STATUS,
+                    P::SC_HUB_FUNCTION_CONNECTION_STATUS,
+                    P::SC_DIRECT_CONNECT_CONNECTION_STATUS,
+                    P::SC_FAILED_CONNECTION_REQUESTS,
+                ]
+                .contains(property)
+            })
+            .collect();
+        rows
+    };
+    let hub_rows = [
+        (P::SC_PRIMARY_HUB_CONNECTION_STATUS, true, false),
+        (P::SC_FAILOVER_HUB_CONNECTION_STATUS, true, false),
+    ];
+    assert_eq!(status_rows(false), sorted_rows(&hub_rows));
+    let with_hub = [
+        hub_rows[0],
+        hub_rows[1],
+        (P::SC_HUB_FUNCTION_CONNECTION_STATUS, false, false),
+        (P::SC_FAILED_CONNECTION_REQUESTS, false, false),
+    ];
+    assert_eq!(status_rows(true), sorted_rows(&with_hub));
 }

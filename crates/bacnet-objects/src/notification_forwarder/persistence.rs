@@ -1,8 +1,7 @@
 //! Keeping a forwarder's Recipient_List and Subscribed_Recipients across a
 //! restart (Clauses 12.51.8 and 12.51.9).
 //!
-//! Like [`AuditLogPersistence`](crate::audit::AuditLogPersistence), the
-//! storage belongs to the application. The forwarder loads it once, when it is
+//! The storage belongs to the application. The forwarder loads it once, when it is
 //! built, and saves both lists whenever either changes. Saves run on the
 //! forwarder's own writer thread. The bundled server waits for them with the
 //! database guard dropped; a write nobody staged waits where it is
@@ -67,13 +66,13 @@ pub(super) const MAX_FILE_BYTES: u64 = format::MAX_LEN as u64;
 
 /// A file holding one forwarder's lists, replaced whole on each save.
 ///
-/// A save writes a sibling `.tmp` file, synchronizes it, renames it over the
-/// old one and then synchronizes the directory, so a failed save leaves the
-/// previous lists in place and a completed one survives a power loss. Once
-/// the rename succeeds the save has landed: a directory sync that fails is
-/// logged, not returned. (On Windows the directory is not synchronized: see
-/// the [`durable`](crate::durable) module.) It does not coordinate between
-/// processes.
+/// A save writes a temporary file beside it, synchronizes it, renames it over
+/// the old one and then synchronizes the directory, or on Windows writes the
+/// rename through to the disk ([`bacnet_types::durable::publish`]), so a
+/// failed save leaves the previous lists in place and a completed one
+/// survives a power loss. Once the rename succeeds the save has landed: a
+/// directory sync that fails is logged, not returned. It does not
+/// coordinate between processes.
 ///
 /// The file holds what [`snapshot::notification_forwarder::encode`] returns; that module
 /// documents the format.
@@ -100,7 +99,6 @@ impl FileNotificationForwarderPersistence {
     /// Nothing reaches disk: the state is gone when the process ends, so
     /// never use this outside tests.
     #[cfg(feature = "test-support")]
-    #[doc(hidden)]
     pub fn in_memory(memory: crate::durable::MemoryFiles) -> Self {
         let mut store = Self::new("in-memory").expect("a path that isn't empty");
         store.file.keep_in(memory);

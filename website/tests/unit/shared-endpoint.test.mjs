@@ -23,7 +23,7 @@ test('shared-endpoint MDX and raw export use the complete canonical program and 
   assert.equal(rust[0][1], program, 'raw source bytes, including the final newline');
   assert.equal(toml[0][1], manifest, 'raw manifest bytes, including the final newline');
   for (const heading of [
-    'One session owns the connection',
+    'One node owns the connection',
     'Check requester and server scope separately',
     'Add source READ or WRITE Audit reporting deliberately',
     'Close the owner, including after cancellation',

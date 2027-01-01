@@ -119,7 +119,7 @@ pub(super) async fn replace<T: TransportPort + 'static>(
     // The password goes through the throttle both services share (#2915).
     let check_password = |supplied: Option<&str>| {
         let configured = config.dcc_password.as_deref();
-        (dcc_outcomes.passwords).check(configured, supplied, source_mac, source)
+        (dcc_outcomes.passwords).check(configured, supplied, (source_mac, source), &provenance)
     };
     let (proposed, duration) = handlers::device_mgmt::validate_dcc(
         service_data,

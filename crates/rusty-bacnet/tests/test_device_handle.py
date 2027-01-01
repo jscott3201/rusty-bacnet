@@ -76,8 +76,8 @@ DEVICE = 2561
 
 def server(instance: int, **points: float) -> BACnetServer:
     """A device with one analog input, AI 0, and one analog output."""
-    made = BACnetServer(
-        instance, f"Device {instance}", interface="127.0.0.1", port=0,
+    made = BACnetServer.bip(
+        instance, device_name=f"Device {instance}", interface="127.0.0.1", port=0,
         broadcast_address="127.0.0.1",
     )
     made.add_analog_input(0, "Zone Temp", 62, points.get("value", 20.0))
@@ -443,8 +443,8 @@ class SilentPartWayTests(unittest.IsolatedAsyncioTestCase):
     async def test_read_many_keeps_what_was_read(self) -> None:
         # Twenty objects are two batches: the first passes, the second
         # goes unanswered.
-        made = BACnetServer(2562, interface="127.0.0.1", port=0,
-                            broadcast_address="127.0.0.1")
+        made = BACnetServer.bip(2562, interface="127.0.0.1", port=0,
+                                broadcast_address="127.0.0.1")
         for n in range(20):
             made.add_analog_input(n, f"AI {n}", 62, float(n))
         await made.start()
@@ -756,14 +756,14 @@ class InFlightTests(Lab):
 
 class RoutedTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
-        self.router = BACnetRouter([bbmd_port(1), bbmd_port(5)], application="client")
+        self.router = BACnetRouter([bbmd_port(1), bbmd_port(5)], application=True)
         await self.router.start()
         self.addAsyncCleanup(cleanup, self.router.close)
         self.ports = await self.router.ports()
         self.locals = {}
         for network, port in zip((1, 5), self.ports):
-            made = BACnetServer(7000 + network, interface="127.0.0.1", port=0,
-                                foreign_device=ForeignDevice(port.address, ttl=60))
+            made = BACnetServer.bip(7000 + network, interface="127.0.0.1", port=0,
+                                    foreign_device=ForeignDevice(port.address, ttl=60))
             made.add_analog_input(0, f"Sensor {network}", 62, 20.5 + network)
             made.add_analog_output(1, "Damper")
             await made.start()
@@ -773,8 +773,8 @@ class RoutedTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_link_client_reaches_a_routed_device(self) -> None:
         # A client on network 1 (a foreign device of the router's port).
-        c = BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000,
-                         foreign_device=ForeignDevice(self.ports[0].address, ttl=60))
+        c = BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000,
+                             foreign_device=ForeignDevice(self.ports[0].address, ttl=60))
         async with c:
             # A routed instance asks its network, then follows.
             dev = await asyncio.wait_for(c.device("5:7005"), 10)
@@ -801,7 +801,7 @@ class RoutedTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(c.device("9:0x05"), 10)
 
     async def test_a_router_client_names_devices_by_network(self) -> None:
-        c = BACnetClient(transport="router", router=self.router, apdu_timeout_ms=2000)
+        c = BACnetClient.router(self.router, apdu_timeout_ms=2000)
         async with c:
             self.assertEqual(c.resolve_scope, "local")
             # Works: a routed instance, a routed address, and an instance
@@ -831,13 +831,13 @@ class RoutedTests(unittest.IsolatedAsyncioTestCase):
                         await c.device(target)
             with self.assertRaisesRegex(ValueError, "names no one station"):
                 c.discover(scope=local)
-        named = BACnetClient(transport="router", router=self.router, resolve_scope="local")
+        named = BACnetClient.router(self.router, resolve_scope="local")
         self.assertEqual(named.resolve_scope, "local")
 
     async def test_a_router_client_given_a_scope_asks_there(self) -> None:
         # Given a network to ask on, a bare instance is looked for there.
-        asking = BACnetClient(transport="router", router=self.router, apdu_timeout_ms=2000,
-                              resolve_scope=5)
+        asking = BACnetClient.router(self.router, apdu_timeout_ms=2000,
+                                     resolve_scope=5)
         self.assertEqual(asking.resolve_scope, 5)
         async with asking:
             dev = await asyncio.wait_for(asking.device(7005), 10)
@@ -947,7 +947,7 @@ class StubParityTests(unittest.TestCase):
                        if isinstance(node, ast.FunctionDef)}
         self.assertNotIn("who_is_directed", client_stub)
         self.assertIn("resolve_scope", client_stub)
-        self.assertEqual(runtime_parameters(BACnetClient)[-5],
+        self.assertEqual(runtime_parameters(BACnetClient.bip)[-5],
                          ("resolve_scope", inspect.Parameter.KEYWORD_ONLY))
 
     def test_the_exception_tree_matches_the_stub(self) -> None:

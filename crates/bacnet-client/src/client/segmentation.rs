@@ -50,7 +50,7 @@ enum WindowAck {
 
 /// Split a request's service data into segments the peer takes, at most
 /// `remote_max_segments` of them when it set a bound.
-fn split_request(
+pub(super) fn split_request(
     service_data: &[u8],
     remote_max_apdu: u16,
     remote_max_segments: Option<u32>,
@@ -102,7 +102,8 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
 
         let (seg_ack_tx, mut seg_ack_rx) = mpsc::channel(16);
         // A refusal is a closed seat, the node's DeviceCommunicationControl,
-        // or a request the node audits (#2617).
+        // a request the node audits (#2617), or a request whose record is
+        // being made (#3149), which registers there.
         let (invoke_id, registration) = match self.register_transaction(
             tsm_mac.clone(),
             transaction_peer.canonical,
@@ -147,15 +148,15 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             self.seg_ack_senders.lock().insert(
                 key,
                 SegmentAckRoute {
-                    owner: owner.clone(),
+                    owner: owner.identity(),
                     sender: seg_ack_tx.clone(),
                 },
             );
         }
 
         // Tseg: the segment timeout, which defaults to the APDU timeout.
-        let timeout_duration = Duration::from_millis(self.config.segment_timeout_ms());
-        let max_ack_retries = self.config.apdu_retries;
+        let timeout_duration = self.config.requests.segment_timeout();
+        let max_ack_retries = self.config.requests.apdu_retries();
         // Segment zero goes alone, carrying the window this side proposes;
         // the receiver's answer to it grants the window every later group
         // uses (Clause 5.4.4.1), unless this peer once left it unanswered
@@ -192,7 +193,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         self.segment_zero_answered(first, &mut seg_ack_rx, &tsm_mac);
         self.note_answer(limits.sized_by, &result);
         if let Some(lease) = limits.routed_path_lease.as_ref() {
-            self.settle_routed(lease, (&tsm_mac, invoke_id, &owner), &mut result);
+            self.settle_routed(lease, (&tsm_mac, invoke_id, &owner), true, &mut result);
         }
 
         #[cfg(test)]
@@ -382,6 +383,16 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 // cuts it off as sent (#1833).
                 let sent = match sent {
                     Err(error) if seq > 0 => Err(super::requests::retry_refused(error)),
+                    Err(error) => {
+                        // Segment 0's first sending: nothing left, unless
+                        // the send was cut off part-way (#3149).
+                        if self.outcomes.is_some()
+                            && !matches!(error, Error::RequestCutOff { sent: true })
+                        {
+                            super::outcome::unsent();
+                        }
+                        Err(error)
+                    }
                     sent => sent,
                 };
                 match sent? {
@@ -496,7 +507,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                             transfer.send_context.tsm_mac,
                         );
                         ack_retries += 1;
-                        if ack_retries > u16::from(transfer.max_ack_retries) {
+                        if ack_retries > u16::from(transfer.max_ack_retries)
+                            || attempts::spent(ack_retries - 1)
+                        {
                             return Err(Error::abort(bacnet_types::enums::AbortReason::TSM_TIMEOUT));
                         }
                         warn!(

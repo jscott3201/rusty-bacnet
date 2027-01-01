@@ -13,10 +13,14 @@
 //! low-level client, the limits and the per-address memory of RPM
 //! refusals, and hands out [`Device`] handles, whose methods are the read
 //! operations as plain async calls. Cancelling a call means dropping its
-//! future: a turn's wait is cancel-safe, and a request already sent is
-//! abandoned to the client's transaction state machine. A `Client` is
-//! cheap to clone: clones share one client, one set of limits and one
-//! memory.
+//! future: a turn's wait is cancel-safe, and a request already open is
+//! given up, its invoke ID kept out of the client's pool for one APDU
+//! timeout (#3037). That pool serves every device, so a front end that
+//! cancels calls faster than about the pool per APDU timeout gets
+//! `LimitReached` refusals; the low-level client's
+//! [`confirmed_request`](bacnet_client::client::BACnetClient::confirmed_request)
+//! gives the figures, under "Dropping the future". A `Client` is cheap to
+//! clone: clones share one client, one set of limits and one memory.
 //!
 //! An application connects with a builder that names its link
 //! ([`Client::bip`], [`Client::bip6`], `Client::sc` with `sc-tls`,
@@ -32,11 +36,16 @@
 
 pub(crate) mod batch;
 mod connect;
+pub(crate) mod contact;
 mod discover;
 pub(crate) mod find;
 mod log;
 pub(crate) mod read;
+mod receive_end;
 pub(crate) mod routed_paths;
+mod sizes;
+pub(crate) mod tries;
+pub(crate) use sizes::{REMEMBERED_FOR, Tester};
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
@@ -164,16 +173,17 @@ impl DeviceSummary {
 /// ReadProperty for the client's life; the instance the device last named
 /// itself, read by a handle made from the address or in answer to a watch
 /// hub's own reads (#2603); the most properties one ReadPropertyMultiple of
-/// [`Device::point_records`] can ask it for, once it couldn't send a larger
-/// batch's answer ([`rpm_limit`](Self::rpm_limit)); and what a watch hub
-/// learned there: that the device refused a COV service, or a read by the
-/// wildcard instance. All but the first go when the discovery table loses
+/// [`Device::point_records`] and a watch's polls ask it for, once a larger
+/// batch was too large for it ([`rpm_limit`](Self::rpm_limit)); and what a watch hub
+/// learned there: that the device refused a COV service, or, for an hour, a
+/// read by the wildcard instance. All but the first go when the discovery table loses
 /// its row at that address or a device there announces another instance,
 /// since another device may answer there now, and when more of the table's
 /// changes came at once than the client's channel holds, as it then can't
 /// tell which addresses changed: each device's next point records cost one
-/// refused request to learn the limit again. Each is kept for at most 4,096
-/// addresses.
+/// refused request to learn the limit again. A limit learnt from a device's
+/// silence alone stays with a lost row, as it is tested within the hour.
+/// Each is kept for at most 4,096 addresses.
 ///
 /// The transport type defaults to [`AnyTransport`], which the connect
 /// builders ([`bip`](Client::bip) and the others) make, so an application
@@ -188,8 +198,10 @@ pub struct Client<T: TransportPort + 'static = AnyTransport> {
     resolve_scope: ResolveScope,
     /// The priorities this clone's handles may write and relinquish at.
     write_policy: WritePolicy,
-    /// What this clone's watches take unless told otherwise.
-    pub(crate) watch_settings: WatchSettings,
+    /// What this clone's watches take unless told otherwise. Shared, so a
+    /// client held across an await stays small as the settings grow
+    /// (#3137, #3138): the CLI's `sc-cert` step holds several.
+    pub(crate) watch_settings: Arc<WatchSettings>,
 }
 
 /// What a [`Client`]'s clones share. Each std mutex is held only to look up
@@ -200,12 +212,9 @@ pub(crate) struct Shared<T: TransportPort + 'static> {
     /// Addresses whose device refused ReadPropertyMultiple, read by
     /// ReadProperty from then on.
     no_rpm: Mutex<HashSet<DeviceAddress>>,
-    /// The most properties one ReadPropertyMultiple of point records asks
-    /// for at each address whose device couldn't send a larger batch's
-    /// answer ([`Client::rpm_limit`]), with the instance that device had:
-    /// it only ever shrinks, and goes with the address's other learned
-    /// facts (`Client::sweep`); at most `device::follow::REMEMBERED`.
-    pub(crate) rpm_limits: Mutex<HashMap<DeviceAddress, (u32, usize)>>,
+    /// How large a request each address's device takes ([`sizes`]), at most
+    /// `device::follow::REMEMBERED`.
+    pub(crate) sizes: Mutex<HashMap<DeviceAddress, sizes::Sizes>>,
     /// The ranges of subscriber process identifiers the client's live hubs
     /// hold, so no two alive at once share one (#2185).
     pub(crate) ranges: Mutex<crate::watch::hub::ranges::Ranges>,
@@ -250,7 +259,7 @@ impl<T: TransportPort + 'static> Clone for Client<T> {
             resolve_wait: self.resolve_wait,
             resolve_scope: self.resolve_scope,
             write_policy: self.write_policy,
-            watch_settings: self.watch_settings.clone(),
+            watch_settings: Arc::clone(&self.watch_settings),
         }
     }
 }
@@ -271,7 +280,7 @@ impl<T: TransportPort + 'static> Client<T> {
                 client,
                 limits,
                 no_rpm: Mutex::new(HashSet::new()),
-                rpm_limits: Mutex::new(HashMap::new()),
+                sizes: Mutex::new(HashMap::new()),
                 ranges: Mutex::default(),
                 watch_pool: Mutex::new(crate::watch::Pool::new()),
                 cov: Mutex::new(HashMap::new()),
@@ -286,7 +295,7 @@ impl<T: TransportPort + 'static> Client<T> {
             resolve_wait: Some(RESOLVE_WAIT),
             resolve_scope: ResolveScope::default(),
             write_policy: WritePolicy::default(),
-            watch_settings: WatchSettings::default(),
+            watch_settings: Arc::default(),
         }
     }
 
@@ -299,7 +308,7 @@ impl<T: TransportPort + 'static> Client<T> {
             resolve_wait: Some(RESOLVE_WAIT),
             resolve_scope: ResolveScope::default(),
             write_policy: WritePolicy::default(),
-            watch_settings: WatchSettings::default(),
+            watch_settings: Arc::default(),
         }
     }
 
@@ -333,8 +342,18 @@ impl<T: TransportPort + 'static> Client<T> {
     /// handles, after a request times out, ask once where the device went
     /// and give the answers that long (see [`QUIET`](crate::device::QUIET)).
     /// A first placement by instance gives its Who-Is's answers `wait`
-    /// where it goes beyond this network or a claim is routed, and a
-    /// handle placed on a lone claim stays provisional that long (#2824).
+    /// where it goes beyond this network or a claim is routed, and the
+    /// place it gives stays provisional that long: another claim to the
+    /// instance by then has the next handle or write ask again (#2824).
+    ///
+    /// With the discovery table full (4,096 addresses), an answer later than
+    /// 30 seconds after the Who-Is takes no row there (#2833), so a
+    /// placement still waiting then fails as
+    /// [`OpsError::TableFull`](crate::OpsError::TableFull) however long
+    /// `wait` is. The answer of a station behind a router, looked for by its
+    /// address, takes none at all
+    /// ([`OpsError::NoRoomForRoute`](crate::OpsError::NoRoomForRoute), #3248).
+    ///
     /// `None` sends no Who-Is: such a handle fails at once with
     /// [`OpsError::UnknownDevice`](crate::OpsError::UnknownDevice), as does a routed address the discovery
     /// table holds no router for, and a following one goes by the
@@ -444,57 +463,6 @@ impl<T: TransportPort + 'static> Client<T> {
     pub(crate) fn refuse_rpm(&self, address: &DeviceAddress) {
         lock(&self.shared.no_rpm).insert(address.clone());
     }
-
-    /// The most properties one ReadPropertyMultiple of
-    /// [`Device::point_records`] asks the device at `device` for, once it
-    /// couldn't send the answer to a larger batch of several objects (an
-    /// abort or reject for the answer's size, or a request too long for
-    /// the link or a router's path): half that batch's properties, so it
-    /// holds for any [`InventoryOptions`](crate::InventoryOptions), whose
-    /// objects ask for more or fewer each. `None` while no batch was
-    /// refused for its size, and 32 properties apply.
-    ///
-    /// It only shrinks: a device whose buffer was full once keeps the
-    /// smaller batches, which cost more requests but are never refused for
-    /// their size again. It goes, with the instance read for the address,
-    /// when the discovery table loses its row at that address or a device
-    /// there announces another instance, and then starts again from 32;
-    /// every device's goes when a burst of the table's changes overran the
-    /// client's channel, and its next point records cost one refused
-    /// request to learn it again. A timeout, a silent device or any other
-    /// error leaves it as it was. An
-    /// [`inventory`](crate::Device::inventory) keeps its own count, which
-    /// starts at 16 objects for each inventory and never reads or sets
-    /// this.
-    pub fn rpm_limit(&self, device: &DeviceAddress) -> Option<usize> {
-        self.sweep();
-        lock(&self.shared.rpm_limits)
-            .get(device)
-            .map(|&(_, properties)| properties)
-    }
-
-    /// Remember that the device at `device`, instance `instance`, takes
-    /// at most `properties` properties a ReadPropertyMultiple of point
-    /// records, when that is fewer than before.
-    pub(crate) fn settle_rpm_limit(
-        &self,
-        device: &DeviceAddress,
-        instance: u32,
-        properties: usize,
-    ) {
-        if properties >= batch::MAX_BATCH_PROPERTIES {
-            return;
-        }
-        self.sweep();
-        let mut limits = lock(&self.shared.rpm_limits);
-        match limits.get_mut(device) {
-            Some((known, limit)) if *known == instance => *limit = (*limit).min(properties),
-            _ => {
-                crate::device::keep_room(&mut limits, |_| true);
-                limits.insert(device.clone(), (instance, properties));
-            }
-        }
-    }
 }
 
 /// The device's error behind a halted read.
@@ -508,7 +476,7 @@ pub(crate) fn device_error(halt: Halt) -> Error {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(test)]
 mod read_many_tests;
@@ -517,4 +485,16 @@ mod read_many_tests;
 mod read_many_more_tests;
 
 #[cfg(test)]
+mod read_many_index_tests;
+
+#[cfg(test)]
+mod object_list_tests;
+
+#[cfg(test)]
+mod together_tests;
+
+#[cfg(test)]
 mod write_tests;
+
+#[cfg(test)]
+mod records_tests;

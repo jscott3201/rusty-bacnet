@@ -59,7 +59,7 @@ async fn routed_confirmed_request_honors_discovered_peer_max_apdu() {
 
     // Local config and transport both allow 1476, so only the routed peer's
     // discovered limit of 128 can force segmentation of a 204-octet APDU.
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .apdu_timeout_ms(2000)
         .max_apdu_length(1476)
@@ -171,7 +171,7 @@ async fn routed_confirmed_request_rejects_subminimum_peer_limit() {
         LoopbackTransport::pair(client_mac, router_mac.clone());
     let mut router_rx = router_transport.start().await.unwrap();
 
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .apdu_timeout_ms(2000)
         .build()
@@ -222,7 +222,7 @@ async fn manual_routed_registration_honors_seeded_peer_limit() {
         LoopbackTransport::pair(client_mac.clone(), router_mac.clone());
     let mut router_rx = router_transport.start().await.unwrap();
 
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .apdu_timeout_ms(2000)
         .max_apdu_length(1476)

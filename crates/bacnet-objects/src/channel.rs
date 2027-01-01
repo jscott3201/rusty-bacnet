@@ -75,6 +75,7 @@ use crate::traits::{BACnetObject, CommandRunner};
 
 mod arrays;
 mod coercion;
+pub(crate) mod distribution;
 mod metadata;
 mod saving;
 
@@ -82,39 +83,11 @@ use arrays::ChannelConfig;
 
 pub use arrays::{MAX_CHANNEL_MEMBERS, MAX_CONTROL_GROUPS};
 pub use coercion::{CoercionFailure, MemberDatatype, coerce_channel_value};
+pub(crate) use distribution::{ChannelDistribution, ChannelMember};
 
 /// The priority Last_Priority holds when a write carried none, and its
 /// initial value (Clause 12.53.6).
 const DEFAULT_PRIORITY: u8 = 16;
-
-/// One member a distribution writes.
-#[doc(hidden)]
-#[derive(Debug, Clone, PartialEq)]
-pub struct ChannelMember {
-    /// The property written; never an empty reference. One naming a Device
-    /// other than this one is written in that device.
-    pub reference: BACnetDeviceObjectPropertyReference,
-    /// Milliseconds after the distribution starts before this member is
-    /// written: its Execution_Delay element.
-    pub delay_ms: u32,
-    /// The member's zero-based slot in List_Of_Object_Property_References.
-    pub slot: usize,
-    /// For a member in another device, the datatype an earlier distribution
-    /// learned for it, if any (#1342).
-    pub learned: Option<MemberDatatype>,
-}
-
-/// A Channel's Present_Value write, for the server to pass on.
-#[doc(hidden)]
-#[derive(Debug, Clone, PartialEq)]
-pub struct ChannelDistribution {
-    /// The value written, before any coercion.
-    pub value: PropertyValue,
-    /// The priority the write carried, which each member write carries too.
-    pub priority: Option<u8>,
-    /// The members to write, in list order.
-    pub members: Vec<ChannelMember>,
-}
 
 /// BACnet Channel object: forwards each Present_Value write to a list of
 /// member properties.
@@ -188,50 +161,11 @@ impl ChannelObject {
         self.claimed
     }
 
-    /// Tell the Channel the claimed Protocol_Revision of its device.
-    ///
-    /// A database does this itself for a Channel it holds as such, when the
-    /// Channel is added and whenever the claim is set. It can't see a
-    /// Channel inside an application's own wrapper type, so an application
-    /// that wraps one calls this with
-    /// [`ObjectDatabase::protocol_revision`](crate::database::ObjectDatabase::protocol_revision)
-    /// before it adds the wrapper, and again if it changes the claim;
-    /// otherwise the Channel stays at 22 and refuses the colour choices in
-    /// a device claiming 24.
-    ///
-    /// Refused, leaving the claim as it was, while the Channel holds a
-    /// value `revision` does not have: an xy colour or a colour command
-    /// below 24.
-    ///
-    /// ```
-    /// use bacnet_objects::channel::ChannelObject;
-    /// use bacnet_types::protocol_revision::ProtocolRevision;
-    ///
-    /// let mut channel = ChannelObject::new(1, "CH-1", 1)?;
-    /// assert_eq!(channel.protocol_revision(), ProtocolRevision::R22);
-    /// channel.set_protocol_revision(ProtocolRevision::R24)?;
-    /// assert_eq!(channel.protocol_revision(), ProtocolRevision::R24);
-    /// # Ok::<(), bacnet_types::error::Error>(())
-    /// ```
-    pub fn set_protocol_revision(&mut self, revision: ProtocolRevision) -> Result<(), Error> {
-        self.check_claim(revision)?;
-        self.claimed = revision;
-        Ok(())
-    }
-
-    /// Refuse `claimed` while the value held is of a choice it lacks.
-    ///
-    /// By the opening tag alone: a held value was decoded when it was
-    /// written, and `[1]` and `[2]` open the xy colour and the colour
-    /// command. Decoding it again here would link the channel-value
-    /// decoder into every image with a database, Channel or not (about
-    /// 4.8 kB of flash on the `objects` firmware image).
-    pub(crate) fn check_claim(&self, claimed: ProtocolRevision) -> Result<(), RevisionError> {
-        let colour = matches!(
-            &self.present_value,
-            PropertyValue::ApplicationData(octets) if matches!(octets.first(), Some(0x1E | 0x2E))
-        );
-        if colour && claimed < ProtocolRevision::R24 {
+    /// [`BACnetObject::check_claim`]: refused while the Channel holds a
+    /// value `claimed` does not have: an xy colour or a colour command
+    /// below 24 ([`RevisionError::ChannelValue`]).
+    fn claim_fits(&self, claimed: ProtocolRevision) -> Result<(), RevisionError> {
+        if claimed < ProtocolRevision::R24 && colour_choice(&self.present_value) {
             return Err(RevisionError::ChannelValue {
                 object: self.oid,
                 claimed,
@@ -472,6 +406,19 @@ fn check_channel_value(value: &PropertyValue, claimed: ProtocolRevision) -> Resu
     }
 }
 
+/// Whether `value`, a Channel's Present_Value, is of a choice revision 24
+/// brought: the xy colour or the colour command.
+///
+/// By the opening tag alone: a held value was decoded when it was written,
+/// and `[1]` and `[2]` open those two choices. The database reads a
+/// Channel's value through [`BACnetObject`], wrapped or not, and judges it
+/// with this; decoding it again would link the channel-value decoder into
+/// every image with a database, Channel or not (about 4.8 kB of flash on
+/// the `objects` firmware image).
+pub(crate) fn colour_choice(value: &PropertyValue) -> bool {
+    matches!(value, PropertyValue::ApplicationData(octets) if matches!(octets.first(), Some(0x1E | 0x2E)))
+}
+
 impl BACnetObject for ChannelObject {
     crate::traits::no_event_standing!();
 
@@ -597,6 +544,21 @@ impl BACnetObject for ChannelObject {
 
     fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]> {
         Cow::Borrowed(metadata::CHANNEL_PROPERTY_METADATA)
+    }
+
+    fn check_claim(&self, claimed: ProtocolRevision) -> Result<(), RevisionError> {
+        self.claim_fits(claimed)
+    }
+
+    // What `claim_fits` refuses leaves the claim as it was.
+    fn tell_claim(
+        &mut self,
+        claimed: ProtocolRevision,
+        _: &crate::traits::ClaimToken,
+    ) -> Result<(), RevisionError> {
+        self.claim_fits(claimed)?;
+        self.claimed = claimed;
+        Ok(())
     }
 
     fn command_runner(&self) -> Option<&dyn CommandRunner> {

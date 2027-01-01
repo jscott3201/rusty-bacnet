@@ -1,4 +1,5 @@
 //! Deterministic single-writer SC boundary; this is not TLS/backpressure proof.
+use bacnet_test_support::{bounded, spin_until};
 use bacnet_transport::{
     sc::{LoopbackWebSocket, ScTransport, WebSocketPort},
     sc_frame::{BROADCAST_VMAC, ScFunction, ScMessage, decode_sc_message, encode_sc_message},
@@ -12,19 +13,6 @@ use std::sync::{
 use tokio::sync::{Mutex, Semaphore};
 
 pub const PEER: [u8; 6] = [0x30; 6];
-pub async fn bounded<T>(f: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(std::time::Duration::from_secs(3), f)
-        .await
-        .expect("gated SC owner made no progress")
-}
-pub async fn count(value: &AtomicUsize, expected: usize) {
-    bounded(async {
-        while value.load(Ordering::SeqCst) != expected {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
-}
 pub struct Observed {
     pub hold_number: AtomicBool,
     pub numbers_started: AtomicUsize,
@@ -53,9 +41,9 @@ impl Drop for GateSocket {
     }
 }
 impl WebSocketPort for GateSocket {
-    async fn send(&self, data: &[u8]) -> Result<(), Error> {
+    async fn send(&self, data: Bytes) -> Result<(), Error> {
         let _writer = self.writer.lock().await;
-        let frame = decode_sc_message(data).unwrap();
+        let frame = decode_sc_message(&data).unwrap();
         if frame.function == ScFunction::EncapsulatedNpdu
             && frame.payload.starts_with(&[1, 0x80, 0x13])
         {
@@ -90,7 +78,7 @@ impl WebSocketPort for GateSocket {
         }
         self.inner.send(data).await
     }
-    async fn recv(&self) -> Result<Vec<u8>, Error> {
+    async fn recv(&self) -> Result<Bytes, Error> {
         self.inner.recv().await
     }
 }
@@ -118,7 +106,7 @@ impl Peer {
     async fn frame(&self, frame: ScMessage) {
         let mut wire = BytesMut::new();
         encode_sc_message(&mut wire, &frame);
-        bounded(self.0.send(&wire)).await.unwrap();
+        bounded(self.0.send(wire.freeze())).await.unwrap();
     }
     pub async fn send(&self, group: bool, npdu: &[u8]) {
         self.frame(ScMessage {
@@ -251,22 +239,18 @@ pub fn write_npdu() -> Vec<u8> {
     .unwrap();
     npdu.to_vec()
 }
+/// Wait until the node has handled the peer's [`write_npdu`]: no timer in
+/// the fixture writes the Description, so only the peer's request can.
 pub async fn handled(db: &tokio::sync::RwLock<bacnet_objects::database::ObjectDatabase>) {
     use bacnet_types::{enums::PropertyIdentifier, primitives::PropertyValue};
-    bounded(async {
-        loop {
-            let value = db
-                .read()
-                .await
-                .get(&target())
-                .unwrap()
-                .read_property(PropertyIdentifier::DESCRIPTION, None)
-                .unwrap();
-            if value == PropertyValue::CharacterString("handled while held".into()) {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
+    spin_until("the node to handle the peer's write", async || {
+        db.read()
+            .await
+            .get(&target())
+            .unwrap()
+            .read_property(PropertyIdentifier::DESCRIPTION, None)
+            .unwrap()
+            == PropertyValue::CharacterString("handled while held".into())
     })
     .await;
 }

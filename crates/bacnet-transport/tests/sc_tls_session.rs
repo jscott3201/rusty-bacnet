@@ -9,6 +9,7 @@ mod sc_kx;
 use std::sync::Arc;
 
 use bacnet_test_pki::{Leaf, Spec};
+use bacnet_test_support::wait_until;
 use bacnet_transport::sc::{ScPeerChainLimit, WebSocketPort};
 use bacnet_transport::sc_hub::ScHub;
 use bacnet_transport::sc_tls::{
@@ -247,14 +248,14 @@ async fn a_hub_lists_and_counts_its_clients_sessions() {
     // A snapshot outlives its client and keeps nothing of it alive.
     let kept = Arc::clone(&first.tls);
     drop(hybrid);
-    until("the hybrid client is unregistered", || async {
+    wait_until("the hybrid client is unregistered", || async {
         counts(&hub).await == (1, 0, 1)
     })
     .await;
     assert_eq!(hub.sessions().await.len(), 1);
     assert_eq!(kept.key_exchange(), Some(Group::X25519Mlkem768));
     drop(classical);
-    until("the classical client is unregistered", || async {
+    wait_until("the classical client is unregistered", || async {
         counts(&hub).await == (0, 0, 0)
     })
     .await;
@@ -323,7 +324,7 @@ async fn a_replaced_registration_keeps_the_counts_right() {
     assert_eq!(sessions[0].vmac, [0xe5; 6]);
     drop(new);
     drop(moved);
-    until("every client is unregistered", || async {
+    wait_until("every client is unregistered", || async {
         counts(&hub).await == (0, 0, 0)
     })
     .await;

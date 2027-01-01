@@ -44,7 +44,7 @@ async fn progress_abort_uses_original_direct_capability_and_retirement_never_fal
         if retired {
             listener.stop().await;
         }
-        BACnetServer::<TestTransport>::reap_expired_requests(&network, &mut receivers, now).await;
+        BACnetServer::<TestTransport>::abort_expired(&network, receivers.expire(now)).await;
         assert!(receivers.is_empty());
         assert!(
             sent.is_empty(),

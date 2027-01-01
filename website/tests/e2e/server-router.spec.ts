@@ -30,7 +30,7 @@ const pages = [
   },
 ] as const;
 
-test('the integration overview links the server and router pages, which show their exact programs', async ({ page, request }) => {
+test('the integration overview links the server and router pages, which show their exact programs', { tag: '@one-width' }, async ({ page, request }) => {
   for (const { title, path, notes, files } of pages) {
     await page.goto(base + 'integrate/overview/');
     await page.locator('main').getByRole('link', { name: title, exact: true }).first().click();

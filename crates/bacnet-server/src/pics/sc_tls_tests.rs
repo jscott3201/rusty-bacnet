@@ -295,51 +295,6 @@ fn the_ml_dsa_note_is_printed_exactly_when_a_scheme_is_listed() {
     );
 }
 
-/// A declared BACnet/SC TLS role is a BACnet/SC link for the claim check,
-/// whether or not the list of data links names one: a claim the link does
-/// not allow is refused, and without a role the claim passes.
-#[test]
-fn a_declared_role_counts_as_a_secure_connect_link_for_the_claim() {
-    use bacnet_types::protocol_revision::{ProtocolRevision, RevisionError};
-    let tls = ScTlsAlgorithms::for_policy(Policy::PreferHybrid);
-    for sc_tls in [
-        PicsScTls {
-            node: Some(tls.clone()),
-            ..PicsScTls::default()
-        },
-        PicsScTls {
-            hub: Some(tls.clone()),
-            ..PicsScTls::default()
-        },
-    ] {
-        assert!(sc_tls.declares_a_role());
-        // The default lists BACnet/IP alone.
-        let config = PicsConfig {
-            sc_tls,
-            ..PicsConfig::default()
-        };
-        config
-            .check_claim(ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT)
-            .unwrap();
-        assert_eq!(
-            config.check_claim(ProtocolRevision::R24),
-            Err(RevisionError::SecureConnectPort {
-                claimed: ProtocolRevision::R24,
-                highest: ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT,
-            })
-        );
-    }
-    let no_role = PicsConfig {
-        sc_tls: PicsScTls {
-            generates_own_keys: true,
-            ..PicsScTls::default()
-        },
-        ..PicsConfig::default()
-    };
-    assert!(!no_role.sc_tls.declares_a_role());
-    no_role.check_claim(ProtocolRevision::R24).unwrap();
-}
-
 /// Offering and verifying the required profile is declared apart from
 /// signing with its scheme. A device whose own key is not a P-256 key
 /// verifies the profile but cannot sign with its scheme, and the PICS says

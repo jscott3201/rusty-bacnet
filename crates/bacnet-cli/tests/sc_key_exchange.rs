@@ -186,7 +186,7 @@ async fn the_ops_client_reports_its_hub_connection() {
             assert_eq!(tls.tls_version.as_deref(), Some("TLS 1.3"));
             assert_eq!(tls.leaf.public_key, "ECDSA P-256");
             drop(client);
-            let mut low = Arc::try_unwrap(low).ok().expect("the last handle");
+            let low = Arc::try_unwrap(low).ok().expect("the last handle");
             bounded(low.stop()).await.unwrap();
         }
     })
@@ -288,7 +288,7 @@ async fn the_mcp_session_reports_a_live_hub_connection() {
         drop(agent_write);
         drop(lines);
         bounded(serving).await.unwrap().unwrap();
-        let mut low = Arc::try_unwrap(low).ok().expect("the last handle");
+        let low = Arc::try_unwrap(low).ok().expect("the last handle");
         bounded(low.stop()).await.unwrap();
     })
     .await;

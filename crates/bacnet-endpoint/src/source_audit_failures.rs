@@ -1,5 +1,6 @@
 //! Memory-only source resource losses, never ordinary-record retries.
 use super::*;
+use bacnet_objects::host::AuditReporterState;
 use tokio::time::{Instant, timeout_at};
 
 pub(super) fn record_drop(
@@ -29,9 +30,7 @@ pub(super) fn record_drop(
             let current = db
                 .get(&source.selected)
                 .and_then(|object| object.audit_reporter())
-                .is_some_and(|reporter| {
-                    Arc::ptr_eq(&reporter.status_internal(), &batch.context.status)
-                });
+                .is_some_and(|reporter| Arc::ptr_eq(&reporter.status(), &batch.context.status));
             if !current
                 || db.local_device().identifier() != Some(batch.context.device)
                 || source.slots.is_closed()
@@ -73,9 +72,7 @@ pub(super) fn record_drop(
             drop(db);
             if matches!(
                 sent,
-                Err(
-                    bacnet_endpoint_core::endpoint_ingress::EndpointEgressAdmissionError::QueueFull
-                )
+                Err(bacnet_endpoint_core::host::EndpointEgressAdmissionError::QueueFull)
             ) {
                 let egress = source.egress.clone();
                 worker.restore(batch);

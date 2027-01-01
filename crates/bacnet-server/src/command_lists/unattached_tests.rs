@@ -3,7 +3,8 @@
 use super::*;
 use crate::command_lists::admit;
 use bacnet_objects::channel::ChannelObject;
-use bacnet_objects::command::{CommandObject, RunPlan};
+use bacnet_objects::command::CommandObject;
+use bacnet_objects::host::RunPlan;
 use bacnet_types::constructed::{
     BACnetActionCommand, BACnetActionList, BACnetDeviceObjectPropertyReference,
 };

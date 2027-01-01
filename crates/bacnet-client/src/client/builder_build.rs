@@ -39,7 +39,7 @@ impl BipClientBuilder {
     /// ```no_run
     /// use bacnet_client::client::BACnetClient;
     /// # async fn example() -> Result<(), bacnet_types::error::Error> {
-    /// let mut client: BACnetClient = BACnetClient::bip_builder()
+    /// let client: BACnetClient = BACnetClient::bip_builder()
     ///     .port(0)
     ///     .apdu_retries(2)
     ///     .build_any().await?;
@@ -106,7 +106,7 @@ impl Bip6ClientBuilder {
     /// ```no_run
     /// use bacnet_client::client::BACnetClient;
     /// # async fn example() -> Result<(), bacnet_types::error::Error> {
-    /// let mut client: BACnetClient = BACnetClient::bip6_builder()
+    /// let client: BACnetClient = BACnetClient::bip6_builder()
     ///     .device_instance(123)
     ///     .build_any().await?;
     /// client.stop().await?;

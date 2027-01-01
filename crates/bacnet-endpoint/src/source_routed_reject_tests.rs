@@ -10,19 +10,11 @@ const NOWHERE: u16 = 7;
 
 #[tokio::test(start_paused = true)]
 async fn an_audited_write_the_router_refuses_is_recorded_with_the_reason() {
-    let config = SessionConfig {
-        apdu_timeout_ms: 3_000,
-        apdu_retries: 0,
-        ..SessionConfig::default()
-    };
-    let mut site = Site::start_with(
-        SessionRole::ClientOnly,
-        false,
-        &[AuditOperation::WRITE],
-        config,
-    )
-    .await;
-    let full = site.session.client().unwrap();
+    let requests = RequestSettings::new()
+        .with_apdu_timeout(std::time::Duration::from_secs(3))
+        .with_apdu_retries(0);
+    let mut site = Site::start_with(false, &[AuditOperation::WRITE], requests).await;
+    let full = site.node.client().unwrap();
     let station = bacnet_client::client::Station::routed(&ROUTER_NEAR, NOWHERE, &STATION);
     let started = tokio::time::Instant::now();
     let result = full
@@ -44,7 +36,9 @@ async fn an_audited_write_the_router_refuses_is_recorded_with_the_reason() {
     );
     assert_eq!(reject.router.as_slice(), ROUTER_NEAR);
     assert_eq!((reject.network, reject.reason.to_raw()), (NOWHERE, 1));
-    assert!(reject.single_frame);
+    // The node's server sends over the same link, so the reject may have
+    // been for one of its frames (#3244).
+    assert!(!reject.single_frame);
     let (record, _) = notification(&site.receive().await, false);
     assert_eq!(record.operation, AuditOperation::WRITE);
     assert_eq!(

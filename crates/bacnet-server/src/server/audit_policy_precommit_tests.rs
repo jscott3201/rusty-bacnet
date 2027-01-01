@@ -1,4 +1,5 @@
 use super::*;
+use bacnet_objects::host::EventNumbers;
 use bacnet_types::error::RemoteError;
 
 #[tokio::test]

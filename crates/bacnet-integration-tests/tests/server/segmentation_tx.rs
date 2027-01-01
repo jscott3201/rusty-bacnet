@@ -55,7 +55,7 @@ async fn server_segments_large_rpm_response() {
     let server_mac = server.local_mac().to_vec();
 
     // Create a client with max_apdu_length=128 so the response must be segmented.
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .broadcast_address(Ipv4Addr::LOCALHOST)

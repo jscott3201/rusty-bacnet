@@ -450,7 +450,7 @@
    "source": "live",
    "command": "bacnet tui --profile sc-lab",
    "keys": "e",
-   "commit": "bb5a79326"
+   "commit": "8e807fae1"
   },
   {
    "name": "sc-lint-warning",

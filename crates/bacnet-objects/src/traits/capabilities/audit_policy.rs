@@ -1,7 +1,8 @@
 //! The Audit policy capability: an object's own Audit_Level and
 //! Auditable_Operations overrides, which a target Audit Reporter reads.
 
-use crate::audit::{AuditPolicyAuthority, ObjectAuditPolicy};
+use crate::audit::ObjectAuditPolicy;
+use crate::host::AuditPolicyAuthority;
 
 /// An object that carries its own Audit overrides.
 ///
@@ -11,10 +12,11 @@ use crate::audit::{AuditPolicyAuthority, ObjectAuditPolicy};
 /// and from [`audit_policy_mut`](crate::traits::BACnetObject::audit_policy_mut)
 /// for the pre-commit check of a write that changes them. An object that
 /// lends one lends the other. The built-in Analog Value, Binary Value, Color
-/// and Color Temperature objects lend it. An object that lends none has no
-/// overrides: every field inherits the selected Reporter. Not public API yet
-/// (#2179).
-#[doc(hidden)]
+/// and Color Temperature objects lend it, and the Device while it serves
+/// Audit_Notification_Recipient (#2960). An object that lends none has no
+/// overrides: every field inherits the selected Reporter. This is the
+/// stack's own capability, in [`host`](crate::host) (#2929): an
+/// application's own type doesn't lend it.
 pub trait AuditPolicy {
     /// A snapshot of the overrides. Absent fields inherit the selected
     /// Reporter; source reporting doesn't inspect remote policies.
@@ -37,8 +39,8 @@ macro_rules! impl_audit_policy {
                 self.audit_policy
             }
 
-            fn policy_authority(&mut self) -> Option<$crate::audit::AuditPolicyAuthority<'_>> {
-                Some($crate::audit::AuditPolicyAuthority::new(
+            fn policy_authority(&mut self) -> Option<$crate::host::AuditPolicyAuthority<'_>> {
+                Some($crate::host::AuditPolicyAuthority::new(
                     &mut self.audit_policy,
                 ))
             }

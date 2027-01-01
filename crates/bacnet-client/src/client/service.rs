@@ -397,7 +397,7 @@ impl Confirmed for &GetEnrollmentSummaryRequest {
         ConfirmedServiceChoice::GET_ENROLLMENT_SUMMARY
     }
     fn encode_into(&self, buf: &mut BytesMut) -> Result<(), Error> {
-        self.try_encode(buf)
+        self.encode(buf)
     }
     fn answer(self, data: Bytes) -> Result<GetEnrollmentSummaryAck, Error> {
         GetEnrollmentSummaryAck::decode(&data)

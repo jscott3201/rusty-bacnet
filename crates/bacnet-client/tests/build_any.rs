@@ -4,7 +4,7 @@ use bacnet_transport::any::AnyTransport;
 
 #[tokio::test]
 async fn bip_build_any_returns_the_selected_transport() {
-    let mut client: BACnetClient<AnyTransport> = BACnetClient::bip_builder()
+    let client: BACnetClient<AnyTransport> = BACnetClient::bip_builder()
         .interface(std::net::Ipv4Addr::LOCALHOST)
         .port(0)
         .build_any()
@@ -17,7 +17,7 @@ async fn bip_build_any_returns_the_selected_transport() {
 #[cfg(feature = "ipv6")]
 #[tokio::test]
 async fn bip6_build_any_returns_the_selected_transport() {
-    let mut client: BACnetClient<AnyTransport> = BACnetClient::bip6_builder()
+    let client: BACnetClient<AnyTransport> = BACnetClient::bip6_builder()
         .interface(std::net::Ipv6Addr::LOCALHOST)
         .port(0)
         .device_instance(123)

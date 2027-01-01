@@ -1,9 +1,6 @@
-//! Shared pre-registration AV/BV policy parsing for server and endpoint builders.
+//! The Audit policy keywords `add_analog_value` and `add_binary_value` take.
 use bacnet_objects::audit::{AuditPriorityPolicy, ObjectAuditPolicy};
-use bacnet_types::{
-    bitstring::{AuditOperationFlags, BACnetPriorityFilter},
-    enums::AuditLevel,
-};
+use bacnet_types::{bitstring::BACnetPriorityFilter, enums::AuditLevel};
 use pyo3::{
     exceptions::{PyOverflowError, PyTypeError, PyValueError},
     prelude::*,
@@ -27,10 +24,7 @@ pub(crate) fn parse(
         })
         .transpose()?;
     let operations = operations
-        .map(|v| {
-            let bits = integer(v, "auditable_operations")?;
-            AuditOperationFlags::from_bits(bits).map_err(|e| PyValueError::new_err(e.to_string()))
-        })
+        .map(|v| crate::types::audit_operation_flags(v, "auditable_operations"))
         .transpose()?;
     let priority_filter = priorities
         .map(|v| -> PyResult<AuditPriorityPolicy> {

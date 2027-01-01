@@ -148,67 +148,65 @@ async fn records(
     out
 }
 #[tokio::test(start_paused = true)]
-async fn source_rpm_ordered_occurrences_mixed_results_both_roles_modes() {
+async fn source_rpm_ordered_occurrences_mixed_results_both_modes() {
     let (peer, mut requests) = network().await;
     let (sink, mut received) = network().await;
-    for role in [SessionRole::ClientOnly, SessionRole::Both] {
-        for confirmed in [false, true] {
-            let mut session = session(database(confirmed), role, &sink);
-            session.start().await.unwrap();
-            let client = client_of(&session);
-            let read = start(&client, peer.local_mac(), specs());
-            let env = receive(&mut requests).await;
-            let (invoke, rpm) = request(&env);
-            let mut ack = success(&rpm);
-            for (i, code) in [
-                (2, ErrorCode::PROPERTY_IS_NOT_AN_ARRAY),
-                (3, ErrorCode::UNKNOWN_PROPERTY),
-            ] {
-                let result = &mut ack.list_of_read_access_results[0].list_of_results[i];
-                result.property_value = None;
-                result.error = Some((ErrorClass::PROPERTY, code));
-                result.property_array_index = None;
-            }
-            send(&peer, &env.source_mac, response(invoke, &ack)).await;
-            assert_eq!(read.await.unwrap().unwrap(), ack);
-            let actual = records(&mut received, &sink, confirmed, 5).await;
-            for (i, record) in actual.iter().enumerate() {
-                assert_eq!(record.invoke_id, Some(invoke));
-                assert_stamp(&record.source_timestamp, role == SessionRole::Both, 0);
-                assert_eq!(
-                    record.target_device,
-                    BACnetRecipient::Device(oid(ObjectType::DEVICE, 10))
-                );
-                let (spec, element) = if i < 4 {
-                    (&rpm.list_of_read_access_specs[0], i)
-                } else {
-                    (&rpm.list_of_read_access_specs[1], 0)
-                };
-                assert_eq!(record.target_object, Some(spec.object_identifier));
-                let prop = record.target_property.as_ref().unwrap();
-                assert_eq!(
-                    prop.property_identifier,
-                    spec.list_of_property_references[element].property_identifier
-                );
-                assert_eq!(
-                    prop.property_array_index,
-                    spec.list_of_property_references[element]
-                        .property_array_index
-                        .map(u64::from)
-                );
-                assert_eq!(
-                    record.result,
-                    if i < 4 {
-                        ack.list_of_read_access_results[0].list_of_results[i].error
-                    } else {
-                        None
-                    }
-                );
-            }
-            assert!(received.try_recv().is_err());
-            session.stop().await.unwrap();
-            assert_eq!(session.active_leases(), 0);
+    for confirmed in [false, true] {
+        let mut node = node(database(confirmed), &sink).await;
+        node.start().await.unwrap();
+        let client = client_of(&node);
+        let read = start(&client, peer.local_mac(), specs());
+        let env = receive(&mut requests).await;
+        let (invoke, rpm) = request(&env);
+        let mut ack = success(&rpm);
+        for (i, code) in [
+            (2, ErrorCode::PROPERTY_IS_NOT_AN_ARRAY),
+            (3, ErrorCode::UNKNOWN_PROPERTY),
+        ] {
+            let result = &mut ack.list_of_read_access_results[0].list_of_results[i];
+            result.property_value = None;
+            result.error = Some((ErrorClass::PROPERTY, code));
+            result.property_array_index = None;
         }
+        send(&peer, &env.source_mac, response(invoke, &ack)).await;
+        assert_eq!(read.await.unwrap().unwrap(), ack);
+        let actual = records(&mut received, &sink, confirmed, 5).await;
+        for (i, record) in actual.iter().enumerate() {
+            assert_eq!(record.invoke_id, Some(invoke));
+            assert_stamp(&record.source_timestamp, true, 0);
+            assert_eq!(
+                record.target_device,
+                BACnetRecipient::Device(oid(ObjectType::DEVICE, 10))
+            );
+            let (spec, element) = if i < 4 {
+                (&rpm.list_of_read_access_specs[0], i)
+            } else {
+                (&rpm.list_of_read_access_specs[1], 0)
+            };
+            assert_eq!(record.target_object, Some(spec.object_identifier));
+            let prop = record.target_property.as_ref().unwrap();
+            assert_eq!(
+                prop.property_identifier,
+                spec.list_of_property_references[element].property_identifier
+            );
+            assert_eq!(
+                prop.property_array_index,
+                spec.list_of_property_references[element]
+                    .property_array_index
+                    .map(u64::from)
+            );
+            assert_eq!(
+                record.result,
+                if i < 4 {
+                    ack.list_of_read_access_results[0].list_of_results[i].error
+                } else {
+                    None
+                }
+            );
+        }
+        assert!(received.try_recv().is_err());
+        node.stop().await.unwrap();
+        assert_eq!(node.active_leases(), 0);
     }
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
@@ -221,9 +219,9 @@ async fn source_rpm_ordered_occurrences_mixed_results_both_roles_modes() {
 async fn source_rpm_whole_operation_failure_records_every_reference() {
     let (peer, mut requests) = network().await;
     let (sink, mut received) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(database(false), &sink).await;
+    node.start().await.unwrap();
+    let client = client_of(&node);
     let communication = |code| (ErrorClass::COMMUNICATION, code);
     for (fault, expected) in [
         (9, (ErrorClass::OBJECT, ErrorCode::UNKNOWN_OBJECT)),
@@ -277,8 +275,8 @@ async fn source_rpm_whole_operation_failure_records_every_reference() {
         }
     }
     assert!(received.try_recv().is_err());
-    session.stop().await.unwrap();
-    assert_eq!(session.active_leases(), 0);
+    node.stop().await.unwrap();
+    assert_eq!(node.active_leases(), 0);
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -303,9 +301,9 @@ async fn source_rpm_unique_successful_device_projection_and_per_reference_filter
                 )
                 .unwrap();
         }
-        let mut session = session(db, SessionRole::ClientOnly, &sink);
-        session.start().await.unwrap();
-        let client = client_of(&session);
+        let mut node = node(db, &sink).await;
+        node.start().await.unwrap();
+        let client = client_of(&node);
         let mut specs = specs();
         if matches!(case, 1 | 4 | 5) {
             let mut second = specs[0].clone();
@@ -360,7 +358,7 @@ async fn source_rpm_unique_successful_device_projection_and_per_reference_filter
             }
         }
         assert!(received.try_recv().is_err());
-        session.stop().await.unwrap();
+        node.stop().await.unwrap();
     }
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();

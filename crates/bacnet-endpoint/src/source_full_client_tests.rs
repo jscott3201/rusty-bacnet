@@ -1,4 +1,4 @@
-//! Source Audit of the session's client (#2617): the services it covers,
+//! Source Audit of the node's client (#2617): the services it covers,
 //! what a stop or a caller that goes away does to an audited request, the
 //! 64 slots and each lane's share of them, and the node's
 //! DeviceCommunicationControl.

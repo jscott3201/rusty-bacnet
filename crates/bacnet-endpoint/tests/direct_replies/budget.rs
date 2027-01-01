@@ -1,4 +1,6 @@
 use super::*;
+use bacnet_endpoint::{Node, read_only_server};
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::port::TransportProvenance;
 use bacnet_types::enums::AbortReason;
 
@@ -10,11 +12,14 @@ async fn small_link(
 ) {
     let ca = TestCa::new();
     let (mut f, port) = Fixture::new(&ca).await;
-    let mut session = EndpointSession::new(port, SessionRole::Both, SessionConfig::default())
-        .unwrap()
+    let mut node = Node::builder(Prebuilt::new(port))
         .device(node())
-        .with_database(database(&"x".repeat(name_len)));
-    session.start().await.unwrap();
+        .database(database(&"x".repeat(name_len)))
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
+    node.start().await.unwrap();
     let mut peer = f.peer(ca.tls("small"), Some((npdu, bvlc))).await;
     let admitted = f.capture(&mut peer, &read_name(80), source.clone()).await;
     f.feed(admitted.clone()).await;
@@ -29,14 +34,14 @@ async fn small_link(
     ordinary.provenance = TransportProvenance::unverified();
     ordinary.direct_response = None;
     f.feed(ordinary).await;
-    let reply = bounded(f.generic.recv()).await.unwrap();
+    let reply = bounded_for(STEP, f.generic.recv()).await.unwrap();
     assert_eq!(reply.destination, source);
     assert_eq!(reply.payload.len(), name_len + 17);
     assert!(
         matches!(bacnet_encoding::apdu::decode_apdu(reply.payload).unwrap(), Apdu::ComplexAck(a) if a.invoke_id == 80)
     );
     f.barrier(&mut peer, 81).await;
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     f.listener.stop().await;
 }
 #[tokio::test]
@@ -56,18 +61,19 @@ async fn endpoint_saved_routed_header_budget_selects_abort() {
 async fn endpoint_too_small_for_abort_fails_without_fallback_and_dispatch_continues() {
     let ca = TestCa::new();
     let (mut f, port) = Fixture::new(&ca).await;
-    let mut session = EndpointSession::new(port, SessionRole::Both, SessionConfig::default())
-        .unwrap()
+    let mut node = Node::builder(Prebuilt::new(port))
         .device(node())
-        .with_database(database("x"));
-    session.start().await.unwrap();
+        .database(database("x"))
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
+    node.start().await.unwrap();
     let mut a = f.peer(ca.tls("tiny"), Some((4, 8))).await;
     let admitted = f.capture(&mut a, &read_name(90), None).await;
     f.feed(admitted).await;
-    bounded(async {
-        while session.server_seat_counters().apdus != 1 {
-            tokio::task::yield_now().await;
-        }
+    spin_until_for(STEP, "the server seat to take the APDU", async || {
+        node.server_seat_counters().apdus == 1
     })
     .await;
     assert!(f.generic.try_recv().is_err());
@@ -78,7 +84,7 @@ async fn endpoint_too_small_for_abort_fails_without_fallback_and_dispatch_contin
     assert!(futures_util::poll!(&mut read).is_pending());
     let mut b = f.peer(ca.tls("normal"), None).await;
     f.barrier(&mut b, 91).await;
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     f.listener.stop().await;
 }
 
@@ -86,7 +92,7 @@ async fn endpoint_too_small_for_abort_fails_without_fallback_and_dispatch_contin
 async fn client_too_small_for_fixed_reply_never_falls_back() {
     let ca = TestCa::new();
     let (mut f, port) = Fixture::new(&ca).await;
-    let mut client = BACnetClient::start(ClientConfig::default(), port)
+    let client = BACnetClient::start(ClientConfig::default(), port)
         .await
         .unwrap();
     let mut a = f.peer(ca.tls("tiny"), Some((4, 8))).await;
@@ -98,7 +104,7 @@ async fn client_too_small_for_fixed_reply_never_falls_back() {
     f.feed(ordinary).await;
     // Complete the tiny reply attempt while A is still current, so retirement
     // cannot mask its sizing failure. Only the ordinary marker may use egress.
-    let marker = bounded(f.generic.recv()).await.unwrap();
+    let marker = bounded_for(STEP, f.generic.recv()).await.unwrap();
     assert!(
         matches!(bacnet_encoding::apdu::decode_apdu(marker.payload).unwrap(), Apdu::Reject(r) if r.invoke_id == 94)
     );

@@ -1,18 +1,19 @@
 //! Saving object state off the object database lock (#1270).
 //!
-//! The Audit Log, the Notification Forwarder, the Notification Class, the
-//! Access Rights object, the Timer and Channel, and the Load Control keep
-//! state in storage the application provides ([`AuditLogPersistence`],
-//! [`NotificationForwarderPersistence`], [`NotificationClassPersistence`],
-//! [`AccessRightsPersistence`], [`WriteConfigPersistence`] and
-//! [`LoadControlPersistence`]).
+//! The Notification Forwarder, the Notification Class, the Access Rights
+//! object, the Timer and Channel, and the Load Control keep state in
+//! storage the application provides ([`NotificationForwarderPersistence`],
+//! [`NotificationClassPersistence`], [`AccessRightsPersistence`],
+//! [`WriteConfigPersistence`] and [`LoadControlPersistence`]).
 //! A storage call can be slow, since the file backends write, synchronize and
 //! rename, so none of these objects makes one while its caller holds the
 //! database's write guard. They all follow the pattern this module provides.
-//! The Trend Log, Trend Log Multiple and Event Log commit to their
-//! [`LogPersistence`] through the same writer, mostly on a cadence rather
+//! The Trend Log, Trend Log Multiple and Event Log append to their
+//! [`LogStorage`] through the same writer, synchronized on a cadence rather
 //! than per request (see [`crate::log_persistence`]); only a write of a
-//! reporting setting they keep stages its commit (#1952).
+//! reporting setting they keep stages its synchronized transaction (#1952).
+//! The Audit Log keeps a [`LogStorage`] too (#2921), and stages every change
+//! as one synchronized transaction of its journal.
 //!
 //! - Under the guard, the object copies the state to keep and queues the copy
 //!   on its save writer. The writer's own thread makes the storage calls, one
@@ -41,10 +42,9 @@
 //! Peers never see that gap: the request answers, and a confirmed Audit
 //! notification is acknowledged, only after the object serves the saved
 //! state. Code that watches storage directly does see it. A storage call
-//! that has returned, such as an in-memory [`AuditLogPersistence`] whose
-//! `commit` has stored a record, does not mean a read or an AuditLogQuery
-//! finds the record yet; wait on the served state, such as the log's
-//! Record_Count, instead.
+//! that has returned, such as an Audit Log's journal sync that has stored
+//! a record, does not mean a read or an AuditLogQuery finds the record
+//! yet; wait on the served state, such as the log's Record_Count, instead.
 //!
 //! A request that makes several writes to one object, as a
 //! WritePropertyMultiple can, stages them as one save of the state they
@@ -126,7 +126,8 @@
 //!    listed there; any other write saves in place.
 //! 4. Give a file backend a `file::ObjectFile`, which tags the file with
 //!    the format and the object identifier, caps its size, and replaces it
-//!    through a synchronized temporary file, a rename and `sync_parent_dir`.
+//!    through a synchronized temporary file, a rename and a directory sync,
+//!    or on Windows a rename written through (`bacnet_types::durable::publish`).
 //!
 //! The Notification Forwarder's `saving` module is the full example: a list
 //! write stages, and the operation task's saves coalesce. The Notification
@@ -135,14 +136,14 @@
 //! object hands it its configuration and how a write changes it. The Access Rights object's stages indexed array writes too, keyed
 //! by the index as well as the value.
 //!
-//! [`AuditLogPersistence`]: crate::audit::AuditLogPersistence
 //! [`NotificationForwarderPersistence`]: crate::notification_forwarder::NotificationForwarderPersistence
 //! [`NotificationClassPersistence`]: crate::notification_class::NotificationClassPersistence
 //! [`AccessRightsPersistence`]: crate::access_control::AccessRightsPersistence
-//! [`LogPersistence`]: crate::log_persistence::LogPersistence
+//! [`LogStorage`]: crate::log_persistence::LogStorage
 //! [`WriteConfigPersistence`]: crate::write_config::WriteConfigPersistence
 //! [`LoadControlPersistence`]: crate::load_control::LoadControlPersistence
 
+use alloc::boxed::Box;
 use alloc::sync::Arc;
 use core::future::Future;
 use core::pin::Pin;
@@ -179,7 +180,6 @@ pub(crate) use inline::SaveWriter;
 pub(crate) use thread::SaveWriter;
 
 #[cfg(feature = "test-support")]
-#[doc(hidden)]
 pub use file::MemoryFiles;
 
 /// How long a staged write may wait for its request once its save has run.
@@ -451,44 +451,45 @@ impl SaveTicket {
     }
 }
 
-/// Make a rename or a newly created file in `path`'s directory durable by
-/// synchronizing the directory.
+/// Log what making a save in `path`'s directory durable came to; it never
+/// fails the save, which has landed.
 ///
-/// Call it once the file is in place. By then the save has landed: memory
-/// takes the saved state, so storage and memory agree, and this never fails
-/// the save. A filesystem that cannot synchronize a directory (`EINVAL`,
-/// `ENOTSUP`, `EOPNOTSUPP` or `EBADF`, as some network and FUSE filesystems
-/// answer) is passed over quietly, as PostgreSQL does. Any other error is
-/// logged as a warning: the save stands, but a power loss right after it
-/// may bring back the previous file.
-///
-/// On Unix this opens the directory and calls `fsync` on it. Windows cannot
-/// open a directory through `std::fs`, so there the call does nothing: NTFS
-/// journals the rename, but a power loss right after it may still bring back
-/// the previous file.
+/// A filesystem that cannot synchronize a directory (see
+/// [`bacnet_types::durable`]) is passed over quietly, as PostgreSQL does,
+/// with a debug line. Any other error is logged as a warning: the save
+/// stands, but a power loss right after it may bring back the previous
+/// file. A publish on Windows needs no directory sync, since its rename is
+/// written through, and logs nothing; a name put in place there any other
+/// way has no step that makes it durable, and logs nothing either.
 #[cfg(feature = "std")]
-pub(crate) fn sync_parent_dir(path: &Path) {
-    #[cfg(unix)]
-    {
-        let parent = match path.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent,
-            _ => Path::new("."),
-        };
-        let result = std::fs::File::open(parent).and_then(|directory| directory.sync_all());
-        if let Err(error) = result {
-            if directory_sync_unsupported(&error) {
-                log_debug!(directory = %parent.display(), %error, "Directory sync not supported here");
-            } else {
-                log_warn!(
-                    directory = %parent.display(),
-                    %error,
-                    "Could not synchronize the directory after a save; the save stands"
-                );
-            }
+pub(crate) fn log_directory_sync(
+    path: &Path,
+    synced: std::io::Result<bacnet_types::durable::Durability>,
+) {
+    use bacnet_types::durable::Durability;
+    let directory = || {
+        path.parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+            .display()
+    };
+    match synced {
+        Ok(
+            Durability::DirectorySynced
+            | Durability::WrittenThrough
+            | Durability::NotOnThisPlatform,
+        ) => {}
+        Ok(Durability::Unsupported(error)) => {
+            log_debug!(directory = %directory(), %error, "Directory sync not supported here");
+        }
+        Err(error) => {
+            log_warn!(
+                directory = %directory(),
+                %error,
+                "Could not synchronize the directory after a save; the save stands"
+            );
         }
     }
-    #[cfg(not(unix))]
-    let _ = path;
 }
 
 /// The CRC-32 (IEEE 802.3, reflected) of `data`, which the two-slot
@@ -518,18 +519,7 @@ static CRC32_TABLE: [u32; 256] = {
     table
 };
 
-/// Whether a directory sync failed only because the filesystem cannot
-/// synchronize a directory.
-#[cfg(all(feature = "std", unix))]
-fn directory_sync_unsupported(error: &std::io::Error) -> bool {
-    // ENOTSUP and EOPNOTSUPP are one value on Linux, two on macOS.
-    error.raw_os_error().is_some_and(|code| {
-        [libc::EINVAL, libc::ENOTSUP, libc::EOPNOTSUPP, libc::EBADF].contains(&code)
-    })
-}
-
 /// What [`DurableWrites::stage_write`] gave its caller.
-#[doc(hidden)]
 #[derive(Debug)]
 pub enum StageStep {
     /// The object queued a save of the state the write would leave, and keeps
@@ -548,7 +538,6 @@ pub enum StageStep {
 
 /// One write a request makes to an object, as
 /// [`DurableWrites::stage_writes`] receives it.
-#[doc(hidden)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct PendingWrite {
     /// The property written.
@@ -645,6 +634,28 @@ pub trait DurableWrites {
         None
     }
 
+    /// Let go of the object's storage for good, as the server's `stop()`
+    /// does once [`settle_forgotten_writes`](Self::settle_forgotten_writes)
+    /// and its wait are done. The call itself makes no storage call, so
+    /// it can run under a guard: it queues whatever the object still has
+    /// to save and returns the rest of the work as a [`StorageRelease`],
+    /// which the caller finishes off the guard. Once that is finished,
+    /// whatever kept another opener out (a log's lock file) is given up
+    /// and the same storage can be opened again.
+    ///
+    /// From this call on the object stores nothing more. It goes on
+    /// serving what it holds, and what it kept still counts as kept (a
+    /// setting a peer wrote still wins over the application's setter);
+    /// build a new object on the storage to go on keeping it. Dropping
+    /// the object lets go of its storage too.
+    ///
+    /// `None` when there is nothing to let go of: the default, for an
+    /// object whose storage shuts nobody out, and an object that has let
+    /// go already.
+    fn release_storage(&mut self) -> Option<StorageRelease> {
+        None
+    }
+
     /// The host's monotonic pass at `now`, on the monotonic clock's time
     /// base: drop a staged write whose request has neither taken nor
     /// released it within the staged-write lifetime of its save finishing,
@@ -656,6 +667,54 @@ pub trait DurableWrites {
     /// [`Timed`](crate::traits::Timed) operations, so an object that only
     /// stages writes needs no `Timed`. The default has nothing that expires.
     fn expire_staged(&mut self, _now: core::time::Duration) {}
+}
+
+/// The rest of an object's [`DurableWrites::release_storage`]: wait for
+/// the saves the object had queued, then close its storage.
+/// [`finish`](Self::finish) does it and says how the saves went; dropping
+/// this does it too, with nobody told.
+///
+/// That waits on storage, for as long as storage takes. Run it where a
+/// wait is allowed: off the guard the object lives under, and off an
+/// async runtime's workers.
+pub struct StorageRelease(Option<ReleaseSteps>);
+
+/// What a [`StorageRelease`] runs.
+type ReleaseSteps = Box<dyn FnOnce() -> Result<(), Error> + Send>;
+
+impl StorageRelease {
+    /// A release that runs `finish` once. Its result is
+    /// [`finish`](Self::finish)'s: an error when the object's storage
+    /// may not hold everything the object served. The storage is closed
+    /// either way.
+    pub fn new(finish: impl FnOnce() -> Result<(), Error> + Send + 'static) -> Self {
+        Self(Some(Box::new(finish)))
+    }
+
+    /// Wait for the object's queued saves and close its storage. An
+    /// error says the last of those saves failed, so storage may hold less
+    /// than the object served (the object has logged which call failed);
+    /// the storage is closed all the same, and can be opened again.
+    pub fn finish(mut self) -> Result<(), Error> {
+        self.0.take().map_or(Ok(()), |finish| finish())
+    }
+}
+
+impl Drop for StorageRelease {
+    fn drop(&mut self) {
+        if let Some(finish) = self.0.take() {
+            // Nobody is left to tell; the object logged the failure.
+            let _ = finish();
+        }
+    }
+}
+
+impl core::fmt::Debug for StorageRelease {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("StorageRelease")
+            .field("finished", &self.0.is_none())
+            .finish()
+    }
 }
 
 // std: these run saves on the writer thread and sync directories.

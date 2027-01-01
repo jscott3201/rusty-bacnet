@@ -54,7 +54,7 @@ async fn router_routes_to(site: &Site, network: u16) {
 /// client keeps what it held and counts the window.
 #[tokio::test(start_paused = true)]
 async fn a_configured_and_a_learned_answer_that_differ_decide_nothing() {
-    let mut site = open_site(true).await;
+    let site = open_site(true).await;
     site.client.what_is_network_number(None).await.unwrap();
     broadcast_from(&site.inbound, &number(THIS_NETWORK, 1), &ROUTER).await;
     broadcast_from(&site.inbound, &number(THIS_NETWORK + 1, 0), &NODE).await;
@@ -67,7 +67,7 @@ async fn a_configured_and_a_learned_answer_that_differ_decide_nothing() {
 /// One station that answers twice with two numbers disagrees with itself.
 #[tokio::test(start_paused = true)]
 async fn one_station_answering_two_numbers_decides_nothing() {
-    let mut site = open_site(true).await;
+    let site = open_site(true).await;
     site.client.what_is_network_number(None).await.unwrap();
     broadcast_from(&site.inbound, &number(THIS_NETWORK, 1), &STRANGER).await;
     broadcast_from(&site.inbound, &number(THIS_NETWORK + 1, 0), &STRANGER).await;
@@ -83,7 +83,7 @@ async fn one_station_answering_two_numbers_decides_nothing() {
 /// disagreement.
 #[tokio::test(start_paused = true)]
 async fn one_number_with_mixed_flags_is_taken_as_configured() {
-    let mut site = open_site(true).await;
+    let site = open_site(true).await;
     site.client.what_is_network_number(None).await.unwrap();
     broadcast_from(&site.inbound, &number(THIS_NETWORK, 0), &NODE).await;
     broadcast_from(&site.inbound, &number(THIS_NETWORK, 1), &ROUTER).await;
@@ -118,7 +118,7 @@ async fn holding_a_routed_device() -> Site {
 /// Device 10 stays routed, and requests to it go through its router.
 #[tokio::test(start_paused = true)]
 async fn a_number_a_router_routes_to_is_refused() {
-    let mut site = holding_a_routed_device().await;
+    let site = holding_a_routed_device().await;
     for _ in 0..2 {
         broadcast_from(&site.inbound, &number(REMOTE_NETWORK, 1), &STRANGER).await;
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -152,7 +152,7 @@ async fn a_number_a_router_routes_to_is_refused() {
 /// routed row folds into the local one: one check later than without it.
 #[tokio::test(start_paused = true)]
 async fn an_honest_late_answer_is_checked_then_folds() {
-    let mut site = open_site(true).await;
+    let site = open_site(true).await;
     send_to_client(&site.inbound, &i_am(9), &PEER, None).await;
     let echo = relayed_from(THIS_NETWORK, &PEER);
     send_to_client(&site.inbound, &i_am(9), &ROUTER, echo).await;
@@ -182,7 +182,7 @@ async fn an_honest_late_answer_is_checked_then_folds() {
 /// answer may have been among what was lost.
 #[tokio::test(start_paused = true)]
 async fn a_check_that_may_have_lost_an_answer_refuses() {
-    let mut site = holding_a_routed_device().await;
+    let site = holding_a_routed_device().await;
     for _ in 0..2 {
         broadcast_from(&site.inbound, &number(REMOTE_NETWORK, 1), &STRANGER).await;
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -209,7 +209,7 @@ async fn a_check_that_may_have_lost_an_answer_refuses() {
 /// stop doesn't wait for the check.
 #[tokio::test(start_paused = true)]
 async fn a_stop_during_the_check_takes_nothing() {
-    let mut site = holding_a_routed_device().await;
+    let site = holding_a_routed_device().await;
     for _ in 0..2 {
         broadcast_from(&site.inbound, &number(REMOTE_NETWORK, 1), &STRANGER).await;
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -230,7 +230,7 @@ async fn a_stop_during_the_check_takes_nothing() {
 /// though the client holds nothing on that network.
 #[tokio::test(start_paused = true)]
 async fn a_claimed_number_a_router_routes_to_is_refused_with_no_rows_on_it() {
-    let mut site = open_site(true).await;
+    let site = open_site(true).await;
     for _ in 0..2 {
         broadcast_from(&site.inbound, &number(REMOTE_NETWORK, 1), &STRANGER).await;
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -248,7 +248,7 @@ async fn a_claimed_number_a_router_routes_to_is_refused_with_no_rows_on_it() {
 /// router: a window and an APDU timeout after the question.
 #[tokio::test(start_paused = true)]
 async fn an_honest_number_is_taken_after_the_check() {
-    let mut site = open_site(true).await;
+    let site = open_site(true).await;
     site.client.what_is_network_number(None).await.unwrap();
     broadcast_from(&site.inbound, &number(THIS_NETWORK, 1), &ROUTER).await;
     tokio::time::sleep(PAST_THE_WINDOW).await;

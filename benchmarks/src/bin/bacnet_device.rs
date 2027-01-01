@@ -147,10 +147,9 @@ fn instance_for(base: u32, ip: Ipv4Addr) -> u32 {
 }
 
 fn format_mac(mac: &[u8]) -> String {
-    mac.iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<Vec<_>>()
-        .join(":")
+    bacnet_types::hex::Hex::lower(mac)
+        .separated(':')
+        .to_string()
 }
 
 #[tokio::main]

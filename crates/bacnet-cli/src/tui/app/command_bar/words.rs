@@ -10,6 +10,10 @@
 //!   character or backslash after it plain text. Before anything else, or
 //!   at the end of the line, it is a backslash.
 //! - A quote left open is an error, not a guess.
+//!
+//! A word keeps its text as typed too: a value that opens with a double
+//! quote is read from that by the value grammar, as a value copied from a
+//! read is shown (`\"`, `\\` and `\u{..}` inside it).
 
 /// One word of a command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,22 +24,34 @@ pub(crate) struct Word {
     /// last such part ends: a quoted or escaped value is a CharacterString,
     /// and an `@P` after this point is its priority.
     pub(crate) literal_to: Option<usize>,
+    /// The word as typed, quotes and escapes included: a value that opens
+    /// with a double quote is read from it by the value grammar (#2993).
+    pub(crate) typed: String,
 }
 
 /// Split `line` into words, or say which quote is left open.
 pub(crate) fn split(line: &str) -> Result<Vec<Word>, String> {
     let mut words = Vec::new();
-    let mut word: Option<Word> = None;
+    // The word being read, and where in `line` it starts.
+    let mut word: Option<(Word, usize)> = None;
     let mut quote: Option<char> = None;
-    let mut chars = line.chars().peekable();
-    while let Some(ch) = chars.next() {
-        let current = word.get_or_insert_with(|| Word {
-            text: String::new(),
-            literal_to: None,
+    let mut chars = line.char_indices().peekable();
+    while let Some((at, ch)) = chars.next() {
+        if quote.is_none() && ch.is_whitespace() {
+            words.extend(ended(line, word.take(), at));
+            continue;
+        }
+        let (current, _) = word.get_or_insert_with(|| {
+            let word = Word {
+                text: String::new(),
+                literal_to: None,
+                typed: String::new(),
+            };
+            (word, at)
         });
         match ch {
             '\\' => match chars.peek() {
-                Some(&next) if matches!(next, '\'' | '"' | '\\') || next.is_whitespace() => {
+                Some(&(_, next)) if matches!(next, '\'' | '"' | '\\') || next.is_whitespace() => {
                     current.text.push(next);
                     current.literal_to = Some(current.text.len());
                     chars.next();
@@ -47,14 +63,6 @@ pub(crate) fn split(line: &str) -> Result<Vec<Word>, String> {
                 quote = None;
                 current.literal_to = Some(current.text.len());
             }
-            _ if quote.is_none() && ch.is_whitespace() => {
-                // `word` was just made for this character: drop it unless
-                // it held something before.
-                let ended = word
-                    .take()
-                    .filter(|w| !w.text.is_empty() || w.literal_to.is_some());
-                words.extend(ended);
-            }
             _ => current.text.push(ch),
         }
     }
@@ -63,8 +71,19 @@ pub(crate) fn split(line: &str) -> Result<Vec<Word>, String> {
             "unclosed {open} quote: close it, or write \\{open} for the character"
         ));
     }
-    words.extend(word.filter(|w| !w.text.is_empty() || w.literal_to.is_some()));
+    words.extend(ended(line, word, line.len()));
     Ok(words)
+}
+
+/// The word that started in `line` and ends at `end`, unless it holds
+/// nothing.
+fn ended(line: &str, word: Option<(Word, usize)>, end: usize) -> Option<Word> {
+    let (mut word, start) = word?;
+    if word.text.is_empty() && word.literal_to.is_none() {
+        return None;
+    }
+    word.typed = line[start..end].to_string();
+    Some(word)
 }
 
 #[cfg(test)]
@@ -134,6 +153,19 @@ mod tests {
         // A backslash can't close one: it escapes the quote.
         assert!(split(r#""abc\""#).is_err());
         assert!(split(r#"'"'"#).is_ok());
+    }
+
+    /// Each word keeps its text as typed, from its first character to the
+    /// whitespace that ends it.
+    #[test]
+    fn a_word_keeps_its_text_as_typed() {
+        let words = split("  write \"x\\\" y\"@8 'a b'\\ c\t\"\" é\\u{9} ").unwrap();
+        let typed: Vec<_> = words.iter().map(|w| w.typed.as_str()).collect();
+        assert_eq!(
+            typed,
+            ["write", r#""x\" y"@8"#, r"'a b'\ c", r#""""#, r"é\u{9}"]
+        );
+        assert_eq!(words[1].text, r#"x" y@8"#);
     }
 
     #[test]

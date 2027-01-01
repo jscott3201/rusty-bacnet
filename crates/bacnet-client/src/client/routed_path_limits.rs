@@ -8,6 +8,9 @@ use tokio::time::Instant as TokioInstant;
 use crate::poll_gate::{PollGate, PollGateGuard};
 
 use super::*;
+use frames::{EarlierFrames, GenerationEnd, InDoubt};
+use other_frames::OtherFrames;
+pub(super) use other_frames::Sending;
 
 /// The smallest NPDU, in octets, a router must be able to forward between
 /// any two data links, the lowest of the per-link figures in Table 6-1
@@ -69,35 +72,6 @@ struct ActiveRoutedSend {
     ingress_floor: u64,
 }
 
-/// What ended the generation on a path, as far as its frames go.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum GenerationEnd {
-    /// Nothing has: a frame it sent may still draw a reason 4.
-    Open,
-    /// The device answered, with an acknowledgment or its Error, Reject or
-    /// Abort, so the size of each frame crossed the path (Clause 19.4).
-    Answered,
-    /// A reason 4 ended a one-frame generation while no earlier frame of
-    /// this client's confirmed requests on the path could still draw one,
-    /// so among those requests the reject was that frame's own. Other
-    /// traffic to the network sits outside the lease, as before: this
-    /// client's unconfirmed requests, a node's server replies and
-    /// notifications, and another router to the same network.
-    Refused,
-}
-
-/// The largest frame of the answered generations on a path whose frames
-/// may still draw a reason 4, and until when. Within that time a reason 4
-/// can belong to such a frame, so it fails a request only when that
-/// request's largest frame is no smaller: path limits fall with size, so
-/// whichever frame the reject was for, the request's own cannot pass.
-/// Clause 19.4 attributes a reason 4 the same way.
-#[derive(Clone, Copy)]
-struct AnsweredFrames {
-    largest_npdu: u16,
-    until: TokioInstant,
-}
-
 struct RoutedPathEntry {
     /// One request at a time on the path, taken only by a request as it is
     /// polled ([`PollGate`], #2759).
@@ -113,8 +87,9 @@ struct RoutedPathEntry {
     /// (#2831). The same copy of the key then moves into the active record.
     opening: Option<MacAddr>,
     last_used: u64,
-    quarantine_started: Option<TokioInstant>,
-    answered: Option<AnsweredFrames>,
+    /// The frames of requests that ended on the path and may still draw a
+    /// refusal ([`frames`]).
+    earlier: Option<EarlierFrames>,
     generation_attempts: u32,
     /// The largest forwarded NPDU the generation has sent, 0 before its
     /// first. A reason 4 may be for any of its frames, so a bound is learned
@@ -150,8 +125,7 @@ impl RoutedPathEntry {
             active: None,
             opening: None,
             last_used,
-            quarantine_started: None,
-            answered: None,
+            earlier: None,
             generation_attempts: 0,
             generation_largest_npdu: 0,
             generation_end: GenerationEnd::Open,
@@ -169,9 +143,57 @@ impl RoutedPathEntry {
         self.generation_end = GenerationEnd::Open;
     }
 
-    /// [`Self::answered`] while it can still matter at `now`.
-    fn answered_at(&self, now: TokioInstant) -> Option<AnsweredFrames> {
-        self.answered.filter(|answered| answered.until > now)
+    /// What the frames of ended requests put in doubt now. The clock is
+    /// read only for a path that has some on record.
+    fn in_doubt(&self) -> Option<InDoubt> {
+        let earlier = self.earlier.as_ref()?;
+        earlier.in_doubt(frames::now())
+    }
+
+    /// Remember the frames of the generation, which has ended with one that
+    /// may still draw a refusal: the rows of [`frames`]'s list. Out of line,
+    /// so that the drop of a lease whose request was answered on its first
+    /// frame is only the check that leads here.
+    #[inline(never)]
+    fn remember_frames(&mut self, apdu_timeout: Duration, window: Duration) {
+        self.earlier = Some(EarlierFrames::after(
+            self.earlier,
+            self.generation_largest_npdu,
+            self.generation_end,
+            frames::now(),
+            apdu_timeout,
+            window,
+        ));
+    }
+
+    /// The largest NPDU the path carries now: its configured limit, or the
+    /// conservative default, under any bound learned from a router's
+    /// reason-4 reject. Inlined into [`RoutedPathLease::open`], whose code
+    /// it was (#2852).
+    #[inline(always)]
+    fn max_npdu(&self) -> u16 {
+        let configured_or_conservative =
+            self.configured
+                .as_ref()
+                .map_or(DEFAULT_ROUTED_PATH_MAX_NPDU, |configured| {
+                    tracing::trace!(
+                        max_npdu = configured.max_npdu,
+                        provenance = ?configured.provenance,
+                        age = ?configured.observed_at.elapsed(),
+                        "Using configured routed-path NPDU limit"
+                    );
+                    configured.max_npdu
+                });
+        self.learned
+            .as_ref()
+            .map_or(configured_or_conservative, |learned| {
+                tracing::trace!(
+                    exclusive_max_npdu = learned.exclusive_max_npdu,
+                    age = ?learned.observed_at.elapsed(),
+                    "Applying learned routed-path upper bound"
+                );
+                configured_or_conservative.min(learned.exclusive_max_npdu.saturating_sub(1))
+            })
     }
 }
 
@@ -180,7 +202,7 @@ struct RoutedPathState {
     next_use: u64,
     capacity: usize,
     /// Reason-4 rejects dropped because they could belong to an earlier
-    /// answered generation's frame.
+    /// request's larger frame.
     dropped_rejects: u64,
     /// Reason-4 rejects dropped because the active request's largest frame
     /// is within the conservative limit.
@@ -193,16 +215,37 @@ struct RoutedPathState {
 
 pub(super) struct RoutedPathLimits {
     state: StdMutex<RoutedPathState>,
-    quarantine_horizon: Duration,
+    /// How long one attempt of a request waits for its answer.
+    apdu_timeout: Duration,
+    /// How long a request with no answer runs, the APDU timeout times its
+    /// attempts, and how long after a request's end its frames are taken to
+    /// draw a refusal ([`frames`]). The timeout is at least a millisecond
+    /// (the build refuses less), so it is never nothing.
+    window: Duration,
+    /// The client's other frames to networks behind routers, which a
+    /// refusal may be for too (#3244).
+    others: OtherFrames,
+    /// The client is on a node beside a server, whose replies and
+    /// notifications go over the same link unseen by the client. A refusal
+    /// may always be for one of them (#3244).
+    beside_server: bool,
 }
 
 impl RoutedPathLimits {
-    pub(super) fn new(quarantine_horizon: Duration) -> Self {
-        Self::with_capacity(MAX_ROUTED_PATH_ENTRIES, quarantine_horizon)
+    pub(super) fn new(requests: &RequestSettings, beside_server: bool) -> Self {
+        Self {
+            beside_server,
+            ..Self::with_capacity(
+                MAX_ROUTED_PATH_ENTRIES,
+                requests.apdu_timeout(),
+                u32::from(requests.apdu_retries()) + 1,
+            )
+        }
     }
 
-    pub(super) fn with_capacity(capacity: usize, quarantine_horizon: Duration) -> Self {
+    pub(super) fn with_capacity(capacity: usize, apdu_timeout: Duration, attempts: u32) -> Self {
         assert!(capacity > 0, "routed path capacity must be nonzero");
+        let window = apdu_timeout.saturating_mul(attempts);
         Self {
             state: StdMutex::new(RoutedPathState {
                 entries: HashMap::new(),
@@ -212,8 +255,20 @@ impl RoutedPathLimits {
                 below_minimum_drops: 0,
                 off_path_answers: 0,
             }),
-            quarantine_horizon,
+            apdu_timeout,
+            window,
+            others: OtherFrames::new(capacity, window),
+            beside_server: false,
         }
+    }
+
+    /// Note a frame to `dnet` that is not a confirmed request's on a path,
+    /// from now until the window after the returned guard drops, as its
+    /// send ends: a refusal in that time may be for it. `router` is the one
+    /// it goes through, or `None` for a frame broadcast on this link.
+    /// [`other_frames`] lists the frames noted.
+    pub(super) fn sending_other(&self, router: Option<&[u8]>, dnet: u16) -> Sending<'_> {
+        self.others.sending(router, dnet)
     }
 
     fn state(&self) -> StdMutexGuard<'_, RoutedPathState> {
@@ -318,33 +373,43 @@ impl RoutedPathLimits {
             .is_some_and(|entry| entry.below_minimum_warned)
     }
 
+    /// Whether the path keeps a busy reject for its active request.
+    #[cfg(test)]
+    pub(super) fn busy_noted(&self, router_mac: &[u8], dnet: u16) -> bool {
+        self.state()
+            .entries
+            .get(&RoutedPathKey::new(router_mac, dnet))
+            .is_some_and(|entry| entry.busy.is_some())
+    }
+
     /// How many path entries exist, in use or idle.
     #[cfg(test)]
     pub(super) fn entry_count(&self) -> usize {
         self.state().entries.len()
     }
 
-    /// Reserve and lock the path through `router_mac` to `dnet`, and wait
-    /// out any hold an earlier request left on it. A router MAC outside
-    /// [`routed_mac_fits`] is refused before any entry is reserved.
-    pub(super) async fn acquire(
-        self: &Arc<Self>,
-        router_mac: &[u8],
-        dnet: u16,
-    ) -> Result<RoutedPathLease, Error> {
-        let lease = self.lock_path(router_mac, dnet).await?;
-        self.wait_for_quarantine(&lease.key).await;
-        Ok(lease)
+    /// The APDU allowance a request through `router_mac` to `dnet` would
+    /// open with now ([`RoutedPathLease::open`]), after the forwarded NPCI
+    /// that [`forwarded_npci_len`] measured: the path's limit, or the
+    /// conservative default for a path with no entry yet. It reserves,
+    /// waits for and records nothing (#2852).
+    pub(super) fn allowance(&self, router_mac: &[u8], dnet: u16, forwarded_npci_len: u16) -> u16 {
+        let key = RoutedPathKey::new(router_mac, dnet);
+        let max_npdu = (self.state().entries.get(&key))
+            .map_or(DEFAULT_ROUTED_PATH_MAX_NPDU, |entry| entry.max_npdu());
+        max_npdu.saturating_sub(forwarded_npci_len)
     }
 
-    /// Reserve the path's entry and take its gate. A router MAC outside
-    /// [`routed_mac_fits`] is refused before any entry is reserved. The
-    /// gate goes to a request only as it is polled (#2759), so one left
-    /// unpolled while it waits its turn holds the path for nobody; the
-    /// order is [`PollGate`]'s. A request that has the gate holds it until
-    /// its lease drops, polled or not. The wait's handle on the gate keeps
-    /// the entry resident.
-    async fn lock_path(
+    /// Reserve the path through `router_mac` to `dnet` and take its gate. A
+    /// router MAC outside [`routed_mac_fits`] is refused before any entry is
+    /// reserved. The gate goes to a request only as it is polled (#2759), so
+    /// one left unpolled while it waits its turn holds the path for nobody;
+    /// the order is [`PollGate`]'s. A request that has the gate holds it
+    /// until its lease drops, polled or not. The wait's handle on the gate
+    /// keeps the entry resident. The turn is all a request waits for: an
+    /// earlier one that got no answer holds up nothing once it has ended
+    /// (#3240).
+    pub(super) async fn acquire(
         self: &Arc<Self>,
         router_mac: &[u8],
         dnet: u16,
@@ -380,11 +445,11 @@ impl RoutedPathLimits {
     /// or refuse with [`Error::RoutedPathCapacityExceeded`].
     fn make_room(&self, state: &mut RoutedPathState) -> Result<(), Error> {
         if state.entries.len() >= state.capacity {
-            let now = TokioInstant::now();
+            let now = frames::now();
             let reclaim = state
                 .entries
                 .iter()
-                .filter(|(_, entry)| self.is_safely_reclaimable(entry, now))
+                .filter(|(_, entry)| Self::is_safely_reclaimable(entry, now))
                 .min_by(|(key_a, entry_a), (key_b, entry_b)| {
                     entry_a
                         .last_used
@@ -407,8 +472,10 @@ impl RoutedPathLimits {
     /// Set the path's limit to `max_npdu`, reserving its entry if the table
     /// holds none, and drop what it learned. One lock, no wait: no request
     /// sizes itself while it is held, and a request sized before keeps its
-    /// size ([`RoutedPathEntry::sized_under`]). A hold on the path stays as
-    /// it is. See [`BACnetClient::configure_routed_path_max_npdu`].
+    /// size ([`RoutedPathEntry::sized_under`]). What the path remembers of
+    /// ended requests stays as it is: a change of the limit takes none of
+    /// their frames back. See
+    /// [`BACnetClient::configure_routed_path_max_npdu`].
     pub(super) fn configure(
         &self,
         router_mac: &[u8],
@@ -446,7 +513,8 @@ impl RoutedPathLimits {
     /// Put the path back on the default: drop its configured and learned
     /// limits. A path the table holds no entry for is left alone, with none
     /// reserved, so a clear never fails for capacity. The check and the
-    /// clear take one lock (#2667). See
+    /// clear take one lock (#2667). The frames of ended requests stay
+    /// remembered, as for a configure. See
     /// [`BACnetClient::clear_routed_path_limit`].
     pub(super) fn clear(&self, router_mac: &[u8], dnet: u16) -> Result<(), Error> {
         check_router_mac(router_mac)?;
@@ -464,50 +532,15 @@ impl RoutedPathLimits {
     }
 
     /// Whether `entry` holds nothing a later request depends on at `now`,
-    /// read once for the whole scan of a full table.
-    fn is_safely_reclaimable(&self, entry: &RoutedPathEntry, now: TokioInstant) -> bool {
+    /// read once for the whole scan of a full table. The frames of an ended
+    /// request count: a path that forgot them early would take a refusal
+    /// for them as the next request's own.
+    fn is_safely_reclaimable(entry: &RoutedPathEntry, now: TokioInstant) -> bool {
         entry.configured.is_none()
             && entry.learned.is_none()
             && entry.active.is_none()
             && Arc::strong_count(&entry.gate) == 1
-            && entry.quarantine_started.is_none_or(|started| {
-                now.saturating_duration_since(started) >= self.quarantine_horizon
-            })
-            && entry.answered.is_none_or(|answered| answered.until <= now)
-    }
-
-    async fn wait_for_quarantine(&self, key: &RoutedPathKey) {
-        loop {
-            let remaining = {
-                let mut state = self.state();
-                let last_used = bump_use(&mut state);
-                let entry = state
-                    .entries
-                    .get_mut(key)
-                    .expect("a held or waiting gate keeps its path entry resident");
-                entry.last_used = last_used;
-                match entry.quarantine_started {
-                    Some(started) => {
-                        let remaining = self.quarantine_horizon.saturating_sub(started.elapsed());
-                        if remaining.is_zero() {
-                            entry.quarantine_started = None;
-                            entry.reset_generation();
-                            None
-                        } else {
-                            Some(remaining)
-                        }
-                    }
-                    None => {
-                        entry.reset_generation();
-                        None
-                    }
-                }
-            };
-            let Some(remaining) = remaining else {
-                return;
-            };
-            tokio::time::sleep(remaining).await;
-        }
+            && (entry.earlier.as_ref()).is_none_or(|earlier| earlier.in_doubt(now).is_none())
     }
 
     /// Make the request the TSM registered under `tsm_mac` and `invoke_id`
@@ -634,47 +667,25 @@ impl RoutedPathLease {
     /// the request is sized under ([`RoutedPathEntry::sized_under`]).
     pub(super) fn open(&self, tsm_mac: &[u8], forwarded_npci_len: u16) -> u16 {
         let mut state = self.limits.state();
+        // The path is in use from its request's turn, not from when it
+        // began to wait for it.
+        let last_used = bump_use(&mut state);
         let entry = state
             .entries
             .get_mut(&self.key)
             .expect("path entry remains present while its gate is held");
+        entry.last_used = last_used;
         entry.sized_under = entry.changed;
         // `from_slice` copies at once; this is the request's one copy of the
         // key on the path, which its install takes.
         entry.opening = Some(MacAddr::from_slice(tsm_mac));
-        let configured_or_conservative =
-            entry
-                .configured
-                .as_ref()
-                .map_or(DEFAULT_ROUTED_PATH_MAX_NPDU, |configured| {
-                    tracing::trace!(
-                        max_npdu = configured.max_npdu,
-                        provenance = ?configured.provenance,
-                        age = ?configured.observed_at.elapsed(),
-                        "Using configured routed-path NPDU limit"
-                    );
-                    configured.max_npdu
-                });
-        let effective_npdu = entry
-            .learned
-            .as_ref()
-            .map_or(configured_or_conservative, |learned| {
-                tracing::trace!(
-                    exclusive_max_npdu = learned.exclusive_max_npdu,
-                    age = ?learned.observed_at.elapsed(),
-                    "Applying learned routed-path upper bound"
-                );
-                configured_or_conservative.min(learned.exclusive_max_npdu.saturating_sub(1))
-            });
-        effective_npdu.saturating_sub(forwarded_npci_len)
+        entry.max_npdu().saturating_sub(forwarded_npci_len)
     }
 
     /// Mark the current generation answered by the device: an
     /// acknowledgment, or its Error, Reject or Abort, never a router's
-    /// refusal ([`answered_by_peer`]). The path is then free as soon as the
-    /// lease drops, however many frames the generation sent; the lease's
-    /// `Drop` implementation says what a generation with more than one
-    /// leaves behind.
+    /// refusal ([`answered_by_peer`]). The path may then ignore one refusal
+    /// again for a request that was cut off ([`frames`], #3252).
     pub(super) fn mark_answered(&self) {
         let mut state = self.limits.state();
         let entry = state
@@ -683,65 +694,44 @@ impl RoutedPathLease {
             .expect("path entry remains present while its gate is held");
         entry.generation_end = GenerationEnd::Answered;
         entry.busy = None;
+        if let Some(earlier) = &mut entry.earlier {
+            earlier.renew_allowance();
+        }
     }
 }
 
-/// Ending a generation frees its path at once unless a frame it sent may
-/// still draw a reason 4 that nothing could tell from the next request's:
-///
-/// - Answered by the device after one frame, or refused for its one frame:
-///   nothing of it is still in flight.
-/// - Answered after several frames (a retry, or segments): each frame's
-///   size crossed the path, so the path is free, and the largest frame is
-///   kept for the next window of the horizon. A reason 4 within it fails
-///   only a request at least that large ([`AnsweredFrames`]).
-/// - Anything else that sent a frame (no answer, a send failure, the
-///   caller's cancel, or a reason 4 after several frames, which is the
-///   router's refusal and not an answer) holds the path for the horizon.
+/// The path is free for the next request the moment this one's lease drops,
+/// however the request ended. When a frame of it may still draw a refusal,
+/// the path remembers it first ([`frames`] lists the cases): the next
+/// request's lease then finds the record in place.
 impl Drop for RoutedPathLease {
     fn drop(&mut self) {
-        let horizon = self.limits.quarantine_horizon;
         let mut state = self.limits.state();
+        let mut ended = (None, None);
         if let Some(entry) = state.entries.get_mut(&self.key) {
-            entry.active = None;
             entry.opening = None;
+            // A busy note is the active request's alone, so it goes with
+            // it. Left here it would keep that transaction's owner for as
+            // long as the client lives, and a lease held past a stop waits
+            // for the owner to go (#3024). Both are taken out here and
+            // dropped below.
+            ended = (entry.active.take(), entry.busy.take());
             match (entry.generation_end, entry.generation_attempts) {
                 (_, 0) | (GenerationEnd::Answered, 1) | (GenerationEnd::Refused, _) => {}
-                (GenerationEnd::Answered, _) => {
-                    let now = TokioInstant::now();
-                    let largest_npdu = entry
-                        .answered_at(now)
-                        .map_or(entry.generation_largest_npdu, |answered| {
-                            answered.largest_npdu.max(entry.generation_largest_npdu)
-                        });
-                    entry.answered = Some(AnsweredFrames {
-                        largest_npdu,
-                        until: now + horizon,
-                    });
-                }
-                (GenerationEnd::Open, _) => {
-                    entry.quarantine_started = Some(TokioInstant::now());
-                }
+                _ => entry.remember_frames(self.limits.apdu_timeout, self.limits.window),
             }
             entry.reset_generation();
         }
+        drop(state);
+        // With the lock let go of: either's owner may be the transaction's
+        // last, and the last owner's drop starts a held lease's timer.
+        drop(ended);
     }
 }
 
 fn bump_use(state: &mut RoutedPathState) -> u64 {
     state.next_use = state.next_use.saturating_add(1);
     state.next_use
-}
-
-pub(super) fn routed_path_quarantine_horizon(config: &ClientConfig) -> Duration {
-    // Reuse the configured complete request/retry horizon instead of adding a
-    // separate arbitrary stale-control timer: it is how long a path is held
-    // after a generation that may still draw a reason 4, and how long an
-    // answered generation's largest frame gates one. A zero timeout still
-    // receives one millisecond, the existing configuration's millisecond
-    // granularity, so neither is ever skipped entirely.
-    let attempts = u64::from(config.apdu_retries).saturating_add(1);
-    Duration::from_millis(config.apdu_timeout_ms.saturating_mul(attempts).max(1))
 }
 
 /// The NPCI a router adds when it forwards a request to the DADR: the fixed
@@ -769,16 +759,15 @@ pub(super) fn forwarded_npci_len(
 impl<T: TransportPort + 'static> BACnetClient<T> {
     /// Configure the maximum NPDU for one immediate-router/DNET path.
     ///
-    /// The change applies at once and sends nothing: it waits neither for a
-    /// request on the path nor out a hold (#2683). After a request with no
-    /// answer the path is held for the APDU timeout times the attempts
-    /// (#2651); a request made in the hold, or already waiting it out, goes
-    /// out when the hold ends, sized to the new limit. The hold is neither
-    /// shortened nor restarted, and a reason-4 reject that lands in it is
-    /// still discarded. A request sized before the change keeps its size,
+    /// The change applies at once and sends nothing: it doesn't wait for a
+    /// request on the path (#2683). A request waiting its turn goes out
+    /// sized to the new limit. One sized before the change keeps its size,
     /// and a reject for it teaches nothing about the path. The change
     /// replaces the previous configured value and deliberately clears
-    /// learned reason-4 evidence for that path.
+    /// learned reason-4 evidence for that path. It does not clear what the
+    /// client remembers of requests that ended there: a reason-4 reject
+    /// that may be for a larger frame of one of them still ends no smaller
+    /// request ([`too_long_reject_drops`](Self::too_long_reject_drops)).
     ///
     /// A router MAC outside 1 to [`MAX_MAC_LEN`](bacnet_npdu::MAX_MAC_LEN)
     /// octets or a DNET outside 1..=65534 is refused with
@@ -853,7 +842,7 @@ fn check_router_mac(router_mac: &[u8]) -> Result<(), Error> {
 /// or address a confirmed request (Clauses 6.2.2.1 and 6.3, #1278). The path
 /// APIs and every routed confirmed request share this check;
 /// [`check_router_mac`] checks the router MAC, from
-/// [`RoutedPathLimits::lock_path`], [`RoutedPathLimits::configure`] and
+/// [`RoutedPathLimits::acquire`], [`RoutedPathLimits::configure`] and
 /// [`RoutedPathLimits::clear`].
 pub(super) fn check_remote_dnet(dnet: u16) -> Result<(), Error> {
     if dnet == 0 || dnet == u16::MAX {
@@ -885,6 +874,12 @@ pub(crate) fn check_routed_unicast(dnet: u16, dadr_len: usize) -> Result<(), Err
     check_remote_dnet(dnet)?;
     check_routed_dadr(dadr_len)
 }
+
+#[path = "routed_path_frames.rs"]
+pub(in crate::client) mod frames;
+
+#[path = "routed_path_other_frames.rs"]
+mod other_frames;
 
 #[path = "routed_path_rejects.rs"]
 mod rejects;

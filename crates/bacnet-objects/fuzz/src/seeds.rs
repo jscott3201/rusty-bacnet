@@ -100,23 +100,40 @@ fn timer_kind_1(file: &[u8]) -> Vec<u8> {
 }
 
 /// The octets the log samples' written reporting settings take at the end
-/// of a schema version 2 slot (#1952): 52 in the Trend Log's, which keeps
-/// its two COV settings too, and 43 in the other two logs'.
+/// of a slot (#1952), the Description's presence octet (#2921) included:
+/// 53 in the Trend Log's, which keeps its two COV settings too, and 44 in
+/// the other two logs'.
 fn log_reporting_octets(name: &str) -> Option<usize> {
     match name {
-        "trend_log" => Some(52),
-        "trend_log_multiple" | "event_log" => Some(43),
+        "trend_log" => Some(53),
+        "trend_log_multiple" | "event_log" => Some(44),
         _ => None,
     }
 }
 
-/// A log sample as schema version 1 wrote it, sealed: the version 2 slot
-/// without the `settings` octets that end its payload.
+/// A log sample as schema version 1 wrote it, sealed: the slot without
+/// the `settings` octets that end its payload.
 fn log_version_1(slot: &[u8], settings: usize) -> Vec<u8> {
     let mut slot = slot.to_vec();
     slot[8..10].copy_from_slice(&1u16.to_be_bytes());
     let end = slot.len() - 4;
     slot.drain(end - settings..end);
+    seal(&mut slot);
+    slot
+}
+
+/// A log sample as 0.16 wrote it, sealed: schema version 3 when it keeps
+/// a Description of `description` octets and version 2 when it keeps
+/// none, each the slot without the Description's presence octet.
+fn log_version_of_0_16(slot: &[u8], description: Option<usize>) -> Vec<u8> {
+    let mut slot = slot.to_vec();
+    let end = slot.len() - 4;
+    let (version, presence) = match description {
+        Some(length) => (3u16, end - length - 4 - 1),
+        None => (2, end - 1),
+    };
+    slot[8..10].copy_from_slice(&version.to_be_bytes());
+    slot.remove(presence);
     seal(&mut slot);
     slot
 }
@@ -157,8 +174,14 @@ fn generated() -> Vec<Seed> {
             seed("-unsealed", slots(selector, 0b0010, &[], slot));
             seed("-both-slots", slots(selector, 0b1111, slot, slot));
             if let Some(settings) = log_reporting_octets(format.name) {
-                let slot = log_version_1(slot, settings);
-                seed("-v1", slots(selector, 0b1010, &[], &slot));
+                let old = log_version_1(slot, settings);
+                seed("-v1", slots(selector, 0b1010, &[], &old));
+                let old = log_version_of_0_16(slot, None);
+                seed("-v2", slots(selector, 0b1010, &[], &old));
+            }
+            if format.name == "described_trend_log" {
+                let old = log_version_of_0_16(slot, Some("Lobby".len()));
+                seed("-v3", slots(selector, 0b1010, &[], &old));
             }
             if format.name == "audit_log" {
                 for version in [1, 2] {

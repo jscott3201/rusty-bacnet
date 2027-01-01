@@ -67,7 +67,7 @@ def make_server(**overrides: Any) -> BACnetServer:
         "port": 0,
     }
     config.update(overrides)
-    return BACnetServer(**config)
+    return BACnetServer.bip(**config)
 
 
 class FileManagementSignatureTests(unittest.TestCase):
@@ -200,13 +200,14 @@ class FileManagementRuntimeTests(unittest.TestCase):
             server.set_file_data(6, invalid_data)
         self.assertEqual(server.get_file_data(6), b"")
 
-        drained = make_server(transport="invalid-for-artifact-test")
+        # An address of the documentation range, which this host doesn't have.
+        drained = make_server(interface="192.0.2.1")
         drained.add_file(7, "Kept after a refused start")
 
         async def start_and_fail() -> None:
             await drained.start()
 
-        with self.assertRaisesRegex(RuntimeError, "^unknown transport"):
+        with self.assertRaises(OSError):
             asyncio.run(start_and_fail())
         # A start refused before the objects reach the database gives them
         # back (#2748): the File is still pending, with its data.

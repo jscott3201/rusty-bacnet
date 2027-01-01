@@ -92,7 +92,7 @@ async fn the_default_find_is_a_local_broadcast_on_the_wire() {
 
     let port = TestTransport::builder().local_mac(&BIP_LOCAL_MAC).build();
     let sent = port.sent();
-    let mut client = BACnetClient::start(ClientConfig::default(), port)
+    let client = BACnetClient::start(ClientConfig::default(), port)
         .await
         .unwrap();
     let mut app = connected_app();

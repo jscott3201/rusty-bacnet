@@ -3,10 +3,11 @@
 //! restricted with the library's own provider list.
 #![allow(dead_code)] // shared by several test binaries; each uses a part
 
-use std::{future::Future, net::SocketAddr, sync::Arc, time::Duration};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 pub use bacnet_test_pki::KeyAlg;
 use bacnet_test_pki::{Ca, Spec};
+pub use bacnet_test_support::bounded;
 use bacnet_transport::sc::WebSocketPort;
 use bacnet_transport::sc_hub::{ScHub, ScHubHandshakeTimeouts, ScHubTlsConfig};
 use bacnet_transport::sc_tls::{
@@ -162,32 +163,23 @@ impl Site {
     }
 }
 
-pub async fn bounded<T>(future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(10), future)
-        .await
-        .expect("a loopback step took more than 10 seconds")
-}
-
-/// Wait until `check` holds, polling: the hub counts and unregisters on its
-/// own tasks, after the peer's side of an exchange is over.
-pub async fn until<F, Fut>(what: &str, mut check: F)
-where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = bool>,
-{
-    for _ in 0..1000 {
-        if check().await {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    panic!("never happened: {what}");
-}
+/// The hub's handshake budgets in [`start_hub`]: past the waits' deadline,
+/// so a connection a refusal failed to close holds its slot through a wait
+/// for the hub to settle, rather than being let go by its budget (10 s by
+/// default) inside it.
+const PAST_THE_WAITS: Duration = Duration::from_secs(60);
 
 pub async fn start_hub(config: ScHubTlsConfig) -> ScHub {
-    bounded(ScHub::start("127.0.0.1:0", config, HUB_VMAC, HUB_UUID))
-        .await
-        .unwrap()
+    let budgets = ScHubHandshakeTimeouts::new(PAST_THE_WAITS, PAST_THE_WAITS, PAST_THE_WAITS);
+    bounded(ScHub::start_with_tls_config(
+        "127.0.0.1:0",
+        config,
+        HUB_VMAC,
+        HUB_UUID,
+        budgets.unwrap(),
+    ))
+    .await
+    .unwrap()
 }
 
 pub async fn start_hub_with_tls_timeout(config: ScHubTlsConfig, tls: Duration) -> ScHub {

@@ -1,5 +1,6 @@
-//! The transport under a Python `BACnetClient` or `BACnetServer`: one of its
-//! own links, or a share of a `BACnetRouter`'s application entity (#2071).
+//! The transport under a Python `BACnetClient`, `BACnetServer` or
+//! `BACnetNode`: a link of its own, or a `BACnetRouter`'s application port
+//! (#2071, #3191).
 //!
 //! `AnyTransport` lives below `bacnet-network`, so it can't hold a
 //! `RouterApplicationPort`. This enum holds either and passes each
@@ -17,12 +18,16 @@ use bacnet_types::error::Error;
 use tokio::sync::{mpsc, watch};
 
 /// A Python stack's transport: a link it owns, or a router's application
-/// entity, whose router owns the links.
+/// port, whose router owns the links.
 pub(crate) enum AppTransport {
     /// A B/IP, B/IPv6, BACnet/SC or MS/TP link of the stack's own.
     Link(AnyTransport),
-    /// A share of a running router's application entity.
+    /// A running router's application port.
     Router(RouterApplicationPort),
+    /// The shared test link, for a test to fail a stop where a real link
+    /// would (#2637).
+    #[cfg(test)]
+    Test(Box<bacnet_transport::test_transport::TestTransport>),
 }
 
 impl AppTransport {
@@ -31,6 +36,8 @@ impl AppTransport {
         match self {
             Self::Link(transport) => Some(transport),
             Self::Router(_) => None,
+            #[cfg(test)]
+            Self::Test(_) => None,
         }
     }
 }
@@ -38,6 +45,12 @@ impl AppTransport {
 impl From<AnyTransport> for AppTransport {
     fn from(transport: AnyTransport) -> Self {
         Self::Link(transport)
+    }
+}
+
+impl From<RouterApplicationPort> for AppTransport {
+    fn from(port: RouterApplicationPort) -> Self {
+        Self::Router(port)
     }
 }
 
@@ -57,18 +70,31 @@ from_link!(
     bacnet_transport::sc::ScTransport<bacnet_transport::sc_tls::TlsWebSocket>
 );
 
+impl<S: bacnet_transport::mstp::SerialPort> From<bacnet_transport::mstp::MstpTransport<S>>
+    for AppTransport
+{
+    /// The serial port is boxed, so the link is the one a standalone MS/TP
+    /// client has.
+    fn from(transport: bacnet_transport::mstp::MstpTransport<S>) -> Self {
+        Self::Link(transport.into())
+    }
+}
+
 /// Pass a call to the transport either variant holds.
 macro_rules! each {
     ($self:ident, $t:ident => $call:expr) => {
         match $self {
             AppTransport::Link($t) => $call,
             AppTransport::Router($t) => $call,
+            #[cfg(test)]
+            AppTransport::Test($t) => $call,
         }
     };
 }
 
 impl TransportPort for AppTransport {
-    /// A router share has no data link of its own, so it answers `None`.
+    /// A router's application port has no data link of its own, so it
+    /// answers `None`.
     fn data_link(&self) -> Option<DataLink> {
         self.link()?.data_link()
     }
@@ -105,11 +131,14 @@ impl TransportPort for AppTransport {
         each!(self, t => t.bip6_port())
     }
 
-    fn retain_network_port_lease_internal(
-        &mut self,
-        lease: std::sync::Arc<()>,
-    ) -> Result<(), Error> {
-        each!(self, t => t.retain_network_port_lease_internal(lease))
+    /// Only a BACnet/SC link of the stack's own lends its port a view; a
+    /// router's SC port is the router's.
+    fn sc_port_status(&self) -> Option<std::sync::Arc<dyn bacnet_types::sc_port::ScPortStatus>> {
+        self.link()?.sc_port_status()
+    }
+
+    fn retain_network_port_lease(&mut self, lease: std::sync::Arc<()>) -> Result<(), Error> {
+        each!(self, t => t.retain_network_port_lease(lease))
     }
 
     fn prepare_for_routing(&mut self) {
@@ -126,6 +155,10 @@ impl TransportPort for AppTransport {
 
     fn abort(&self) {
         each!(self, t => t.abort());
+    }
+
+    fn closed_on_purpose(&self) -> bool {
+        each!(self, t => t.closed_on_purpose())
     }
 
     async fn send_unicast(&self, npdu: &[u8], mac: &[u8]) -> Result<(), Error> {

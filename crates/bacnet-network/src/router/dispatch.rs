@@ -107,6 +107,24 @@ pub(super) struct Outputs {
     pub(super) local_tx: AdmissionSender<ReceivedApdu>,
     /// The router's own network-control consumer.
     pub(super) local_control: LocalControl,
+    /// The senders' stop signal, `true` once a stop has begun.
+    pub(super) stop_signal: watch::Receiver<bool>,
+}
+
+impl Outputs {
+    /// Whether the router is stopping, for a send that met a closed queue:
+    /// if not, that port's own sender has ended (#2875).
+    ///
+    /// Read it only after finding the queue closed. A stop sets the signal
+    /// first and a sender lets its queue go on seeing it, so a queue that a
+    /// stop closed always reads as stopping, unless the runtime itself is
+    /// torn down under a live handle: some sends then say
+    /// [`PortDown`](super::OriginateFailure::PortDown) for a moment, before
+    /// `Stopped`. It takes the watch's lock, which a send on an open queue
+    /// never does.
+    pub(super) fn stopping(&self) -> bool {
+        *self.stop_signal.borrow()
+    }
 }
 
 /// What the engine made of a frame, owned, so the frame can move on.
@@ -202,6 +220,18 @@ impl PortDispatch {
                 outputs.local_control.deliver(header, offset, &received);
             }
             Outcome::ToRouter(None) => {}
+            Outcome::Discarded(Discard::SourceBehindOtherPort { snet, behind }) => {
+                let behind_network = shared
+                    .networks
+                    .get(usize::from(behind.0))
+                    .copied()
+                    .unwrap_or_default();
+                shared.warnings.source_behind_other_port(
+                    snet,
+                    (self.port, network),
+                    (behind.0, behind_network),
+                );
+            }
             Outcome::Discarded(reason) => {
                 log_discard(reason, self.port, received.source_mac.len());
             }
@@ -249,6 +279,8 @@ fn log_discard(reason: Discard, port: u8, source_len: usize) {
         | Discard::BadMessage
         | Discard::Unroutable => {}
         Discard::Isolated => debug!(port, "Router dropped a frame between two isolated ports"),
+        // Warned through its throttle by the dispatch.
+        Discard::SourceBehindOtherPort { .. } => {}
         // A reason a later engine adds.
         _ => debug!(port, ?reason, "Router dropped a frame"),
     }

@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::database::ObjectDatabase;
+use crate::host::NetworkPorts;
 use crate::property_metadata::PropertyWriteCapability;
 use bacnet_encoding::constructed::{decode_host_n_port, encode_host_n_port};
 use bacnet_types::bip_port::{BipPortMode, ForeignDeviceChanges, ForeignRegistration};
@@ -109,15 +110,12 @@ pub(super) fn foreign_port(
         NetworkPortObject::new_bip(1, "NP", config).unwrap(),
     ))
     .unwrap();
-    let (_, lease) = db
-        .reserve_bip_port_internal(oid(), [127, 0, 0, 1], 47808)
-        .unwrap();
+    let (_, lease) = db.reserve_bip_port(oid(), [127, 0, 0, 1], 47808).unwrap();
     let registration: Arc<dyn ForeignRegistration> = registration.clone();
     let mode = BipPortMode::Foreign { registration };
-    db.publish_bip_port_internal(oid(), [127, 0, 0, 1], 47808, 1476, mode)
+    db.publish_bip_port(oid(), [127, 0, 0, 1], 47808, 1476, mode)
         .unwrap();
-    db.set_network_port_activation_internal(oid(), activation)
-        .unwrap();
+    db.set_network_port_activation(oid(), activation).unwrap();
     (db, lease)
 }
 
@@ -290,8 +288,7 @@ fn without_an_activation_owner_the_rows_are_read_only() {
             .collect::<Vec<_>>()
     };
     assert!(!writable(&db).contains(&P::FD_BBMD_ADDRESS));
-    db.set_network_port_activation_internal(oid(), true)
-        .unwrap();
+    db.set_network_port_activation(oid(), true).unwrap();
     let rows = writable(&db);
     assert!(rows.contains(&P::FD_BBMD_ADDRESS) && rows.contains(&P::FD_SUBSCRIPTION_LIFETIME));
 }
@@ -311,14 +308,11 @@ fn a_fixed_registration_refuses_every_written_value() {
         .unwrap(),
     ))
     .unwrap();
-    let (_, _lease) = db
-        .reserve_bip_port_internal(oid(), [127, 0, 0, 1], 47808)
-        .unwrap();
+    let (_, _lease) = db.reserve_bip_port(oid(), [127, 0, 0, 1], 47808).unwrap();
     let mode = BipPortMode::fixed_foreign(host([10, 0, 0, 1]), 300);
-    db.publish_bip_port_internal(oid(), [127, 0, 0, 1], 47808, 1476, mode)
+    db.publish_bip_port(oid(), [127, 0, 0, 1], 47808, 1476, mode)
         .unwrap();
-    db.set_network_port_activation_internal(oid(), true)
-        .unwrap();
+    db.set_network_port_activation(oid(), true).unwrap();
     let error = write(
         &mut db,
         P::FD_SUBSCRIPTION_LIFETIME,

@@ -105,6 +105,18 @@ pub(super) fn answered(state: &Value, action: &str, confirm: bool) -> Value {
     })
 }
 
+/// `bacnet_revert` of `args` (#2968): a revert is a write, so when the
+/// first call asks the client to confirm its T1 entries, the retry
+/// answers yes. The reply that ends it.
+pub(super) async fn revert(lab: &mut Lab, args: Value) -> Value {
+    let first = call(lab, "bacnet_revert", args.clone(), json!({})).await;
+    if first["resultType"] != json!("input_required") {
+        return first;
+    }
+    let confirmed = answered(&first["requestState"], "accept", true);
+    call(lab, "bacnet_revert", args, confirmed).await
+}
+
 /// The audit log's records.
 pub(super) fn audit(dir: &Path) -> Vec<Value> {
     std::fs::read_to_string(dir.join("audit.jsonl"))
@@ -235,13 +247,21 @@ async fn a_t1_write_is_confirmed_sent_ledgered_and_reverted() {
     let read = lab.agent.read("bacnet://ledger").await.unwrap();
     assert_eq!(read["entries"][0]["ledger_id"], json!(entry.id), "{read}");
 
-    let reverted = call(
-        &mut lab,
-        "bacnet_revert",
-        json!({ "entries": [entry.id] }),
-        json!({}),
-    )
-    .await;
+    // A revert is a write (#2968): the T1 revert is confirmed through the
+    // client too, and nothing goes before it is.
+    let args = json!({ "entries": [entry.id] });
+    let asked = call(&mut lab, "bacnet_revert", args.clone(), json!({})).await;
+    assert_eq!(asked["resultType"], json!("input_required"), "{asked}");
+    let message = asked["inputRequests"]["confirm"]["params"]["message"]
+        .as_str()
+        .unwrap();
+    assert!(
+        message.contains("T1 revert") && message.contains("present-value @12"),
+        "{message}"
+    );
+    assert_eq!(slot(&lab, 12).await, PropertyValue::Real(42.5), "not yet");
+    let confirmed = answered(&asked["requestState"], "accept", true);
+    let reverted = call(&mut lab, "bacnet_revert", args, confirmed).await;
     assert_eq!(reverted["isError"], json!(false), "{reverted}");
     check_output(
         &mut lab.agent,
@@ -251,6 +271,10 @@ async fn a_t1_write_is_confirmed_sent_ledgered_and_reverted() {
     .await;
     assert_eq!(slot(&lab, 12).await, PropertyValue::Null, "the pre-image");
     assert!(Ledger::open(dir.path()).unwrap().entries().is_empty());
+    let records = audit(dir.path());
+    let revert = records.iter().find(|r| r["event"] == "revert").unwrap();
+    assert_eq!(revert["confirmed_via"], json!("elicitation"), "{revert}");
+    assert_eq!(revert["tool"], json!("bacnet_revert"), "{revert}");
     lab.stop().await;
 }
 
@@ -520,5 +544,41 @@ async fn priority_array_and_relinquish_default_are_out_of_the_clients_reach() {
         "{reply}"
     );
     assert!(reply.get("inputRequests").is_none(), "{reply}");
+    lab.stop().await;
+}
+
+/// A reason is at most 200 characters, counted as characters (#2969): a
+/// longer one is refused before anything is read or the client is asked,
+/// not cut, and one that fits reaches the audit log whole as it arms.
+#[tokio::test(start_paused = true)]
+async fn a_reason_past_its_limit_is_refused_unsent() {
+    let (mut lab, dir) = start(ArmMode::Elicit).await;
+    let before = sends(&lab);
+    let with = |reason: &str| {
+        let mut args = one(json!(1), 16);
+        args["reason"] = json!(reason);
+        args
+    };
+    let long = with(&"\u{e9}".repeat(201));
+    let reply = call(&mut lab, "bacnet_write", long, json!({})).await;
+    let body = &reply["structuredContent"];
+    assert_eq!(body["error"], json!("invalid-argument"), "{reply}");
+    assert_eq!(body["field"], json!("reason"), "{reply}");
+    assert!(body["message"].as_str().unwrap().contains("200"), "{reply}");
+    assert!(reply.get("inputRequests").is_none(), "{reply}");
+    assert_eq!(body["cost"]["requests"], json!(0), "{reply}");
+    assert_eq!(sends(&lab), before, "nothing sent, not even a read");
+
+    let reason = "\u{e9}".repeat(200);
+    let args = with(&reason);
+    let first = call(&mut lab, "bacnet_write", args.clone(), json!({})).await;
+    let yes = answered(&first["requestState"], "accept", true);
+    let reply = call(&mut lab, "bacnet_write", args, yes).await;
+    assert_eq!(reply["isError"], json!(false), "{reply}");
+    let armed = audit(dir.path())
+        .into_iter()
+        .find(|record| record["event"] == "arm")
+        .unwrap();
+    assert_eq!(armed["reason"], json!(reason));
     lab.stop().await;
 }

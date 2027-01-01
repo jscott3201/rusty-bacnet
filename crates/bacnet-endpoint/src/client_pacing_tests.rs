@@ -1,15 +1,17 @@
-//! The session's client's minimum interval between confirmed requests to
+//! The node's client's minimum interval between confirmed requests to
 //! one destination, on paused time (#1542). The pacer is `BACnetClient`'s
-//! own, so these check that the session's configuration reaches it:
+//! own, so these check that the node's configuration reaches it:
 //! requests to one device are spaced, other devices don't wait, zero
 //! changes nothing, and a retry keeps the turn its request took.
 use super::*;
 use bacnet_encoding::apdu::{ComplexAck, decode_apdu, encode_apdu};
 use bacnet_encoding::npdu::{Npdu, decode_npdu, encode_npdu};
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};
 use bacnet_transport::test_transport::{SendMode, TestTransport};
 use bacnet_types::MacAddr;
+use bacnet_types::host::segment_timeout_is_set;
 use bytes::{Bytes, BytesMut};
 use std::sync::Mutex as StdMutex;
 use tokio::time::{Duration, Instant};
@@ -107,26 +109,26 @@ fn answer(
     }))
 }
 
-/// A started client-only session over [`devices`] with a 100 ms APDU
-/// timeout, `retries` retries and the given interval, and its client.
+/// A started silent client over [`devices`] with a 100 ms APDU timeout,
+/// `retries` retries and the given interval, and its client.
 async fn paced(
     interval_ms: u64,
     retries: u8,
     unanswered: usize,
     reply_after: Duration,
-) -> (EndpointSession<TestTransport>, Client, Sends) {
+) -> (Node<TestTransport>, Client, Sends) {
     let sends = Sends::default();
     let devices = devices(&sends, unanswered, reply_after);
-    let config = SessionConfig {
-        apdu_timeout_ms: 100,
-        apdu_retries: retries,
-        min_request_interval_ms: interval_ms,
-        ..SessionConfig::default()
-    };
-    let mut session = EndpointSession::new(devices, SessionRole::ClientOnly, config).unwrap();
-    session.start().await.unwrap();
-    let client = Arc::new(session.client().unwrap());
-    (session, client, sends)
+    let requests = RequestSettings::new()
+        .with_apdu_timeout(Duration::from_millis(100))
+        .with_apdu_retries(retries)
+        .with_min_request_interval(Duration::from_millis(interval_ms));
+    let node = Node::builder(Prebuilt::new(devices))
+        .silent_client()
+        .requests(requests);
+    let node = node.start().await.unwrap();
+    let client = Arc::new(node.client().unwrap());
+    (node, client, sends)
 }
 
 async fn try_read(client: &Client, mac: &[u8]) -> Result<(), Error> {
@@ -158,48 +160,48 @@ fn ms(values: &[u64]) -> Vec<Duration> {
 
 #[tokio::test(start_paused = true)]
 async fn endpoint_requests_to_one_destination_are_spaced_by_the_interval() {
-    let (mut session, client, sends) = paced(50, 0, 0, Duration::ZERO).await;
+    let (mut node, client, sends) = paced(50, 0, 0, Duration::ZERO).await;
     let start = Instant::now();
     for _ in 0..3 {
         read(&client, A).await;
     }
     assert_eq!(sent_to(&sends, A, start), ms(&[0, 50, 100]));
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// The pause runs from the answer, as `BACnetClient`'s does: a device that
 /// takes 30 ms to answer still gets the whole 50 ms before the next request.
 #[tokio::test(start_paused = true)]
 async fn an_endpoint_request_waits_the_interval_from_a_slow_answer() {
-    let (mut session, client, sends) = paced(50, 0, 0, Duration::from_millis(30)).await;
+    let (mut node, client, sends) = paced(50, 0, 0, Duration::from_millis(30)).await;
     let start = Instant::now();
     for _ in 0..3 {
         read(&client, A).await;
     }
     assert_eq!(sent_to(&sends, A, start), ms(&[0, 80, 160]));
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
 async fn endpoint_requests_to_two_destinations_do_not_wait_on_each_other() {
-    let (mut session, client, sends) = paced(50, 0, 0, Duration::ZERO).await;
+    let (mut node, client, sends) = paced(50, 0, 0, Duration::ZERO).await;
     let start = Instant::now();
     tokio::join!(read(&client, A), read(&client, B));
     tokio::join!(read(&client, A), read(&client, B));
     assert_eq!(sent_to(&sends, A, start), ms(&[0, 50]));
     assert_eq!(sent_to(&sends, B, start), ms(&[0, 50]));
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
 async fn an_endpoint_interval_of_zero_sends_at_once() {
-    let (mut session, client, sends) = paced(0, 0, 0, Duration::ZERO).await;
+    let (mut node, client, sends) = paced(0, 0, 0, Duration::ZERO).await;
     let start = Instant::now();
     for _ in 0..3 {
         read(&client, A).await;
     }
     assert_eq!(sent_to(&sends, A, start), [Duration::ZERO; 3]);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// A retry goes when the APDU timeout runs out, not the interval: it keeps
@@ -207,12 +209,12 @@ async fn an_endpoint_interval_of_zero_sends_at_once() {
 /// answer to the retry.
 #[tokio::test(start_paused = true)]
 async fn an_endpoint_retry_is_not_held_back_by_the_interval() {
-    let (mut session, client, sends) = paced(500, 1, 1, Duration::ZERO).await;
+    let (mut node, client, sends) = paced(500, 1, 1, Duration::ZERO).await;
     let start = Instant::now();
     read(&client, A).await;
     read(&client, A).await;
     assert_eq!(sent_to(&sends, A, start), ms(&[0, 100, 600]));
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// A caller that gives up on a request it sent finishes it then: the next
@@ -220,7 +222,7 @@ async fn an_endpoint_retry_is_not_held_back_by_the_interval() {
 /// waiting leaves nothing behind.
 #[tokio::test(start_paused = true)]
 async fn an_endpoint_request_given_up_counts_as_finished_when_given_up() {
-    let (mut session, client, sends) = paced(50, 0, 1, Duration::ZERO).await;
+    let (mut node, client, sends) = paced(50, 0, 1, Duration::ZERO).await;
     let start = Instant::now();
     // Sent at 0, never answered, given up at 20.
     let abandoned = tokio::time::timeout(Duration::from_millis(20), try_read(&client, A)).await;
@@ -230,21 +232,21 @@ async fn an_endpoint_request_given_up_counts_as_finished_when_given_up() {
     assert!(waiting.is_err());
     read(&client, A).await;
     assert_eq!(sent_to(&sends, A, start), ms(&[0, 70]));
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
-/// A request waiting for its turn when the session stops fails at once,
+/// A request waiting for its turn when the node stops fails at once,
 /// rather than at its turn minutes later, with the error a request the stop
 /// cut off in flight gets (#2720).
 #[tokio::test(start_paused = true)]
-async fn a_waiting_endpoint_request_fails_at_once_when_the_session_stops() {
-    let (mut session, client, sends) = paced(300_000, 0, 0, Duration::ZERO).await;
+async fn a_waiting_endpoint_request_fails_at_once_when_the_node_stops() {
+    let (mut node, client, sends) = paced(300_000, 0, 0, Duration::ZERO).await;
     read(&client, A).await;
     let waiter = Arc::clone(&client);
     let waiting = tokio::spawn(async move { try_read(&waiter, A).await });
     // Run until idle: the read is waiting for its turn.
     tokio::time::sleep(Duration::from_secs(1)).await;
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     let ended = tokio::time::timeout(Duration::from_secs(1), waiting).await;
     let error = ended.expect("ended at once").unwrap().unwrap_err();
     assert!(
@@ -254,17 +256,17 @@ async fn a_waiting_endpoint_request_fails_at_once_when_the_session_stops() {
     assert_eq!(sends.lock().unwrap().len(), 1);
 }
 
-/// A request already sent when the session stops is cut off as one that may
+/// A request already sent when the node stops is cut off as one that may
 /// have gone out (#1833): the device may have carried it out.
 #[tokio::test(start_paused = true)]
-async fn an_open_endpoint_request_is_cut_off_as_sent_when_the_session_stops() {
-    let (mut session, client, sends) = paced(0, 0, 1, Duration::ZERO).await;
+async fn an_open_endpoint_request_is_cut_off_as_sent_when_the_node_stops() {
+    let (mut node, client, sends) = paced(0, 0, 1, Duration::ZERO).await;
     let reader = Arc::clone(&client);
     let open = tokio::spawn(async move { try_read(&reader, A).await });
     // Well inside the 100 ms APDU timeout: the device stays silent.
     tokio::time::sleep(Duration::from_millis(10)).await;
     assert_eq!(sends.lock().unwrap().len(), 1, "the read went out");
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     let ended = tokio::time::timeout(Duration::from_secs(1), open).await;
     let error = ended.expect("ended at once").unwrap().unwrap_err();
     assert!(
@@ -273,23 +275,92 @@ async fn an_open_endpoint_request_is_cut_off_as_sent_when_the_session_stops() {
     );
 }
 
-/// More than an hour is refused when the session is made, as
+/// A node's identity leaves its pacing alone (#2928): the builder's
+/// interval, timeout and retries reach the client of a node given a
+/// Device, whose segment timeout alone is the identity's, and two requests
+/// to one destination are spaced.
+#[tokio::test(start_paused = true)]
+async fn an_endpoint_with_an_identity_keeps_its_interval() {
+    let sends = Sends::default();
+    let identity = crate::DeviceIdentity::new(2928, 42)
+        .unwrap()
+        .with_apdu_segment_timeout_ms(7_300);
+    let builder = || {
+        let requests = RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(100))
+            .with_apdu_retries(0)
+            .with_min_request_interval(Duration::from_millis(50));
+        Node::builder(Prebuilt::new(devices(&sends, 0, Duration::ZERO))).requests(requests)
+    };
+    // What the client holds with no Device: the builder's settings whole,
+    // whatever fields they come to have.
+    let before = builder()
+        .silent_client()
+        .build()
+        .await
+        .unwrap()
+        .client_config
+        .requests;
+    assert_eq!(before.min_request_interval(), Duration::from_millis(50));
+    assert_eq!(before.apdu_timeout(), Duration::from_millis(100));
+    assert_eq!(before.apdu_retries(), 0);
+    assert!(!segment_timeout_is_set(&before));
+    let mut node = builder()
+        .device(identity)
+        .server(crate::read_only_server())
+        .build()
+        .await
+        .unwrap();
+    assert_eq!(
+        node.client_config.requests,
+        before.with_segment_timeout(Duration::from_millis(7_300))
+    );
+    node.start().await.unwrap();
+    let client = Arc::new(node.client().unwrap());
+    let start = Instant::now();
+    read(&client, A).await;
+    read(&client, A).await;
+    assert_eq!(sent_to(&sends, A, start), ms(&[0, 50]));
+    node.stop().await.unwrap();
+
+    // An identity that does not segment takes the segment timeout back and
+    // nothing else.
+    let unsegmented = crate::DeviceIdentity::new(2928, 42)
+        .unwrap()
+        .with_segmentation(bacnet_types::enums::Segmentation::NO_SEGMENTATION);
+    let node = builder()
+        .device(unsegmented)
+        .server(crate::read_only_server())
+        .build()
+        .await
+        .unwrap();
+    assert_eq!(node.client_config.requests, before);
+}
+
+/// More than an hour is refused when the node is built, as
 /// `BACnetClient`'s builders refuse it.
 #[test]
 fn an_endpoint_interval_past_an_hour_is_refused() {
     let new = |interval_ms| {
-        let config = SessionConfig {
-            min_request_interval_ms: interval_ms,
-            ..SessionConfig::default()
-        };
+        let requests =
+            RequestSettings::new().with_min_request_interval(Duration::from_millis(interval_ms));
         let devices = devices(&Sends::default(), 0, Duration::ZERO);
-        EndpointSession::new(devices, SessionRole::ClientOnly, config).map(drop)
+        let node = Node::builder(Prebuilt::new(devices))
+            .silent_client()
+            .requests(requests);
+        node.prepare()
+            .map(drop)
+            .map_err(|refused| refused.into_parts().0)
     };
-    let hour = bacnet_client::client::MAX_MIN_REQUEST_INTERVAL_MS;
+    let hour = 3_600_000;
+    assert_eq!(
+        Duration::from_millis(hour),
+        crate::RequestSettings::MAX_MIN_REQUEST_INTERVAL
+    );
     assert!(new(hour).is_ok());
     assert!(matches!(
         new(hour + 1),
         Err(Error::InvalidConfig(text)) if text.to_string()
-            == "endpoint session min-request-interval 3600001 ms is more than 3600000 ms"
+            == "minimum request interval 3600001 ms: must be at most 3600000 ms"
     ));
 }

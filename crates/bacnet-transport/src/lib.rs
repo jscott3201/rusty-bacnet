@@ -72,6 +72,7 @@ mod direct_response;
 #[cfg_attr(docsrs, doc(cfg(feature = "ethernet")))]
 pub mod ethernet;
 mod io_context;
+pub mod link;
 mod local_addresses;
 pub mod loopback;
 pub mod mstp;
@@ -79,6 +80,7 @@ pub mod mstp;
 #[cfg_attr(docsrs, doc(cfg(feature = "serial")))]
 pub mod mstp_serial;
 mod npdu_channel;
+mod peer_text;
 pub mod port;
 mod port_ownership;
 /// Reruns a test whose reserved port another process takes (#2225).
@@ -92,7 +94,7 @@ mod port_ownership;
 mod port_retry;
 mod principal;
 mod rate_table;
-mod runtime_clock;
+pub mod runtime_clock;
 pub mod sc;
 pub mod sc_frame;
 #[cfg(feature = "sc-tls")]
@@ -108,11 +110,11 @@ pub mod tap;
 #[cfg(feature = "sc-tls")]
 mod tcp_connect;
 #[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
 pub mod test_transport;
 #[cfg(feature = "sc-tls")]
 mod tls_reject;
 mod udp_metadata;
+mod udp_receive_errors;
 pub mod warn_throttle;
 
 #[cfg(test)]

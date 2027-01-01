@@ -11,6 +11,7 @@ use crate::property_metadata::{
 };
 use alloc::borrow::Cow;
 use bacnet_types::enums::{IPMode, PropertyIdentifier as P};
+use bacnet_types::protocol_revision::ProtocolRevision;
 
 // 135-2020 Table 12-71. Every port here is at the BACnet application
 // protocol level, which footnote 25 makes the condition for Network_Number,
@@ -186,6 +187,15 @@ const FOREIGN: &[PropertyMetadata] = &[
         ReadOnly,
     ),
 ];
+// From claim 24, a port whose rows take changes (`command`). Table 12-71 as
+// addendum cc amends it has Command present exactly on a port that carries
+// out a command (footnote 3), and Clause 12.56.Y28 has the verdict present
+// with VALIDATE_CHANGES. As on a BACnet/SC port (`sc_rows`), neither row
+// carries a condition of its own.
+const COMMAND: &[PropertyMetadata] = &[
+    PropertyMetadata::new(P::COMMAND, Optional, None, Always),
+    PropertyMetadata::new(P::COMMAND_VALIDATION_RESULT, Optional, None, ReadOnly),
+];
 pub(super) fn for_object(object: &NetworkPortObject) -> Cow<'_, [PropertyMetadata]> {
     if let Some(config) = &object.ip {
         let profile = match config {
@@ -203,6 +213,11 @@ pub(super) fn for_object(object: &NetworkPortObject) -> Cow<'_, [PropertyMetadat
         } else {
             &[]
         };
+        let command: &[PropertyMetadata] = if object.takes_commands() {
+            COMMAND
+        } else {
+            &[]
+        };
         Cow::Owned(
             COMMON
                 .iter()
@@ -210,6 +225,7 @@ pub(super) fn for_object(object: &NetworkPortObject) -> Cow<'_, [PropertyMetadat
                 .chain(multicast)
                 .chain(nat)
                 .chain(mode)
+                .chain(command)
                 .copied()
                 .map(|mut row| {
                     if row.property_identifier == P::OUT_OF_SERVICE && object.is_bound() {
@@ -235,6 +251,12 @@ pub(super) fn for_object(object: &NetworkPortObject) -> Cow<'_, [PropertyMetadat
                 })
                 .collect(),
         )
+    } else if let Some(sc) = object
+        .sc_port()
+        .filter(|_| object.claimed >= ProtocolRevision::R24)
+    {
+        // The SC property identifiers are revision 24 ones (#2852).
+        super::sc_rows::metadata(COMMON, sc)
     } else {
         Cow::Borrowed(COMMON)
     }

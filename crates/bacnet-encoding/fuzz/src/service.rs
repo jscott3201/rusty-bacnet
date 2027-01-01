@@ -5,12 +5,12 @@
 //! service parameters. Selectors 0 to 33 are the confirmed requests by
 //! service choice (Clause 21), so a seed's first octet can be its request's
 //! own, except that GetAlarmSummary (3), whose request has no parameters,
-//! and the reserved choices 13, 24 and 25 hold an ACK instead. Then come the
-//! unconfirmed requests, the other ACKs and the formal error productions,
-//! which a client decodes from its peers. Each round trips as
-//! [`round_trip`] states. The last two have no encoder: the forwarded event
-//! notification only decodes, and the borrowed ReadProperty-ACK must agree
-//! with the owned one.
+//! and the retired choices 13, 24 and 25, historical services with no codec
+//! here, hold an ACK instead. Then come the unconfirmed requests, the other
+//! ACKs and the formal error productions, which a client decodes from its
+//! peers. Each round trips as [`round_trip`] states. The last two have no
+//! encoder: the forwarded event notification only decodes, and the borrowed
+//! ReadProperty-ACK must agree with the owned one.
 //!
 //! [`round_trip`]: crate::round_trip
 
@@ -138,7 +138,7 @@ services! {
     "CreateObject-Request": CreateObjectRequest;
     "DeleteObject-Request": DeleteObjectRequest;
     "ReadProperty-Request": ReadPropertyRequest;
-    "ReadProperty-ACK (13 is reserved)": ReadPropertyACK;
+    "ReadProperty-ACK (13 is retired)": ReadPropertyACK;
     "ReadPropertyMultiple-Request": ReadPropertyMultipleRequest;
     "WriteProperty-Request": WritePropertyRequest;
     "WritePropertyMultiple-Request": WritePropertyMultipleRequest;
@@ -149,8 +149,8 @@ services! {
     "VT-Open-Request": VTOpenRequest;
     "VT-Close-Request": VTCloseRequest;
     "VT-Data-Request": VTDataRequest;
-    "ReadPropertyMultiple-ACK (24 is reserved)": RpmAck;
-    "ReadRange-ACK (25 is reserved)": ReadRangeAck;
+    "ReadPropertyMultiple-ACK (24 is retired)": RpmAck;
+    "ReadRange-ACK (25 is retired)": ReadRangeAck;
     "ReadRange-Request": ReadRangeRequest;
     "LifeSafetyOperation-Request": LifeSafetyOperationRequest;
     "SubscribeCOVProperty-Request": SubscribeCOVPropertyRequest;
@@ -230,7 +230,7 @@ mod tests {
             "CreateObject-Request",
             "DeleteObject-Request",
             "ReadProperty-Request",
-            "ReadProperty-ACK (13 is reserved)",
+            "ReadProperty-ACK (13 is retired)",
             "ReadPropertyMultiple-Request",
             "WriteProperty-Request",
             "WritePropertyMultiple-Request",
@@ -241,8 +241,8 @@ mod tests {
             "VT-Open-Request",
             "VT-Close-Request",
             "VT-Data-Request",
-            "ReadPropertyMultiple-ACK (24 is reserved)",
-            "ReadRange-ACK (25 is reserved)",
+            "ReadPropertyMultiple-ACK (24 is retired)",
+            "ReadRange-ACK (25 is retired)",
             "ReadRange-Request",
             "LifeSafetyOperation-Request",
             "SubscribeCOVProperty-Request",

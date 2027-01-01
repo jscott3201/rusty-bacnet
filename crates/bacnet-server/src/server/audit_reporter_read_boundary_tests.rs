@@ -1,5 +1,7 @@
 use super::*;
 
+use bacnet_objects::log_persistence::LockPolicy;
+
 #[tokio::test]
 async fn audit_reporter_read_duplicate_admission_is_silent() {
     for service in [
@@ -165,23 +167,20 @@ async fn audit_reporter_read_segmentation_divergence_is_silent() {
 
 #[tokio::test]
 async fn audit_reporter_read_audit_log_targets_are_not_excluded() {
-    use bacnet_objects::audit::{AuditLogObject, AuditLogPersistence, AuditLogSnapshot};
-    struct Memory(StdMutex<Option<AuditLogSnapshot>>);
-    impl AuditLogPersistence for Memory {
-        fn load(&self, _: ObjectIdentifier) -> Result<Option<AuditLogSnapshot>, Error> {
-            Ok(self.0.lock().unwrap().clone())
-        }
-        fn commit(&self, snapshot: &AuditLogSnapshot) -> Result<(), Error> {
-            *self.0.lock().unwrap() = Some(snapshot.clone());
-            Ok(())
-        }
-    }
+    use bacnet_objects::audit::{AuditLogObject, test_support};
     let mut reporter = read_reporter();
     reporter
         .set_monitored_objects(Some(vec![Selector::ObjectType(ObjectType::AUDIT_LOG)]))
         .unwrap();
     let mut fixture = server(reporter).await;
-    let log = AuditLogObject::new(9, "read log", 4, Arc::new(Memory(StdMutex::new(None)))).unwrap();
+    let log = AuditLogObject::new(
+        9,
+        "read log",
+        4,
+        test_support::memory(),
+        LockPolicy::Require,
+    )
+    .unwrap();
     fixture.server.db.write().await.add(Box::new(log)).unwrap();
     let target = oid(ObjectType::AUDIT_LOG, 9);
     let property = PropertyIdentifier::OBJECT_NAME;

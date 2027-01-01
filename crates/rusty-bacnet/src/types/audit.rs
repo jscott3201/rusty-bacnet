@@ -267,7 +267,19 @@ pub(crate) fn audit_notification_request_from_py(
     Ok(AuditNotificationRequest { notifications })
 }
 
-fn operation_flags(value: &Bound<'_, PyAny>, name: &str) -> PyResult<AuditOperationFlags> {
+/// An audit operation mask, bit n for AuditOperation n, as every argument that
+/// takes one reads it. A lone member is an int but not a mask: WRITE (1) would
+/// select READ, so it is a TypeError (#2930).
+pub(crate) fn operation_flags(
+    value: &Bound<'_, PyAny>,
+    name: &str,
+) -> PyResult<AuditOperationFlags> {
+    if int_enums::is_member::<AuditOperation>(value)? {
+        return Err(PyTypeError::new_err(format!(
+            "{name} is a bit mask, not an operation: write 1 << {}",
+            value.repr()?
+        )));
+    }
     let bits = fixed_integer::<u64>(value, name)?;
     AuditOperationFlags::from_bits(bits)
         .map_err(|error| PyValueError::new_err(format!("{name}: {error}")))

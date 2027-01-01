@@ -29,7 +29,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         vec![o[0], o[1], o[2], o[3], 0xBA, 0xC0]
     };
 
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(bind)
         .port(DEFAULT_BACNET_PORT + 1)
         .broadcast_address(broadcast)

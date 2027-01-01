@@ -30,10 +30,14 @@ pub fn decode_event_notification_tolerant(data: &[u8]) -> Result<EventNotificati
     let Some(text) = unreadable_message_text(data) else {
         return Err(strict_error);
     };
+    // The range is the text's place in `data`.
+    let (Some(before), Some(after)) = (data.get(..text.start), data.get(text.end..)) else {
+        return Err(strict_error);
+    };
     // One retry over a copy without the text, strictly shorter than the input.
-    let mut without_text = Vec::with_capacity(data.len() - text.len());
-    without_text.extend_from_slice(&data[..text.start]);
-    without_text.extend_from_slice(&data[text.end..]);
+    let mut without_text = Vec::with_capacity(before.len() + after.len());
+    without_text.extend_from_slice(before);
+    without_text.extend_from_slice(after);
     decode_event_notification(&without_text)
 }
 

@@ -42,7 +42,7 @@ use tokio::time::{timeout, Duration};
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (client_port, mut peer) = LoopbackTransport::pair(vec![1], vec![2]);
     let mut frames = peer.start().await?;
-    let mut client = BACnetClient::start(ClientConfig::default(), client_port).await?;
+    let client = BACnetClient::start(ClientConfig::default(), client_port).await?;
     let received = timeout(Duration::from_secs(2), async {
         client.who_is(Broadcast::Global, None).await?;
         let frame = frames.recv().await.ok_or_else(|| {

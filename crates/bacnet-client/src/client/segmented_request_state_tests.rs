@@ -21,8 +21,9 @@ const SERVER_MAC: &[u8] = &[0x02];
 
 fn config() -> ClientConfig {
     ClientConfig {
-        apdu_timeout_ms: 2_000,
-        apdu_retries: 0,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_secs(2))
+            .with_apdu_retries(0),
         max_apdu_length: 50,
         proposed_window_size: 1,
         ..ClientConfig::default()
@@ -160,7 +161,7 @@ async fn assert_premature_response_aborts(kind: PrematureResponse) {
     );
     expect_silence(&mut rx, "after the premature response Abort").await;
 
-    let mut client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("request retained client"));
+    let client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("request retained client"));
     client.stop().await.unwrap();
     server.stop().await.unwrap();
 }
@@ -228,7 +229,7 @@ async fn reject_during_segmented_send_stops_the_sender() {
     expect_silence(&mut rx, "after Reject completed the send").await;
     assert_eq!(client.tsm.lock().pending_count(), 0);
 
-    let mut client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("request retained client"));
+    let client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("request retained client"));
     client.stop().await.unwrap();
     server.stop().await.unwrap();
 }
@@ -289,7 +290,7 @@ async fn server_abort_during_segmented_send_stops_the_sender() {
     expect_silence(&mut rx, "after server Abort completed the send").await;
     assert_eq!(client.tsm.lock().pending_count(), 0);
 
-    let mut client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("request retained client"));
+    let client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("request retained client"));
     client.stop().await.unwrap();
     server.stop().await.unwrap();
 }
@@ -383,7 +384,7 @@ async fn response_after_final_segment_before_final_segment_ack_succeeds() {
         inbound_tx,
         Arc::clone(&final_response_sent),
     );
-    let mut client = BACnetClient::start(config(), transport).await.unwrap();
+    let client = BACnetClient::start(config(), transport).await.unwrap();
 
     let result = timeout(
         Duration::from_secs(2),
@@ -493,7 +494,7 @@ async fn segmented_response_before_final_segment_ack_hands_off_to_receive_timer(
     );
     assert_eq!(client.tsm.lock().pending_count(), 0);
 
-    let mut client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("request retained client"));
+    let client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("request retained client"));
     client.stop().await.unwrap();
     server.stop().await.unwrap();
 }
@@ -642,7 +643,7 @@ async fn stale_segment_ack_after_terminal_completion_is_not_routed() {
             .is_empty()
     );
 
-    let mut client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("requests retained client"));
+    let client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("requests retained client"));
     client.stop().await.unwrap();
     server.stop().await.unwrap();
 }

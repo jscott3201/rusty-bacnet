@@ -22,7 +22,7 @@ const IDENTITY: &[u8] = &[0x0c, 0x0f, 0xc0, 0, 1, 0x1a, 1, 0xe6];
 #[tokio::test]
 async fn tags_reads_preserve_raw_acks_and_type_successes_without_hiding_rpm_errors() {
     let oid = ObjectIdentifier::new(ObjectType::COLOR, 1).unwrap();
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .apdu_timeout_ms(2000)

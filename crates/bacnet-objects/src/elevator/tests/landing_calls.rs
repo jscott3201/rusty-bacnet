@@ -65,7 +65,7 @@ fn read_control(group: &ElevatorGroupObject) -> BACnetLandingCallStatus {
 
 #[test]
 fn landing_call_control_starts_as_the_unknown_placeholder() {
-    let group = ElevatorGroupObject::new(1, "EG-1").unwrap();
+    let group = super::lift_group();
     assert_eq!(
         group.read_property(LCC, None).unwrap(),
         app(&[0x09, 0x00, 0x19, 0x00])
@@ -82,7 +82,7 @@ fn landing_call_control_starts_as_the_unknown_placeholder() {
 
 #[test]
 fn landing_call_control_accepts_whole_and_split_member_shapes() {
-    let mut group = ElevatorGroupObject::new(1, "EG-1").unwrap();
+    let mut group = super::lift_group();
     let cases = [
         (
             vec![0x09, 0x05, 0x19, 0x03],
@@ -118,7 +118,7 @@ fn landing_call_control_accepts_whole_and_split_member_shapes() {
 
 #[test]
 fn landing_call_control_accepts_named_and_proprietary_directions() {
-    let mut group = ElevatorGroupObject::new(1, "EG-1").unwrap();
+    let mut group = super::lift_group();
     let named = LiftCarDirection::ALL_NAMED
         .iter()
         .map(|&(_, value)| value.to_raw());
@@ -132,7 +132,7 @@ fn landing_call_control_accepts_named_and_proprietary_directions() {
 
 #[test]
 fn landing_call_control_rejects_reserved_and_oversized_directions_atomically() {
-    let mut group = ElevatorGroupObject::new(1, "EG-1").unwrap();
+    let mut group = super::lift_group();
     group
         .write_property(LCC, None, app(&[0x09, 0x05, 0x19, 0x03]), None)
         .unwrap();
@@ -151,7 +151,7 @@ fn landing_call_control_refuses_oversized_unsigned_members_as_out_of_range() {
     // Clause 15.9.1.3 separates a well-formed value outside the property's
     // range from a malformed encoding: every case below is a well-formed
     // BACnetLandingCallStatus whose member doesn't fit its type.
-    let mut group = ElevatorGroupObject::new(1, "EG-1").unwrap();
+    let mut group = super::lift_group();
     group
         .write_property(LCC, None, app(&[0x09, 0x05, 0x19, 0x03]), None)
         .unwrap();
@@ -181,7 +181,7 @@ fn landing_call_control_refuses_oversized_unsigned_members_as_out_of_range() {
 
 #[test]
 fn landing_call_control_rejects_wrong_datatypes_atomically() {
-    let mut group = ElevatorGroupObject::new(1, "EG-1").unwrap();
+    let mut group = super::lift_group();
     let before = group.read_property(LCC, None).unwrap();
     for value in [
         PropertyValue::Enumerated(1),
@@ -202,7 +202,7 @@ fn landing_call_control_rejects_wrong_datatypes_atomically() {
 
 #[test]
 fn landing_call_control_rejects_malformed_encodings_atomically() {
-    let mut group = ElevatorGroupObject::new(1, "EG-1").unwrap();
+    let mut group = super::lift_group();
     let before = group.read_property(LCC, None).unwrap();
     let cases: &[(&str, &[u8])] = &[
         ("floor-number only", &[0x09, 0x05]),
@@ -230,7 +230,7 @@ fn landing_call_control_rejects_malformed_encodings_atomically() {
 
 #[test]
 fn landing_calls_serve_the_application_list_and_refuse_reserved_directions() {
-    let mut group = ElevatorGroupObject::new(1, "EG-1").unwrap();
+    let mut group = super::lift_group();
     let calls = vec![
         call(5, LandingCallCommand::Direction(LiftCarDirection::UP), None),
         call(12, LandingCallCommand::Destination(20), Some("L")),

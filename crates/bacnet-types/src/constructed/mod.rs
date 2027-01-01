@@ -57,6 +57,11 @@ mod property_value;
 pub use property_value::BACnetPropertyValue;
 mod read_access;
 pub use read_access::{PropertyReference, ReadAccessSpecification};
+mod sc_port;
+pub use sc_port::{
+    BACnetHealth, BACnetSCDirectConnection, BACnetSCFailedConnectionRequest, BACnetSCHubConnection,
+    BACnetSCHubFunctionConnection, UNSPECIFIED_DATE_TIME,
+};
 mod staging;
 pub use staging::BACnetStageLimitValue;
 mod timer;

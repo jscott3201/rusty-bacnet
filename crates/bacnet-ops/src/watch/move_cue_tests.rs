@@ -50,7 +50,13 @@ pub(super) struct Lab {
 
 impl Lab {
     pub(super) async fn new(handle: Handle) -> Self {
+        Self::timed(handle, None).await
+    }
+
+    /// The same, of a device that restarted at `time`, if it says so.
+    pub(super) async fn timed(handle: Handle, time: Option<u8>) -> Self {
         let bus = Bus::new();
+        bus.restart_time(2, time);
         let servers = vec![server(bus.port(2), N, "watched").await];
         let (client, sent) = client(&bus).await;
         bus.i_am(2, N);

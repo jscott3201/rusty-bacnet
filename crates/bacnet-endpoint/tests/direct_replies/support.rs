@@ -3,9 +3,12 @@ use bacnet_encoding::{
     apdu::{Apdu, ConfirmedRequest, decode_apdu, encode_apdu},
     npdu::{Npdu, NpduAddress, decode_npdu, encode_npdu},
 };
+use bacnet_endpoint::{Node, read_only_server};
 use bacnet_objects::{database::ObjectDatabase, value_types::CharacterStringValueObject};
 use bacnet_services::read_property::ReadPropertyRequest;
 use bacnet_test_pki::{Ca, Spec};
+use bacnet_test_support::bounded_for;
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::{
     port::ReceivedNpdu,
     sc::{ScConnection, WebSocketPort},
@@ -18,15 +21,15 @@ use bacnet_types::{
     primitives::ObjectIdentifier,
 };
 use bytes::{Bytes, BytesMut};
-use std::{future::Future, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 
 pub const PEER_MAC: [u8; 6] = [0x22; 6];
-pub async fn bounded<T>(future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(3), future)
-        .await
-        .expect("fixture made no progress")
-}
+/// How long one step of the fixture may take: the bound these tests had
+/// before the shared helpers (#2917), kept rather than widened, so none of
+/// the node's own SC timers (its connect timeout and heartbeat, the timeout
+/// on what it sends) could stand in for the step awaited.
+pub const STEP: Duration = Duration::from_secs(3);
 pub struct TestCa(Ca);
 impl TestCa {
     pub fn new() -> Self {
@@ -80,6 +83,8 @@ pub struct Fixture {
     pub generic: mpsc::UnboundedReceiver<Npdu>,
     /// The data attributes of every ordinary send that carried some.
     pub attributes: Attributes,
+    /// The socket of the peer connected last, for [`Self::peer`] to end.
+    current: std::sync::Mutex<Option<Arc<TlsWebSocket>>>,
 }
 impl Fixture {
     pub async fn new(ca: &TestCa) -> (Self, TestTransport) {
@@ -104,32 +109,53 @@ impl Fixture {
                 incoming,
                 generic: observed,
                 attributes: attributes.clone(),
+                current: Default::default(),
             },
             queued_port(rx, generic, attributes),
         )
     }
+    /// Connect with the certificate in `tls` under the usual VMAC and UUID.
+    ///
+    /// Only the certificate that holds a connection can replace it (#2954).
+    /// A peer the listener refuses for that reason takes the claims the way
+    /// another certificate can: the fixture closes the last peer's
+    /// connection and dials again once the listener has let it go. Work
+    /// the earlier peer had admitted stays queued in the fixture meanwhile.
     pub async fn peer(&self, tls: ScNodeTlsConfig, limits: Option<(u16, u16)>) -> Peer {
         let url = format!(
             "wss://localhost:{}/.bacnet/sc",
             self.listener.local_addr().port()
         );
-        let ws = bounded(TlsWebSocket::connect_direct(&url, tls))
-            .await
-            .unwrap();
         let mut connection = ScConnection::new(PEER_MAC, [7; 16]);
         if let Some((npdu, bvlc)) = limits {
             connection.max_apdu_length = npdu;
             connection.max_bvlc_length = bvlc;
         }
-        let mut wire = BytesMut::new();
-        encode_sc_message(&mut wire, &connection.build_connect_request());
-        ws.send(&wire).await.unwrap();
-        let accept = decode_sc_message(&bounded(ws.recv()).await.unwrap()).unwrap();
-        assert!(connection.handle_connect_accept(&accept));
-        Peer {
-            ws: Arc::new(ws),
-            connection,
-        }
+        // Real sockets: a wall-clock bound, so a slow runner cannot fail it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let ws = loop {
+            let ws = bounded_for(STEP, TlsWebSocket::connect_direct(&url, tls.clone()))
+                .await
+                .unwrap();
+            let mut wire = BytesMut::new();
+            encode_sc_message(&mut wire, &connection.build_connect_request());
+            ws.send(wire.freeze()).await.unwrap();
+            let accept = decode_sc_message(&bounded_for(STEP, ws.recv()).await.unwrap()).unwrap();
+            if connection.handle_connect_accept(&accept) {
+                break Arc::new(ws);
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the listener never let the claims go"
+            );
+            let holder = self.current.lock().unwrap().take();
+            if let Some(holder) = holder {
+                let _ = bounded_for(STEP, holder.close(Some(1000))).await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        };
+        *self.current.lock().unwrap() = Some(ws.clone());
+        Peer { ws, connection }
     }
     pub async fn capture(
         &mut self,
@@ -157,8 +183,8 @@ impl Fixture {
                 .build_direct_encapsulated_npdu(&npdu, &[])
                 .unwrap(),
         );
-        peer.ws.send(&wire).await.unwrap();
-        let admitted = bounded(self.admitted.recv()).await.unwrap();
+        peer.ws.send(wire.freeze()).await.unwrap();
+        let admitted = bounded_for(STEP, self.admitted.recv()).await.unwrap();
         assert!(admitted.provenance.direct_sc_identity().is_some());
         assert!(admitted.direct_response.is_some());
         admitted
@@ -167,7 +193,7 @@ impl Fixture {
         self.incoming.send(admitted).await.unwrap();
     }
     pub async fn response(&mut self, peer: &Peer) -> (Npdu, Apdu) {
-        let wire = bounded(async { tokio::select! {
+        let wire = bounded_for(STEP, async { tokio::select! {
             wire = peer.ws.recv() => wire.unwrap(),
             generic = self.generic.recv() => panic!("direct reply used ordinary egress: {generic:?}"),
         }}).await;
@@ -205,7 +231,7 @@ pub fn confirmed(service: ConfirmedServiceChoice, invoke_id: u8, data: Bytes) ->
 pub fn unsupported(invoke: u8) -> Apdu {
     confirmed(ConfirmedServiceChoice::from_raw(254), invoke, Bytes::new())
 }
-/// The endpoint's Device: a session with a server role runs a full server,
+/// The endpoint's Device: a node with a server role runs a full server,
 /// which serves the node's identity (#2617). It doesn't segment, so an
 /// answer too long for the requester draws the Abort these tests send back
 /// over each kind of reply path.
@@ -254,7 +280,7 @@ impl Fixture {
 }
 pub enum Consumer {
     Client(Box<bacnet_client::client::BACnetClient<TestTransport>>),
-    Endpoint(Box<bacnet_endpoint::session::EndpointSession<TestTransport>>),
+    Endpoint(Box<Node<TestTransport>>),
 }
 impl Consumer {
     pub async fn start(client: bool, port: TestTransport) -> Self {
@@ -265,23 +291,22 @@ impl Consumer {
                     .unwrap(),
             ))
         } else {
-            let mut session = bacnet_endpoint::session::EndpointSession::new(
-                port,
-                bacnet_endpoint::session::SessionRole::Both,
-                Default::default(),
-            )
-            .unwrap()
-            .device(node())
-            .with_database(database("original"));
-            session.start().await.unwrap();
-            Self::Endpoint(Box::new(session))
+            let mut node = Node::builder(Prebuilt::new(port))
+                .device(node())
+                .database(database("original"))
+                .server(read_only_server())
+                .build()
+                .await
+                .unwrap();
+            node.start().await.unwrap();
+            Self::Endpoint(Box::new(node))
         }
     }
     pub async fn stop(&mut self) {
         match self {
             Self::Client(client) => client.stop().await.unwrap(),
-            Self::Endpoint(session) => {
-                session.stop().await.unwrap();
+            Self::Endpoint(node) => {
+                node.stop().await.unwrap();
             }
         }
     }

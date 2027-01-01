@@ -191,3 +191,53 @@ async fn a_plan_may_approve_relinquish_default() {
     );
     lab.stop().await;
 }
+
+/// A plan grant that ends after the call looked, before its task takes the
+/// workspace's lock: the write is refused as `plan-spent` and audited so,
+/// and nothing is written (a revert in the same case returns a body that
+/// leaves each entry instead).
+#[tokio::test(start_paused = true)]
+async fn a_plan_that_ended_before_the_task_refuses_the_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut policy = writes(dir.path(), ArmMode::Never);
+    policy.writes.plan = authorized(dir.path(), plan(5));
+    let mut lab = Lab::start(policy).await;
+    lab.agent.initialize().await;
+    let ctx = std::sync::Arc::clone(lab.mcp.ctx());
+    assert!(ctx.writes.plan(&ctx.policy.writes).is_some());
+    let ended = std::sync::atomic::Ordering::Relaxed;
+    ctx.writes.wall_offset.store(7_200, ended);
+    let workspace = ctx.policy.writes.workspace.clone().unwrap();
+    let args = serde_json::from_value(one(json!(42), 12)).unwrap();
+    let spec = bacnet_tool::safety::WriteSpec {
+        address: bacnet_ops::DeviceAddress::local(&super::LAB_MAC).unwrap(),
+        device: LAB,
+        object: bacnet_types::primitives::ObjectIdentifier::new(
+            bacnet_types::enums::ObjectType::ANALOG_OUTPUT,
+            1,
+        )
+        .unwrap(),
+        property: PropertyIdentifier::PRESENT_VALUE,
+        index: None,
+        value: Some("42".into()),
+        priority: Some(12),
+    };
+    let sending = crate::tools::write_task::sending();
+    let fields = serde_json::Map::new();
+    let planned =
+        crate::tools::write_task::planned(ctx, workspace, vec![spec], args, fields, sending);
+    let error = planned.await.unwrap_err().json();
+    assert_eq!(
+        (&error["error"], &error["reason"]),
+        (&json!("refused"), &json!("plan-spent"))
+    );
+    assert_eq!(slot(&lab, 12).await, PropertyValue::Null, "not written");
+    let records = audit(dir.path());
+    let refused = records.iter().find(|r| r["event"] == "write").unwrap();
+    assert_eq!(
+        refused["outcome"]["why"]["reason"],
+        json!("plan-spent"),
+        "{refused}"
+    );
+    lab.stop().await;
+}

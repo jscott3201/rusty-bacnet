@@ -17,11 +17,11 @@ use super::probe::CUSTOM;
 use super::rows::{Row, commit, event_log_record, multiple_record, record};
 use bacnet_objects::access_control::AccessEventReport;
 use bacnet_objects::channel::MemberDatatype;
-use bacnet_objects::command::WriteFailure;
 use bacnet_objects::command_source::CommandOrigin;
 use bacnet_objects::event_enrollment::{
     EventEnrollmentEvalState, EventEnrollmentReliabilityCommit,
 };
+use bacnet_objects::host::WriteFailure;
 use bacnet_objects::schedule::ScheduleTargetOutcome;
 use bacnet_objects::traits::LocalInputValue;
 use bacnet_types::constructed::{BACnetDeviceObjectPropertyReference, BACnetDeviceObjectReference};
@@ -550,26 +550,11 @@ pub const CAPABILITY_ROWS: &[(&str, Row)] = &[
         "LogBuffer::refresh_window",
         Row::Command(|o| format!("{:?}", o.log_buffer_mut().map(|l| l.refresh_window()))),
     ),
-    // The step itself, by address: a view lends the stored object's.
-    (
-        "LogBuffer::notification_logger",
-        Row::Query(|o| {
-            let logger = o.log_buffer().map(|l| l.notification_logger() as usize);
-            format!("{logger:?}")
-        }),
-    ),
-    // The two reads go through the shared accessor, the one AuditLogQuery's
-    // and the forwarder's read guards lend, so a read-only view runs them.
+    // The read goes through the shared accessor, the one AuditLogQuery's
+    // read guard lends, so a read-only view runs it.
     (
         "AuditLog::storage",
         Row::Query(|o| format!("{:?}", o.audit_log().map(|l| address(l.storage())))),
-    ),
-    (
-        "AuditLog::forwarding",
-        Row::Query(|o| {
-            let forwarding = o.audit_log().map(|l| l.forwarding().map(|f| address(&*f)));
-            format!("{forwarding:?}")
-        }),
     ),
     (
         "AuditLog::set_parent",
@@ -656,7 +641,10 @@ fn capability_methods() -> BTreeSet<String> {
 pub fn assert_rows_cover_the_capabilities() {
     let declared_modules: BTreeSet<_> = MODULE
         .lines()
-        .filter_map(|line| line.strip_prefix("mod ")?.strip_suffix(';'))
+        .filter_map(|line| {
+            let line = line.strip_prefix("pub(crate) ").unwrap_or(line);
+            line.strip_prefix("mod ")?.strip_suffix(';')
+        })
         .collect();
     let read: BTreeSet<_> = SOURCES.iter().map(|(module, _)| *module).collect();
     assert_eq!(

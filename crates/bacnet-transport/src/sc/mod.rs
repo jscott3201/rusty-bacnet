@@ -37,6 +37,7 @@ mod control_admission;
 pub(crate) mod control_rate;
 mod data_attributes;
 pub(crate) mod diagnostic_throttle;
+mod direct_backoff;
 pub(crate) mod direct_discovery;
 pub(crate) mod direct_egress;
 pub(crate) mod direct_membership;
@@ -48,7 +49,7 @@ mod empty_npdu;
 mod errors;
 mod failover;
 mod handshake;
-mod heartbeat;
+pub(crate) mod heartbeat;
 mod key_exchange;
 pub use key_exchange::{
     ScKeyExchangeFailure, ScKeyExchangeGroup, ScKeyExchangeKind, ScKeyExchangePolicy,
@@ -64,9 +65,14 @@ pub use {authentication::*, tls_algorithms::*, tls_session::*};
 mod peer_info;
 #[cfg(feature = "sc-tls")]
 pub use peer_info::ScHubPeerInfo;
+#[cfg(feature = "sc-tls")]
+pub(crate) mod failed_requests;
 mod lifecycle;
 mod loopback;
 mod observability;
+pub(crate) mod port_records;
+pub(crate) mod port_status;
+pub(crate) mod record_dates;
 pub use observability::ScLinkMonitor;
 pub use observability::{SC_EVENT_CAPACITY, ScActiveHub, ScDisconnectCause, ScEvent, ScLinkStatus};
 use observability::{ScDisconnectCause as Cause, ScObserver};
@@ -155,17 +161,25 @@ pub struct ScTransport<W: WebSocketPort> {
     direct_intake: advertisement::DirectIntake,
     #[cfg(feature = "sc-tls")]
     direct_listener_shutdown: Option<watch::Sender<bool>>,
+    /// The hub connection, kept once a start connects, and only then: a
+    /// start without a socket reads it to tell a running transport from one
+    /// whose start failed (#3027).
     connection: Option<Arc<Mutex<ScConnection>>>,
     /// What the hub connection lets this node send (#1665, #1696).
     hub_limits: Arc<HubLimits>,
     state_tx: watch::Sender<ScConnectionState>,
     /// The receive task, which a stop through `&self` takes and joins.
     recv_task: StdMutex<Option<JoinHandle<()>>>,
-    /// One stop at a time (#2617).
-    stop_gate: crate::stopping::StopGate,
+    /// One stop at a time (#2617). Shared with the receive task, which
+    /// forgets a cancelled stop's mark once a reconnect succeeds (#3173).
+    stop_gate: Arc<crate::stopping::StopGate>,
     /// Set by an abort through `&self` (#2617): every later send fails.
     abort_mark: Arc<lifecycle::AbortMark>,
     connect_timeout_ms: u64,
+    /// How long a Disconnect-Request waits for its answer (#2852).
+    disconnect_wait: std::time::Duration,
+    /// The hub URIs the port reports: primary, then failover.
+    hub_uris: (String, String),
     heartbeat_interval_ms: u64,
     heartbeat_timeout_ms: u64,
     failover_ws: StdMutex<Option<W>>,
@@ -174,6 +188,7 @@ pub struct ScTransport<W: WebSocketPort> {
     failover_connector: Option<WebSocketConnector<W>>,
     reconnect_config: Option<ScReconnectConfig>,
     npdu_admission_policy: ScNpduAdmissionPolicy,
+    /// Kept, as the connection is, once a start connects.
     npdu_admission: Option<Arc<npdu_admission::ScNpduAdmission>>,
     restore_disconnect_task: Arc<StdMutex<Option<JoinHandle<()>>>>,
     observer: Arc<ScObserver>,
@@ -193,6 +208,11 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
     fn supports_local_nonrouter_number_controls(&self) -> bool {
         true
     }
+
+    fn sc_port_status(&self) -> Option<Arc<dyn bacnet_types::sc_port::ScPortStatus>> {
+        Some(Arc::new(self.link_monitor()))
+    }
+
     async fn start(&mut self) -> Result<mpsc::Receiver<ReceivedNpdu>, Error> {
         // A stop, before a start or after one, lets go of the hub sockets
         // the transport was given (#2617).
@@ -202,45 +222,22 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
                 "BACnet/SC transport was stopped: a stopped SC transport cannot start again",
             ));
         }
-        if let Some(config) = &self.reconnect_config {
-            config.validate()?;
-        }
+        self.check_start_settings()?;
 
-        #[cfg(test)]
-        let validate_heartbeat_timing = !self.allow_test_heartbeat_timing;
-        #[cfg(not(test))]
-        let validate_heartbeat_timing = true;
-        if validate_heartbeat_timing {
-            heartbeat::validate_heartbeat_timing_ms(
-                self.heartbeat_interval_ms,
-                self.heartbeat_timeout_ms,
-            )?;
-        }
-
-        self.npdu_admission_policy.validate()?;
-
-        if self.device_uuid == [0; 16] {
-            return Err(Error::invalid_config("SC device UUID is all-zero"));
-        }
-        if self.local_vmac == [0; 6] || self.local_vmac == BROADCAST_VMAC {
-            return Err(Error::invalid_config("SC VMAC is zero or broadcast"));
-        }
+        // Taken before anything is replaced: a second start refuses here,
+        // leaving the running connection and admission as they are (#2637).
+        let primary_ws = (self.ws.get_mut_locked().take()).ok_or_else(|| self.start_refused())?;
 
         // The capacity is the admission's aggregate cap (256, as on B/IP).
         let (npdu_tx, npdu_rx) = mpsc::channel(npdu_admission::SC_NPDU_QUEUE_CAPACITY);
         let npdu_admission = Arc::new(npdu_admission::ScNpduAdmission::new(
             self.npdu_admission_policy,
         ));
-        self.npdu_admission = Some(npdu_admission.clone());
-
         let connection = ScConnection::new(self.local_vmac, self.device_uuid);
         let conn = Arc::new(Mutex::new(connection));
-        self.connection = Some(conn.clone());
-
-        let primary_ws = self.ws.get_mut_locked().take().ok_or(Error::state(
-            Lifecycle::AlreadyStarted,
-            "BACnet/SC transport already started",
-        ))?;
+        // What the port reports (#2852), from before it reads as connected;
+        // a start that doesn't connect takes it back (#3027).
+        self.observer.record_settings(self.port_settings());
 
         // Every hub socket goes through the frame tap (tap.rs).
         let tap = &self.frame_tap;
@@ -265,12 +262,9 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
             })
             .await?;
 
-        {
-            let c = conn.lock().await;
-            self.local_vmac = c.local_vmac;
-            self.hub_limits.publish(&c);
-            observer.connected(active_hub, c.hub_vmac, ws.link_tls());
-        }
+        // Kept only once connected: a failed start leaves none of them (#3027).
+        self.npdu_admission = Some(npdu_admission.clone());
+        self.connection = Some(conn.clone());
 
         #[cfg(feature = "sc-tls")]
         if let Some(direct) = &self.direct {
@@ -291,6 +285,7 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
         let reconnect_config = self.reconnect_config.clone();
         let restore_disconnect_task = self.restore_disconnect_task.clone();
         let connect_timeout_ms = self.connect_timeout_ms;
+        let disconnect_wait = self.disconnect_wait;
         let restore_enabled = reconnect_config.is_some();
         let restore_interval_ms = reconnect_config
             .as_ref()
@@ -301,9 +296,12 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
         let mut ws_clone = ws.clone();
         let mut active_hub = active_hub;
         let hub_limits = self.hub_limits.clone();
+        let stop_gate = Arc::clone(&self.stop_gate);
         let advertised_payload = self.advertised_uris.join(" ").into_bytes();
         let direct = self.direct.clone();
         let mut direct_intake = std::mem::take(&mut self.direct_intake);
+        // Watched from before the task runs, so no sweep can slip past it.
+        let mut sweeps = self.observer.port_sweeps();
         let task = tokio::spawn(async move {
             let _release = release;
             let mut primary_restore_interval =
@@ -391,7 +389,9 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
                                                     warn!("Malformed wire-level BACnet/SC BVLC-Result: {e}");
                                                 }
                                             }
-                                            observer.lose(&conn, &state_tx, Cause::MalformedResult).await;
+                                            // The answer to this node's own Disconnect-Request
+                                            // ends the task, as a sound one does (#3160).
+                                            if observer.lose_to_malformed_result(&conn, &state_tx).await { break 'transport; }
                                             // The hub's fault: a close with no status (#2520).
                                             if !keeps(active_hub) {
                                                 close_within_grace(&*ws_clone, None).await;
@@ -427,8 +427,8 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
                                         Ok(false) => {},
                                         Err(rejection::RejectionExpired) => {
                                             warn!("BACnet/SC rejection NAK exhausted heartbeat budget — retiring socket");
+                                            if !recovery::retire(&ws_clone, &mut primary_ws, &conn, &state_tx, &restore_disconnect_task).await { continue; }
                                             current_reusable = false;
-                                            recovery::retire(&ws_clone, &mut primary_ws, &conn, &state_tx, &restore_disconnect_task).await;
                                             observer.disconnected(Cause::RejectionExpired);
                                             break;
                                         }
@@ -464,7 +464,7 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
                                         };
                                         let mut buf = BytesMut::new();
                                         encode_sc_message(&mut buf, &ack);
-                                        if let Err(e) = ws_clone.send(&buf).await {
+                                        if let Err(e) = ws_clone.send(buf.freeze()).await {
                                             warn!("BACnet/SC heartbeat ack send error: {}", e);
                                         }
                                         continue;
@@ -544,7 +544,7 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
                                         last_solicited_advertisement = Some(solicitation_now);
                                         let mut reply_buf = BytesMut::new();
                                         encode_sc_message(&mut reply_buf, &reply);
-                                        if let Err(e) = ws_clone.send(&reply_buf).await {
+                                        if let Err(e) = ws_clone.send(reply_buf.freeze()).await {
                                             warn!(
                                                 "BACnet/SC solicited advertisement send error: {}",
                                                 e
@@ -573,7 +573,7 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
                                     if let Some(ack) = disconnect_ack {
                                         let mut ack_buf = BytesMut::new();
                                         encode_sc_message(&mut ack_buf, &ack);
-                                        if let Err(e) = ws_clone.send(&ack_buf).await {
+                                        if let Err(e) = ws_clone.send(ack_buf.freeze()).await {
                                             warn!("BACnet/SC disconnect ack send error: {}", e);
                                         }
                                         // Answered, the node closes (AB.6.2.2, #2520),
@@ -614,6 +614,17 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
                                 }
                             }
                         }
+                        // An activation changed the TLS configuration: give up the
+                        // connection made under the old one, and dial again (#2852).
+                        // A stop that began since the guard was read wins: the
+                        // retire finds it under the connection's lock.
+                        Some(()) = port_status::swept(&mut sweeps), if !disconnecting => {
+                            if !recovery::retire(&ws_clone, &mut primary_ws, &conn, &state_tx, &restore_disconnect_task).await { continue; }
+                            current_reusable = false;
+                            observer.disconnected(Cause::LocalClose);
+                            close_within_grace(&*ws_clone, Some(CLOSE_NORMAL)).await;
+                            break;
+                        }
                         _ = connection_states.changed() => {
                             if *connection_states.borrow_and_update() != ScConnectionState::Connected {
                                 primary_attempt = None;
@@ -640,6 +651,7 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
                                     restore_disconnect_task: &restore_disconnect_task,
                                     state_tx: &state_tx,
                                     connect_timeout_ms,
+                                    disconnect_wait,
                                     hub_limits: &hub_limits,
                                     observer: &observer,
                                 },
@@ -668,8 +680,10 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
                                 continue;
                             }
                             if pending_heartbeat_id.is_some() {
+                                // A stop that began since the check above wins.
+                                if !recovery::give_up(&conn, &state_tx).await { continue; }
                                 warn!("BACnet/SC heartbeat timeout — disconnecting");
-                                observer.lose(&conn, &state_tx, Cause::HeartbeatTimeout).await;
+                                observer.disconnected(Cause::HeartbeatTimeout);
                                 // The hub stopped answering: a close with no status (#2520).
                                 if !keeps(active_hub) {
                                     close_within_grace(&*ws_clone, None).await;
@@ -693,9 +707,8 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
                 // Cancel before recovery can replace the active socket.
                 drop(primary_attempt);
                 // After recv loop exits (ws closed/error) — attempt reconnection
-                let config = match &reconnect_config {
-                    Some(cfg) => cfg,
-                    None => break 'transport,
+                let Some(config) = &reconnect_config else {
+                    break 'transport;
                 };
 
                 let mut recovery = recovery::Recovery {
@@ -711,22 +724,20 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
                     connect_timeout_ms,
                     hub_limits: &hub_limits,
                     observer: &observer,
+                    stop_gate: &stop_gate,
                 };
-                match recovery
+                let Some((ws, hub)) = recovery
                     .reconnect(&ws_clone, active_hub, current_reusable)
                     .await
-                {
-                    Some((ws, hub)) => {
-                        ws_clone = ws;
-                        active_hub = hub;
-                        // Restore ticks are off while the primary is active
-                        // and wait out a reconnect. Restarting them here
-                        // puts the first attempt after reaching the failover
-                        // hub one interval away, not due at once (#1555).
-                        primary_restore_interval.reset();
-                    }
-                    None => break 'transport,
-                }
+                else {
+                    break 'transport;
+                };
+                (ws_clone, active_hub) = (ws, hub);
+                // Restore ticks are off while the primary is active and
+                // wait out a reconnect. Restarting them here puts the first
+                // attempt after reaching the failover hub one interval
+                // away, not due at once (#1555).
+                primary_restore_interval.reset();
             }
         });
 
@@ -756,6 +767,12 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
     /// `Connected` after the `LocalClose` this sends.
     fn abort(&self) {
         self.abort_and_release();
+    }
+
+    /// A stop has sent the hub its Disconnect-Request or closed the link,
+    /// or an abort come, since the start (#3160).
+    fn closed_on_purpose(&self) -> bool {
+        self.stop_gate.closed_on_purpose()
     }
 
     async fn send_unicast(&self, npdu: &[u8], mac: &[u8]) -> Result<(), Error> {
@@ -831,6 +848,8 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
 
 #[cfg(test)]
 mod data_attribute_tests;
+#[cfg(test)]
+mod port_status_tests;
 
 #[cfg(test)]
 mod heartbeat_validation_tests;

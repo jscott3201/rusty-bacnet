@@ -11,11 +11,11 @@ use bacnet_objects::{
     database::ObjectDatabase,
     device::EXECUTED_SERVICES,
     file::{FileConfiguration, FileStorage},
-    property_metadata::{PropertyConformance, PropertyMetadata, PropertyWriteCapability},
-    traits::{
-        AuditLog, AuditPolicy, BACnetObject, CalendarState, CommandRunner, CovReporting,
-        EnrollmentEval, EventReporting, LogBuffer,
+    host::{AuditLogForwarding, AuditPolicy, CalendarState, CommandRunner, EnrollmentEval},
+    property_metadata::{
+        PropertyConformance, PropertyMetadata, PropertyPresenceCondition, PropertyWriteCapability,
     },
+    traits::{AuditLog, BACnetObject, CovReporting, EventReporting, LogBuffer},
 };
 use bacnet_types::{
     enums::{ErrorClass, ErrorCode, ObjectType, PropertyIdentifier as P, ServiceSupported},
@@ -24,7 +24,7 @@ use bacnet_types::{
 };
 use identity::IdentityView;
 use std::borrow::Cow;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// What a full client executes beside a full server on one node (#2617):
 /// I-Am and I-Have, which its discovery takes in, and the COV
@@ -74,6 +74,13 @@ impl DeviceExecution {
         } else {
             Self::FullServer { time_sync }
         }
+    }
+
+    /// Whether the Device lists [`NODE_CLIENT_SERVICES`] beside the
+    /// server's: the server then acknowledges a confirmed COV notification
+    /// that no client on the node took (#3029).
+    pub(crate) fn lists_client_services(self) -> bool {
+        matches!(self, Self::Node { .. })
     }
 
     /// Whether the profile executes both time-synchronization services
@@ -284,6 +291,19 @@ impl BACnetObject for DeviceReadView<'_> {
         }
         let mut rows = self.object.property_metadata().into_owned();
         rows.retain(|row| !self.owns(row.property_identifier));
+        // The zone rows are there only with a clock; this profile executes
+        // UTCTimeSynchronization exactly when it lists it, which requires
+        // both (Table 12-13 footnote 4, #2959).
+        let utc_sync = self.context.clock_available();
+        for row in &mut rows {
+            if matches!(
+                row.property_identifier,
+                P::UTC_OFFSET | P::DAYLIGHT_SAVINGS_STATUS
+            ) {
+                row.presence_condition =
+                    utc_sync.then_some(PropertyPresenceCondition::UtcTimeSynchronization);
+            }
+        }
         if let Some(identity) = self.identity() {
             rows.extend(identity.properties().map(|property| {
                 PropertyMetadata::new(
@@ -306,11 +326,13 @@ impl BACnetObject for DeviceReadView<'_> {
                 PropertyWriteCapability::ReadOnly,
             ));
         }
+        // The server executes each list's service, which requires it
+        // (Table 12-13 footnotes 9 and 18, #2959).
         for &property in COV_LISTS {
             rows.push(PropertyMetadata::new(
                 property,
                 PropertyConformance::Optional,
-                None,
+                Some(PropertyPresenceCondition::CovSubscriptionService),
                 PropertyWriteCapability::ReadOnly,
             ));
         }
@@ -321,6 +343,12 @@ impl BACnetObject for DeviceReadView<'_> {
     // `tests::the_view_forwards_every_read_query` runs each query the trait
     // declares and fails on one this list lacks. The mutating hooks keep their
     // trait defaults: the view borrows the object shared and serves reads only.
+    fn check_claim(
+        &self,
+        claimed: bacnet_types::protocol_revision::ProtocolRevision,
+    ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
+        self.object.check_claim(claimed)
+    }
     fn audit_policy(&self) -> Option<&dyn AuditPolicy> {
         self.object.audit_policy()
     }
@@ -347,6 +375,12 @@ impl BACnetObject for DeviceReadView<'_> {
     }
     fn audit_log(&self) -> Option<&dyn AuditLog> {
         self.object.audit_log()
+    }
+    fn audit_log_forwarding(&self) -> Option<Arc<AuditLogForwarding>> {
+        self.object.audit_log_forwarding()
+    }
+    fn holds_storage_lock(&self) -> bool {
+        self.object.holds_storage_lock()
     }
     fn file_configuration(&self) -> Option<&dyn FileConfiguration> {
         self.object.file_configuration()

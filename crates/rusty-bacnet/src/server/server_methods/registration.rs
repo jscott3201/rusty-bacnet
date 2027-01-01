@@ -38,8 +38,20 @@ impl BACnetServer {
     /// end_date)` pair. What the Schedule refuses, such as a time given
     /// twice in a day or a priority outside 1 to 16, raises
     /// BacnetProtocolError and nothing is registered.
+    ///
+    /// `write_every_scheduled_action` sets Write_Every_Scheduled_Action
+    /// (revision 24, #2853): TRUE writes the references at every scheduled
+    /// action, not only when the value changes. A server claiming 24 serves
+    /// the property, FALSE by default; one claiming less has none, and
+    /// refuses TRUE with ValueError naming 24.
     #[pyo3(signature = (
-        instance, name, *, weekly_schedule=None, exception_schedule=None, effective_period=None
+        instance,
+        name,
+        *,
+        weekly_schedule=None,
+        exception_schedule=None,
+        effective_period=None,
+        write_every_scheduled_action=false
     ))]
     fn add_schedule(
         &self,
@@ -48,6 +60,7 @@ impl BACnetServer {
         weekly_schedule: Option<&Bound<'_, PyAny>>,
         exception_schedule: Option<&Bound<'_, PyAny>>,
         effective_period: Option<&Bound<'_, PyAny>>,
+        write_every_scheduled_action: bool,
     ) -> PyResult<()> {
         let week = weekly_schedule
             .map(crate::types::weekly_schedule_from_py)
@@ -59,7 +72,8 @@ impl BACnetServer {
         let period = effective_period
             .map(|period| crate::types::date_range_from_py(period, "effective_period"))
             .transpose()?;
-        let sched = schedule(instance, name, week, exceptions, period).map_err(to_py_err)?;
+        let mut sched = schedule(instance, name, week, exceptions, period).map_err(to_py_err)?;
+        sched.set_write_every_scheduled_action(write_every_scheduled_action);
         self.push_pending(Box::new(sched))
     }
 
@@ -111,25 +125,29 @@ impl BACnetServer {
     }
 
     /// Add an Audit Log object to the server (before starting).
-    #[pyo3(signature = (instance, name, storage_path, buffer_size=100))]
+    ///
+    /// Its files sit beside `storage_path` (#2921): the two image slots,
+    /// which 0.16's files open as, the journal and the lock file. On a
+    /// file system without file locks it refuses to open unless
+    /// `allow_unlocked_storage` is true.
+    #[pyo3(signature = (instance, name, storage_path, buffer_size=100, allow_unlocked_storage=false))]
     fn add_audit_log(
         &self,
         instance: u32,
         name: &str,
         storage_path: &str,
         buffer_size: u32,
+        allow_unlocked_storage: bool,
     ) -> PyResult<()> {
         self.precheck_pending(ObjectType::AUDIT_LOG, instance, name)?;
-        let storage = Arc::new(FileAuditLogPersistence::new(storage_path).map_err(to_py_err)?);
-        let al = AuditLogObject::new(instance, name, buffer_size, storage).map_err(to_py_err)?;
+        let lock = if allow_unlocked_storage {
+            bacnet_objects::log_persistence::LockPolicy::WarnIfUnsupported
+        } else {
+            bacnet_objects::log_persistence::LockPolicy::Require
+        };
+        let al = AuditLogObject::with_file(instance, name, buffer_size, storage_path, lock)
+            .map_err(to_py_err)?;
         self.push_pending(Box::new(al))
-    }
-
-    /// Add an Audit Reporter object to the server (before starting).
-    #[pyo3(signature = (instance, name))]
-    fn add_audit_reporter(&self, instance: u32, name: &str) -> PyResult<()> {
-        let ar = AuditReporterObject::new(instance, name).map_err(to_py_err)?;
-        self.push_pending(Box::new(ar))
     }
 
     // -----------------------------------------------------------------------
@@ -365,8 +383,8 @@ impl BACnetServer {
     /// is rebuilt from `members` on each read, one result per member, in
     /// order.
     ///
-    /// `members` takes the `read_property_multiple` spec shape, checked as
-    /// the endpoint owners' `add_group` checks it: a member listing no
+    /// `members` takes the `read_property_multiple` spec shape, checked
+    /// here: a member listing no
     /// properties, or a group's Present_Value, is a ValueError naming its
     /// position and the rule; any property identifier is taken.
     #[pyo3(signature = (instance, name, members=None))]
@@ -443,15 +461,23 @@ impl BACnetServer {
     /// `machine_room_id` names the Positive Integer Value object served as
     /// Machine_Room_ID. Any other object type raises a protocol error
     /// (VALUE_OUT_OF_RANGE). Omit it to keep the "no room number" default.
-    #[pyo3(signature = (instance, name, machine_room_id=None))]
+    /// `members` fills Group_Members with the group's lifts or escalators;
+    /// any other object type raises a protocol error (VALUE_OUT_OF_RANGE).
+    /// Group_Mode, Landing_Calls and Landing_Call_Control are served only
+    /// while one of them is a Lift (#2961).
+    #[pyo3(signature = (instance, name, machine_room_id=None, *, members=None))]
     fn add_elevator_group(
         &self,
         instance: u32,
         name: &str,
         machine_room_id: Option<PyObjectIdentifier>,
+        members: Option<Vec<PyObjectIdentifier>>,
     ) -> PyResult<()> {
-        let obj = elevator_group(instance, name, machine_room_id.map(|oid| oid.to_rust()))
+        let mut obj = elevator_group(instance, name, machine_room_id.map(|oid| oid.to_rust()))
             .map_err(to_py_err)?;
+        for member in members.unwrap_or_default() {
+            obj.add_member(member.to_rust()).map_err(to_py_err)?;
+        }
         self.push_pending(Box::new(obj))
     }
 
@@ -563,7 +589,7 @@ impl BACnetServer {
         &self,
         instance: u32,
         name: &str,
-        units: u32,
+        #[pyo3(from_py_with = crate::types::int_enums::units_arg)] units: u32,
         scale: Option<&Bound<'_, PyAny>>,
         prescale: Option<(u32, u32)>,
     ) -> PyResult<()> {
@@ -589,7 +615,12 @@ impl BACnetServer {
 
     /// Add a Pulse Converter object to the server (before starting).
     #[pyo3(signature = (instance, name, units=62))]
-    fn add_pulse_converter(&self, instance: u32, name: &str, units: u32) -> PyResult<()> {
+    fn add_pulse_converter(
+        &self,
+        instance: u32,
+        name: &str,
+        #[pyo3(from_py_with = crate::types::int_enums::units_arg)] units: u32,
+    ) -> PyResult<()> {
         let obj = PulseConverterObject::new(instance, name, EngineeringUnits::from_raw(units))
             .map_err(to_py_err)?;
         self.push_pending(Box::new(obj))
@@ -721,7 +752,7 @@ impl BACnetServer {
         name: &str,
         present_value: f32,
         min_present_value: f32,
-        units: u32,
+        #[pyo3(from_py_with = crate::types::int_enums::units_arg)] units: u32,
         priority_for_writing: u8,
         stages: Vec<(f32, Vec<bool>, f32)>,
         target_references: Vec<PyObjectIdentifier>,
@@ -751,8 +782,9 @@ impl BACnetServer {
     /// `log_received_notifications` it also records the event notifications
     /// the server receives, a few per source each second.
     /// `total_record_count` seeds Total_Record_Count, as on `add_trend_log`.
-    /// With `storage_path` (a `str`) the log is kept in that file pair, as
-    /// on `add_trend_log`: a log reopened from it keeps its saved records
+    /// With `storage_path` (a `str`) the log is kept in files beside that
+    /// path, as on `add_trend_log_multiple`: a log reopened from them keeps
+    /// its saved records
     /// and settings, ignores `total_record_count`, and appends a
     /// LOG_INTERRUPTED record (#1541); `buffer_size` wins over the saved
     /// Buffer_Size. The settings include the reporting settings a write set
@@ -782,9 +814,12 @@ impl BACnetServer {
         self.precheck_pending(ObjectType::EVENT_LOG, instance, name)?;
         let mut obj = match storage_path {
             Some(path) => {
-                let storage = bacnet_objects::log_persistence::FileLogPersistence::new(path)
-                    .map_err(to_py_err)?;
-                EventLogObject::with_persistence(instance, name, buffer_size, Arc::new(storage))
+                let storage = bacnet_objects::log_persistence::FileLogStorage::new(
+                    path,
+                    bacnet_objects::log_persistence::LockPolicy::WarnIfUnsupported,
+                )
+                .map_err(to_py_err)?;
+                EventLogObject::with_storage(instance, name, buffer_size, Arc::new(storage))
             }
             None => EventLogObject::new(instance, name, buffer_size),
         }

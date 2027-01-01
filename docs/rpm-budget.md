@@ -25,7 +25,7 @@ within the limits retains ordinary ComplexACK encoding and segmentation.
 Python adds keyword-only constructor arguments:
 
 ```python
-server = BACnetServer(
+server = BACnetServer.bip(
     123,
     rpm_max_result_elements=256,
     rpm_max_service_ack_bytes=16384,
@@ -40,14 +40,14 @@ the same policy through the common Rust builder.
 The same `max_result_elements` limit also covers a single-property read of a
 Group's Present_Value: ReadProperty, ReadRange and `read_local` count the read's
 own row plus one row per member property and abort with OUT_OF_RESOURCES past
-it. A shared endpoint (`bacnet-endpoint`) session with a server role runs a
-full server, which takes the budget of the builder given to `with_server`, or
-the default without one (#2617); the narrow server role's own limit,
+it. A shared endpoint (`bacnet-endpoint`) node with a Device runs a
+full server, which takes the budget of the builder given to
+`NodeBuilder::server`, or the default without one (#2617); the narrow server
+role's own limit,
 `SessionConfig::read_work_limit` and the endpoint builders'
-`read_work_limit(...)`, is gone. The Python `BipEndpoint`,
-`ScEndpoint` and `MstpEndpoint` run that full server, and their keyword-only
-`read_work_limit=256` is its `max_result_elements` (#2617), refusing zero with
-`ValueError`.
+`read_work_limit(...)`, is gone. Python's `BACnetNode` takes the budget by
+`BACnetServer.bip()`'s keywords, `rpm_max_result_elements` and
+`rpm_max_service_ack_bytes`.
 
 
 The unbudgeted public helper `handlers::handle_read_property_multiple` is
@@ -101,8 +101,8 @@ after earlier property reads; their side effects are **not rolled back**.
 Genuine per-property access and encoding error projection, Device-wildcard
 lookup and response identifiers, array-index semantics, request decoding,
 admission quotas, DCC checks, recovery partitions, and duplicate handling are
-unchanged. This is partial resource hardening for #521, not full issue closure;
-#522, fairness/authentication, and other service work budgets are unchanged.
+unchanged. [Request admission](request-admission.md) covers how this budget
+stands beside the other limits of a server (#521).
 
 ## Protocol rationale (ASHRAE 135-2020, paraphrased)
 

@@ -48,7 +48,9 @@ field for the architecture, so the file name says it.
   unauthorized profile stops the server at once with a message naming
   `bacnet mcp authorize`, and that the authorized read-only profile
   `mcpb/smoke-profile.toml` serves `initialize` and `tools/list` with only
-  read tools: the manifest's list, each annotated read-only.
+  read tools: the manifest's list, each annotated read-only, then exits 0
+  once its stdin closes. Every server has exited before the directory it
+  ran from is removed, and a file there still in use fails the test.
 """
 
 import argparse
@@ -602,6 +604,18 @@ class Server:
                 pass  # stdin, when the server is gone
         return code
 
+    def stop(self, timeout):
+        """Close stdin, as a host ends its server, then `wait`. Never a kill
+        first (#3123): on Windows a kill that reaches a server already
+        exiting fails, Popen takes the exit code without waiting for the
+        process to end, and its executable is still in use when the bundle's
+        directory is removed."""
+        try:
+            self.proc.stdin.close()
+        except OSError:
+            pass  # the server is gone, and its end of the pipe with it
+        return self.wait(timeout)
+
     def log(self):
         return "\n".join(line for line in self.stderr if line is not None)
 
@@ -633,58 +647,87 @@ def unauthorized(profile_text):
     return "".join(line for line in text.splitlines(True) if not line.startswith("authorized_"))
 
 
-def smoke(path, timeout=30.0, profile_file=SMOKE_PROFILE):
-    """Run the bundle as a host would; raises SmokeError on a failure."""
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        manifest = extract(path, root / "bundle")
-        platforms = manifest.get("compatibility", {}).get("platforms", [])
-        if sys.platform not in platforms:
-            raise SmokeError(f"{Path(path).name} is for {platforms}, not this {sys.platform}")
-        profiles = root / "config" / "profiles"
-        profiles.mkdir(parents=True)
-        text = Path(profile_file).read_text(encoding="utf-8")
-        (profiles / "smoke.toml").write_text(text, encoding="utf-8")
-        (profiles / "unauthorized.toml").write_text(unauthorized(text), encoding="utf-8")
-        env = {k: v for k, v in os.environ.items() if k != "RUST_LOG"}
-        env["BACNET_CONFIG_DIR"] = str(root / "config")
-        bundle = root / "bundle"
-        _refuses(command(manifest, bundle, "unauthorized"), env, "unauthorized", "not authorized", timeout)
-        _refuses(command(manifest, bundle, "missing"), env, "missing", "no profile named missing", timeout)
+def _exited(code, timeout):
+    """How a server stopped, for a message."""
+    return f"still running {timeout} s after stdin closed, so killed" if code is None else f"exit {code}"
 
-        server = Server(command(manifest, bundle, "smoke"), env)
-        try:
-            server.send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-                "protocolVersion": "2025-06-18", "capabilities": {},
-                "clientInfo": {"name": "mcpb-smoke", "version": "1"}}})
-            hello = server.answer(1, timeout)
-            server.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
-            server.send({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
-            listed = server.answer(2, timeout)
-        except SmokeError as err:
-            server.proc.kill()
-            server.wait(timeout)
-            raise SmokeError(f"{err}\n{server.log()}") from None
-        server.proc.stdin.close()
-        code = server.wait(timeout)
-        info = hello.get("result", {}).get("serverInfo", {})
-        tools = listed.get("result", {}).get("tools", [])
-        names = [t.get("name") for t in tools]
-        problems = []
-        if code != 0:
-            problems.append(f"exit {code} after stdin closed")
-        if "read-only" not in str(info.get("title", "")):
-            problems.append(f"the server doesn't say it is read-only: {info}")
-        if sorted(names) != sorted(t["name"] for t in manifest["tools"]):
-            problems.append(f"tools/list gave {names}, the manifest lists {[t['name'] for t in manifest['tools']]}")
-        for tool in tools:
-            notes = tool.get("annotations", {})
-            if notes.get("readOnlyHint") is not True or notes.get("destructiveHint") is not False:
-                problems.append(f"{tool.get('name')} is not annotated read-only: {notes}")
-        if problems:
-            raise SmokeError("; ".join(problems) + "\n" + server.log())
-        print(f"profile smoke: {info.get('name')} {info.get('version')} ({info.get('title')}), "
-              f"{len(names)} read-only tools: {', '.join(names)}")
+
+def _remove(tmp):
+    """Remove the smoke test's directory; why it could not be, or None."""
+    try:
+        tmp.cleanup()
+    except OSError as err:
+        return f"the bundle's directory could not be removed, so a process still holds a file in it: {err}"
+    return None
+
+
+def smoke(path, timeout=30.0, profile_file=SMOKE_PROFILE):
+    """Run the bundle as a host would; raises SmokeError on a failure. Every
+    server started has exited before the bundle's directory is removed, and
+    a file there still in use fails the test too, beside any failure before
+    it rather than in its place (#3123)."""
+    tmp = tempfile.TemporaryDirectory()
+    try:
+        _smoke_in(Path(tmp.name), path, timeout, profile_file)
+    except Exception as err:
+        left = _remove(tmp)
+        if left:
+            raise SmokeError(f"{err}\n{left}") from err
+        raise
+    left = _remove(tmp)
+    if left:
+        raise SmokeError(left)
+
+
+def _smoke_in(root, path, timeout, profile_file):
+    """`smoke`'s run, in the directory `root`."""
+    manifest = extract(path, root / "bundle")
+    platforms = manifest.get("compatibility", {}).get("platforms", [])
+    if sys.platform not in platforms:
+        raise SmokeError(f"{Path(path).name} is for {platforms}, not this {sys.platform}")
+    profiles = root / "config" / "profiles"
+    profiles.mkdir(parents=True)
+    text = Path(profile_file).read_text(encoding="utf-8")
+    (profiles / "smoke.toml").write_text(text, encoding="utf-8")
+    (profiles / "unauthorized.toml").write_text(unauthorized(text), encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k != "RUST_LOG"}
+    env["BACNET_CONFIG_DIR"] = str(root / "config")
+    bundle = root / "bundle"
+    _refuses(command(manifest, bundle, "unauthorized"), env, "unauthorized", "not authorized", timeout)
+    _refuses(command(manifest, bundle, "missing"), env, "missing", "no profile named missing", timeout)
+
+    server = Server(command(manifest, bundle, "smoke"), env)
+    try:
+        server.send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "mcpb-smoke", "version": "1"}}})
+        hello = server.answer(1, timeout)
+        server.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        server.send({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        listed = server.answer(2, timeout)
+    except (SmokeError, OSError) as err:
+        # OSError: stdin's pipe broke, the server having gone.
+        code = server.stop(timeout)
+        raise SmokeError(f"{err} ({_exited(code, timeout)})\n{server.log()}") from None
+    code = server.stop(timeout)
+    info = hello.get("result", {}).get("serverInfo", {})
+    tools = listed.get("result", {}).get("tools", [])
+    names = [t.get("name") for t in tools]
+    problems = []
+    if code != 0:
+        problems.append(f"{_exited(code, timeout)} after stdin closed")
+    if "read-only" not in str(info.get("title", "")):
+        problems.append(f"the server doesn't say it is read-only: {info}")
+    if sorted(names) != sorted(t["name"] for t in manifest["tools"]):
+        problems.append(f"tools/list gave {names}, the manifest lists {[t['name'] for t in manifest['tools']]}")
+    for tool in tools:
+        notes = tool.get("annotations", {})
+        if notes.get("readOnlyHint") is not True or notes.get("destructiveHint") is not False:
+            problems.append(f"{tool.get('name')} is not annotated read-only: {notes}")
+    if problems:
+        raise SmokeError("; ".join(problems) + "\n" + server.log())
+    print(f"profile smoke: {info.get('name')} {info.get('version')} ({info.get('title')}), "
+          f"{len(names)} read-only tools: {', '.join(names)}")
 
 
 def main(argv=None):

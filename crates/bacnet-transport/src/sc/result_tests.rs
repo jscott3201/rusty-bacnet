@@ -2,6 +2,7 @@ use bacnet_types::enums::{ErrorClass, ErrorCode};
 use bacnet_types::error::Error;
 
 use super::*;
+use bacnet_test_support::wait_until;
 
 async fn hub_accept(ws_hub: &LoopbackWebSocket, hub_vmac: Vmac) {
     let data = ws_hub.recv().await.unwrap();
@@ -76,17 +77,14 @@ fn connect_result_nak(message_id: u16, error_code: u16) -> ScMessage {
 async fn send_message(ws: &LoopbackWebSocket, msg: &ScMessage) {
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, msg);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
 }
 
 async fn wait_until_disconnected(conn: &Arc<Mutex<ScConnection>>) {
-    for _ in 0..20 {
-        if conn.lock().await.state == ScConnectionState::Disconnected {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    panic!("connection did not transition to Disconnected");
+    wait_until("the connection to go Disconnected", async || {
+        conn.lock().await.state == ScConnectionState::Disconnected
+    })
+    .await;
 }
 
 #[test]
@@ -287,8 +285,12 @@ async fn sc_connect_result_nak_fails_without_timeout() {
         "{err}"
     );
 
-    let conn = transport.connection().unwrap();
-    assert_eq!(conn.lock().await.state, ScConnectionState::Disconnected);
+    // The failed start keeps no connection (#3027).
+    assert!(transport.connection().is_none());
+    assert_eq!(
+        *transport.connection_state_changes().borrow(),
+        ScConnectionState::Disconnected
+    );
     hub_task.await.unwrap();
 }
 
@@ -482,9 +484,23 @@ async fn sc_connect_duplicate_vmac_nak_retries_failover_with_new_vmac() {
     assert_eq!(c.state, ScConnectionState::Connected);
     assert_ne!(c.local_vmac, original_vmac);
     assert_eq!(c.local_vmac[0] & 0x0F, 0x02);
+    // The Network Port reports the VMAC drawn, not the configured one,
+    // and the failover hub it reached (#2852).
+    let port = crate::port::TransportPort::sc_port_status(&transport).unwrap();
+    assert_eq!(port.vmac(), Some(c.local_vmac));
+    assert_eq!(
+        port.hub_connector_state(),
+        bacnet_types::enums::ScHubConnectorState::CONNECTED_TO_FAILOVER
+    );
     drop(c);
 
     transport.stop().await.unwrap();
+    // Kept after the connection ends: the port shows the VMAC last used.
+    assert_ne!(port.vmac(), Some(original_vmac));
+    assert_eq!(
+        port.hub_connector_state(),
+        bacnet_types::enums::ScHubConnectorState::NO_HUB_CONNECTION
+    );
 }
 
 #[tokio::test]
@@ -528,11 +544,10 @@ async fn sc_connect_duplicate_vmac_reseed_failure_does_not_try_failover() {
         )
     }
 
-    let conn = transport.connection().unwrap();
-    let c = conn.lock().await;
-    assert_eq!(c.state, ScConnectionState::Disconnected);
-    assert_eq!(c.pending_connect_message_id, None);
-    assert_eq!(c.local_vmac, original_vmac);
+    // The failed start keeps no connection, and the VMAC is the one
+    // configured (#3027).
+    assert!(transport.connection().is_none());
+    assert_eq!(transport.local_mac(), original_vmac);
 }
 
 // Paused clock: the heartbeat deadline follows it (#2124). On real time a
@@ -559,6 +574,9 @@ async fn sc_result_nak_closes_receive_loop_before_heartbeat() {
     let conn = transport.connection().unwrap().clone();
 
     send_message(&ws_hub, &bvlc_result_nak(1)).await;
+    // Safe at the shared deadline: had the NAK left the loop open, the 5 s
+    // heartbeat timeout would end the wait, but the 500 ms heartbeat would
+    // sit unread on the hub and fail the silence check below.
     wait_until_disconnected(&conn).await;
 
     assert!(
@@ -634,7 +652,13 @@ async fn malformed_wire_bvlc_result_closes_receive_loop() {
     let ws_hub = hub_task.await.unwrap();
     let conn = transport.connection().unwrap().clone();
 
-    ws_hub.send(&[ScFunction::Result.to_raw()]).await.unwrap();
+    ws_hub
+        .send(Bytes::copy_from_slice(&[ScFunction::Result.to_raw()]))
+        .await
+        .unwrap();
+    // Safe at the shared deadline: had the loop stayed open, the 5 s
+    // heartbeat timeout would end the wait, but the 500 ms heartbeat would
+    // sit unread on the hub and fail the silence check below.
     wait_until_disconnected(&conn).await;
 
     assert!(

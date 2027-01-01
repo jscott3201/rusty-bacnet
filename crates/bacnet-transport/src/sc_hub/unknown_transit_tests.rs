@@ -194,7 +194,13 @@ async fn unknown_transit_all_243_functions_unicast_broadcast_raw_options_no_echo
                         let mut body = options.clone();
                         body.extend_from_slice(payload);
                         let wire = raw(function, id, None, Some(dest), flags, &body);
-                        assert_eq!(decode_sc_message(&wire).unwrap().payload.as_ref(), payload);
+                        assert_eq!(
+                            decode_sc_message(&Bytes::copy_from_slice(&wire))
+                                .unwrap()
+                                .payload
+                                .as_ref(),
+                            payload
+                        );
                         send(&mut a, wire).await;
                         let expected = raw(
                             function,

@@ -37,8 +37,8 @@ impl BACnetServer {
     /// Record a reset the application makes for its own reasons: a
     /// DEVICE_RESET Audit record from this device, with no invoke ID
     /// (#1564). A peer's accepted restart is recorded already. RuntimeError
-    /// when the server is not running. On an endpoint's server (#2617) the
-    /// record goes through the endpoint's `source_audit_reporter`, as its
+    /// when the server is not running. On a node's server (#2617) the
+    /// record goes through the node's `source_audit_reporter`, as its
     /// peers' resets do.
     fn report_device_reset_local<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();

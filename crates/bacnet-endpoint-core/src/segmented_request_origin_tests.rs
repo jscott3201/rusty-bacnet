@@ -74,7 +74,7 @@ async fn relayed_origin() -> TransportProvenance {
         };
         let mut buf = BytesMut::new();
         encode_sc_message(&mut buf, &accept);
-        ws_hub.send(&buf).await.unwrap();
+        ws_hub.send(buf.freeze()).await.unwrap();
         ws_hub
     });
     let mut rx = transport.start().await.unwrap();
@@ -90,7 +90,7 @@ async fn relayed_origin() -> TransportProvenance {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &relayed);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
     let received = timeout(WAIT, rx.recv()).await.unwrap().unwrap();
     transport.stop().await.unwrap();
     assert!(received.provenance.is_relayed_origin());
@@ -127,6 +127,58 @@ async fn a_requesters_abort_ends_its_transfer_in_every_non_direct_context() {
     ));
     table.abort(&[1], None, 9, TransportProvenance::unverified());
     assert_eq!((table.len(), table.saved_bytes()), (0, 0));
+}
+
+/// A first segment ends the due transfers an Abort from its sender would end,
+/// in every context but a direct one, so the new request isn't refused for a
+/// trust context that is over (#3277).
+#[tokio::test]
+async fn a_first_segment_ends_its_due_transfer_in_every_non_direct_context() {
+    let relayed = ResponseRoute::new(relayed_origin().await, None);
+    let mut table = SegmentedRequests::new(Duration::from_secs(1));
+    assert!(matches!(
+        receive(&mut table, &[1], None, &relayed, &segment(0, true)),
+        Receipt::Ack(_)
+    ));
+    let unverified = TransportProvenance::unverified();
+    table.forget_due(&[1], None, 9, unverified.clone(), Instant::now());
+    assert_eq!(table.len(), 1, "it isn't due");
+    let due = Instant::now() + Duration::from_secs(5);
+    table.forget_due(&[1], None, 8, unverified.clone(), due);
+    table.forget_due(&[2], None, 9, unverified.clone(), due);
+    assert_eq!(table.len(), 1, "another request's first segment");
+    table.forget_due(&[1], None, 9, unverified, due);
+    assert_eq!((table.len(), table.saved_bytes()), (0, 0));
+}
+
+/// A segment from another trust context is refused, so nothing ends to make
+/// room for it (#3277).
+#[tokio::test]
+async fn a_segment_from_another_trust_context_makes_no_room() {
+    let relayed = ResponseRoute::new(relayed_origin().await, None);
+    let unverified = ResponseRoute::unverified();
+    let mut limits = Limits::FIXED;
+    limits.transfers = 2;
+    let mut table = SegmentedRequests::with_limits(Duration::from_secs(1), limits);
+    for mac in [1, 2] {
+        assert!(matches!(
+            receive(&mut table, &[mac], None, &unverified, &segment(0, true)),
+            Receipt::Ack(_)
+        ));
+    }
+    let due = Instant::now() + Duration::from_secs(5);
+    let request = segment(0, true);
+    let from = |mac: &'static [u8]| Segment {
+        source_mac: mac,
+        source_network: None,
+        route: &relayed,
+        request: &request,
+    };
+    table.make_room(&from(&[1]), due);
+    assert_eq!(table.len(), 2, "refused for its trust context");
+    // From a peer with no transfer there is no such conflict.
+    table.make_room(&from(&[3]), due);
+    assert_eq!(table.len(), 1);
 }
 
 /// A router with three networks, whose own application takes what is
@@ -242,4 +294,40 @@ async fn a_segment_through_another_router_endpoint_retires_the_transfer() {
         ),
         Receipt::Abort(AbortReason::INVALID_APDU_IN_THIS_STATE)
     ));
+}
+
+/// A segment through another router endpoint retires its transfer, so nothing
+/// else ends to make room for it (#3277).
+#[tokio::test]
+async fn a_segment_through_another_router_endpoint_makes_no_room() {
+    let mut routed = Routed::new().await;
+    let mut limits = Limits::FIXED;
+    // Two first segments fill it.
+    limits.saved_bytes = 4;
+    let mut table = SegmentedRequests::with_limits(Duration::from_secs(1), limits);
+    let first = routed.deliver(2000, &segment(0, true)).await;
+    let network = first.source_network.as_ref();
+    let first_route = first.response_route();
+    for (mac, network) in [(&first.source_mac[..], network), (&[1], None)] {
+        assert!(matches!(
+            receive(&mut table, mac, network, &first_route, &segment(0, true)),
+            Receipt::Ack(_)
+        ));
+    }
+    let due = Instant::now() + Duration::from_secs(5);
+    let moved_route = routed
+        .deliver(3000, &segment(1, true))
+        .await
+        .response_route();
+    let request = segment(1, true);
+    let through = |route| Segment {
+        source_mac: &first.source_mac,
+        source_network: network,
+        route,
+        request: &request,
+    };
+    table.make_room(&through(&moved_route), due);
+    assert_eq!(table.len(), 2, "refused for its route");
+    table.make_room(&through(&first_route), due);
+    assert_eq!(table.len(), 1);
 }

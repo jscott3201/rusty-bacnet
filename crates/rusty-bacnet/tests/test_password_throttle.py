@@ -52,22 +52,22 @@ async def exchange(server: BACnetServer, sock: socket.socket, invoke: int, servi
 
 
 def guarded(throttle: Any, seen: list) -> BACnetServer:
-    return BACnetServer(DEVICE, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
-                        dcc_policy="require_password", dcc_password=RIGHT,
-                        reinit_password=RIGHT, on_reinitialize=seen.append,
-                        password_throttle=throttle)
+    return BACnetServer.bip(DEVICE, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
+                            dcc_policy="require_password", dcc_password=RIGHT,
+                            reinit_password=RIGHT, on_reinitialize=seen.append,
+                            password_throttle=throttle)
 
 
 class PasswordThrottleConstructorTests(unittest.TestCase):
     def test_keyword_only_default_and_stub(self) -> None:
-        parameter = inspect.signature(BACnetServer).parameters["password_throttle"]
+        parameter = inspect.signature(BACnetServer.bip).parameters["password_throttle"]
         self.assertIs(parameter.kind, inspect.Parameter.KEYWORD_ONLY)
         self.assertIsNone(parameter.default)
         tree = ast.parse(Path(rusty_bacnet.__file__).with_suffix(".pyi").read_text(encoding="utf-8"))
         server = next(node for node in tree.body
                       if isinstance(node, ast.ClassDef) and node.name == "BACnetServer")
         init = next(node for node in server.body
-                    if isinstance(node, ast.FunctionDef) and node.name == "__init__")
+                    if isinstance(node, ast.FunctionDef) and node.name == "bip")
         arguments = {argument.arg: argument for argument in init.args.kwonlyargs}
         self.assertEqual(ast.unparse(arguments["password_throttle"].annotation),
                          "PasswordThrottle | None")
@@ -85,24 +85,24 @@ class PasswordThrottleConstructorTests(unittest.TestCase):
     def test_the_rust_limits_are_checked_at_construction(self) -> None:
         for throttle in (None, {}, {"per_source": (1, 1), "global": (65535, 86_400_000),
                                     "max_sources": 65536}):
-            BACnetServer(DEVICE, password_throttle=throttle)
+            BACnetServer.bip(DEVICE, password_throttle=throttle)
         for throttle in ({"per_source": (0, 1)}, {"per_source": (65536, 1)},
                          {"global": (1, 0)}, {"global": (1, 86_400_001)},
                          {"max_sources": 0}, {"max_sources": 65537}):
             with self.subTest(throttle=throttle), self.assertRaisesRegex(ValueError,
                                                                          "password_throttle"):
-                BACnetServer(DEVICE, password_throttle=throttle)
+                BACnetServer.bip(DEVICE, password_throttle=throttle)
         for throttle in ({"unknown": 1}, {1: (1, 1)}, {"per_source": "x"},
                          {"max_sources": 1.5}):
             with self.subTest(throttle=throttle), self.assertRaisesRegex(TypeError,
                                                                          "password_throttle"):
-                BACnetServer(DEVICE, password_throttle=throttle)
+                BACnetServer.bip(DEVICE, password_throttle=throttle)
         # A pair of the wrong length is refused as tuple extraction refuses it.
         with self.assertRaises((TypeError, ValueError)):
-            BACnetServer(DEVICE, password_throttle={"per_source": (1,)})
+            BACnetServer.bip(DEVICE, password_throttle={"per_source": (1,)})
         for throttle in ({"per_source": (-1, 1)}, {"global": (1, 2**64)}, {"max_sources": -1}):
             with self.subTest(throttle=throttle), self.assertRaises(OverflowError):
-                BACnetServer(DEVICE, password_throttle=throttle)
+                BACnetServer.bip(DEVICE, password_throttle=throttle)
 
 
 class PasswordThrottleWireTests(unittest.IsolatedAsyncioTestCase):

@@ -19,7 +19,7 @@
 //! update, which may be after `remove` returned: that update was handed
 //! out before the removal took effect.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::task::Waker;
 use std::time::Duration;
@@ -29,7 +29,7 @@ use bacnet_types::sync::MutexExt;
 use super::hub::{Lease, Phase};
 use super::shared::Shared;
 use super::stream::Mark;
-use super::{Point, WatchError};
+use super::{Point, PointOptions, WatchError};
 
 /// What a watch needs of its hub, whatever its transport: the keyed form
 /// of a point, and leases on new ones.
@@ -37,7 +37,9 @@ pub(super) trait Port: Send + Sync {
     /// `point` as the hub keys it.
     fn keyed(&self, point: Point) -> Point;
     /// A lease on each of `points`, keyed and distinct, or none.
-    fn watch_all(&self, points: Vec<Point>) -> Result<Vec<Lease>, WatchError>;
+    fn watch_all(&self, points: Vec<(Point, PointOptions)>) -> Result<Vec<Lease>, WatchError>;
+    /// Have the device of each of `points` read it again.
+    fn read_again(&self, points: &[Arc<Shared>]);
 }
 
 /// A watch's points and mailbox, shared with its controls.
@@ -157,6 +159,23 @@ impl Core {
             (Some(hub), false) => Ok(Arc::clone(hub)),
             _ => Err(WatchError::Closed),
         }
+    }
+
+    /// Have the points `of` which this says so read again: how many.
+    fn read_again(&self, of: impl Fn(&Point) -> bool) -> Result<usize, WatchError> {
+        let hub = self.hub()?;
+        let points: Vec<Arc<Shared>> = {
+            let state = self.lock();
+            if state.ended {
+                return Err(WatchError::Closed);
+            }
+            let leases = state.items.iter().filter_map(|item| item.lease.as_ref());
+            let asked = leases.filter(|lease| of(&lease.shared.point));
+            asked.map(|lease| Arc::clone(&lease.shared)).collect()
+        };
+        // The mailbox's lock is let go: the hub takes its table's.
+        hub.read_again(&points);
+        Ok(points.len())
     }
 
     /// Whether the watch holds `point`, keyed.
@@ -362,15 +381,35 @@ impl WatchControl {
     ///
     /// [`MAX_WATCHED`]: super::MAX_WATCHED
     pub fn add(&self, points: impl IntoIterator<Item = Point>) -> Result<usize, WatchError> {
+        let points = points.into_iter().map(|p| (p, PointOptions::default()));
+        self.add_with(points)
+    }
+
+    /// Watch `points` too, as [`add`](Self::add) does, each with what it
+    /// asks besides ([`PointOptions`], #3138): its rank for a slot when the
+    /// watch's settings cap a device's subscriptions, and an increment of
+    /// its own. A point named twice takes the first options given. A point
+    /// another watch on the hub holds joins it: a higher priority raises
+    /// its rank, but an increment it lacks is refused.
+    ///
+    /// # Errors
+    ///
+    /// As [`add`](Self::add), and [`WatchError::Settings`] for an
+    /// increment that isn't finite or is below zero, or one a point watched
+    /// already doesn't have; nothing is watched then, and nothing sent.
+    pub fn add_with(
+        &self,
+        points: impl IntoIterator<Item = (Point, PointOptions)>,
+    ) -> Result<usize, WatchError> {
         if tokio::runtime::Handle::try_current().is_err() {
             return Err(WatchError::NoRuntime);
         }
         let hub = self.core.hub()?;
-        let mut seen = std::collections::HashSet::new();
-        let new: Vec<Point> = points
+        let mut seen = HashSet::new();
+        let new: Vec<(Point, PointOptions)> = points
             .into_iter()
-            .map(|point| hub.keyed(point))
-            .filter(|point| !self.core.has_point(point) && seen.insert(point.clone()))
+            .map(|(point, options)| (hub.keyed(point), options))
+            .filter(|(point, _)| !self.core.has_point(point) && seen.insert(point.clone()))
             .collect();
         if new.is_empty() {
             return Ok(0);
@@ -433,6 +472,116 @@ impl WatchControl {
         // Dropped once the lock is let go: the last lease on a point stops
         // its entry under the hub's table lock.
         Ok(gone.len())
+    }
+
+    /// Read every point of the watch again, soon, whichever way it is watched:
+    /// for a cue of the application's own that values may have changed or been
+    /// missed, as a network that is back or a view that opens. Returns at
+    /// once, with the count of the points asked for; the values come as
+    /// updates.
+    ///
+    /// Each device's next poll goes for it as soon as the requests before it
+    /// at the device and the client's rate allow, with all that is in it: the
+    /// device's polled points are read together, also those not asked for. A
+    /// subscribed point is read in it as by a check read
+    /// ([`check_every`](super::WatchSettings::check_every)), also where the
+    /// watch makes none, and stays subscribed. The device's next polls, and
+    /// the point's next check read, are counted from this one.
+    ///
+    /// **What comes of it.** Each point has one update, with a new
+    /// [`updated`](super::Update::updated) time though its value be the same.
+    /// Only a notification of a subscribed point that comes while the read is
+    /// out stands in for that. A read of a subscribed point that fails is
+    /// counted ([`check_failures`](super::Update::check_failures)), and a
+    /// polled one shows it in its state, as after any poll. A value the
+    /// subscription should have notified is delivered, and read again one poll
+    /// interval later, as after a check read: only that read may find the
+    /// subscription silent.
+    ///
+    /// **An unknown COV_Increment.** How far an analog value may move with no
+    /// notification is told by the point's own increment, or by the object's
+    /// COV_Increment. The read asks for the latter if the hub doesn't know it.
+    /// Once an object of the device leaves that unanswered, no such read asks
+    /// the device for any for an hour. While it stays unknown, as for a device
+    /// that has none or refuses ReadPropertyMultiple, the value is delivered as
+    /// any other, but a call tells nothing of the subscription: it neither
+    /// starts nor clears a doubt of it, and the next check read goes when it
+    /// was due. So it is with a read that fails, but the failure is counted.
+    /// [`check_every`](super::WatchSettings::check_every) is what finds such a
+    /// subscription silent.
+    ///
+    /// **Many calls.** A call while the read for an earlier one waits to go
+    /// joins it, and one while the read is out makes one more. So a hundred
+    /// calls in a row read each point twice at the most. But an application
+    /// that never stops calling has its devices polled one time after another,
+    /// as fast as they answer and the client's rate allows, whatever
+    /// [`poll_every`](super::WatchSettings::poll_every) says.
+    ///
+    /// **A device that doesn't answer** isn't read: the small request that
+    /// finds out whether it is back goes at once, and because of such calls no
+    /// more often than every 10 s for a device, whichever points they name.
+    /// Its points are read as soon as it answers. Where several silent
+    /// instances share an address, each waits for its turn there. A point that
+    /// alone gets no answer from a device that does is asked in its next turn
+    /// after a poll, with no more wait, also while calls never stop. One given
+    /// up for good ([`State::Gone`](super::State::Gone)) stays so, and nothing
+    /// is sent for it.
+    ///
+    /// **While another device answers for the instance** that points name with
+    /// their address ([`Why::Replaced`](super::Why::Replaced)), the hub's next
+    /// question whether that is back goes at once, under the same limit of
+    /// once in 10 s. If it is, the points start again. If not, they have no
+    /// update, and the hub asks again when it would have without the call.
+    ///
+    /// **Whether the device restarted** is asked too, as far as it can be told
+    /// ([`Restarted`](super::Restarted)). If its restart time isn't the one
+    /// known here, every point of the device here is told
+    /// ([`restarted`](super::Update::restarted)) and subscribed again. If it
+    /// is, the subscriptions stay. The time comes in the same request if the
+    /// device gives it there. If not, a call is a cue as an I-Am is: the time
+    /// is read alone once the wait since the last such read is over, 60 s at
+    /// first and longer while the time stays the same, up to the lifetime. But
+    /// a device is asked once an hour, and no call has it asked sooner, if it
+    /// answered the time of its own Device object with an error, if it fails a
+    /// request that has the time in it or finds it too large, but answers the
+    /// same without it, or if it left two requests for the time in a row
+    /// unanswered, whether they had other values in them or not. One poll that
+    /// no call asked for is enough if the device never gave the time in one,
+    /// unless it refuses to say which device it is and the points don't either.
+    ///
+    /// Hubs of one client share nothing of what they find: if another hub, or
+    /// anything else, saw the device restart, call this here for a watch that
+    /// only subscribes, and may not have seen it.
+    ///
+    /// A point that other watches hold too is read once for all of them, and
+    /// each has the update.
+    ///
+    /// # Errors
+    ///
+    /// [`WatchError::Closed`] once the watch has ended.
+    pub fn read_again(&self) -> Result<usize, WatchError> {
+        self.core.read_again(|_| true)
+    }
+
+    /// Read those of `points` that the watch holds again, as
+    /// [`read_again`](Self::read_again) does all of them: the count it holds.
+    /// One named twice counts once, and one not held not at all. With the
+    /// points of a device that another hub, or anything else, saw restart, it
+    /// has this one find that too, tell all its points of that device and
+    /// subscribe them again; if the device's restart time didn't change, their
+    /// subscriptions stay.
+    ///
+    /// # Errors
+    ///
+    /// [`WatchError::Closed`] once the watch has ended.
+    pub fn read_again_of<'a>(
+        &self,
+        points: impl IntoIterator<Item = &'a Point>,
+    ) -> Result<usize, WatchError> {
+        let hub = self.core.hub()?;
+        let points = points.into_iter().map(|point| hub.keyed(point.clone()));
+        let points: HashSet<Point> = points.collect();
+        self.core.read_again(|point| points.contains(point))
     }
 
     /// Whether the watch still holds the point `mark` names in the place it

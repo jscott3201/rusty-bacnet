@@ -181,6 +181,8 @@ async fn a_point_the_device_wont_subscribe_is_polled() {
     tokio::time::sleep(Duration::from_secs(11)).await;
     let content = lab.agent.read(device).await.unwrap();
     assert_eq!(content["updates"]["polls"], json!(1));
+    let restarted = content.get("restarted");
+    assert_eq!(restarted, Some(&Value::Null), "it never did: {content}");
     lab.stop().await;
 }
 

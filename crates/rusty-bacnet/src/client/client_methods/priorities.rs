@@ -47,10 +47,11 @@ impl BACnetClient {
     /// claims and none answered for, or a routed address with no router
     /// known, BacnetLookupError, and so does an instance whose one claim's
     /// device didn't answer as it, asked, one placed while handles follow
-    /// it elsewhere, and one settled with the discovery table full; an
-    /// instance two or more
-    /// addresses claim, when none confirms it or two or more might be it,
-    /// BacnetAmbiguousDeviceError, whose `candidates` are each a target.
+    /// it elsewhere, one settled with the discovery table full, and a
+    /// routed address the full table holds no row for (#3248); an instance
+    /// two or more addresses claim, when none confirms it or two or more
+    /// might be it, BacnetAmbiguousDeviceError, whose `candidates` are each
+    /// a target.
     #[pyo3(signature = (target))]
     fn device<'py>(
         &self,
@@ -81,18 +82,18 @@ impl BACnetClient {
         PyWritePolicy(self.write_policy)
     }
 
-    /// The COV lifetime of a `Device.watch` that names none, in seconds,
-    /// as `watch_lifetime=` set it.
+    /// The COV lifetime of a `Device.watch` that names none, in
+    /// milliseconds, as `watch_lifetime_ms=` set it.
     #[getter]
-    fn watch_lifetime(&self) -> u32 {
-        self.watch_settings.lifetime.secs()
+    fn watch_lifetime_ms(&self) -> u64 {
+        u64::from(self.watch_settings.lifetime.secs()) * 1000
     }
 
-    /// The poll interval of a `Device.watch` that names none, in seconds,
-    /// as `watch_poll_interval=` set it.
+    /// The poll interval of a `Device.watch` that names none, in
+    /// milliseconds, as `watch_poll_interval_ms=` set it.
     #[getter]
-    fn watch_poll_interval(&self) -> f64 {
-        self.watch_settings.poll_every.as_secs_f64()
+    fn watch_poll_interval_ms(&self) -> u64 {
+        u64::try_from(self.watch_settings.poll_every.as_millis()).unwrap_or(u64::MAX)
     }
 
     /// Whether a `Device.watch` that doesn't say subscribes its points for

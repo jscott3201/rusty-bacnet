@@ -230,7 +230,8 @@ board-sifive-e = ["emulate"]
 # Default features, so no allocator, plus the BVLL codec's heapless sink
 # and the router core's B/IP and MS/TP glue, which need neither std nor an
 # allocator. The MS/TP core's FixedQueues need no feature, and
-# bacnet-bip-core has none. bacnet-types, bacnet-encoding and
+# bacnet-bip-core's are off (`alloc` is its B/IPv6 neighbour state, which
+# no image links). bacnet-types, bacnet-encoding and
 # bacnet-services without default features are their allocation-free
 # profile (#1614), which the device image links; the `alloc` feature turns
 # on their `alloc` profile for the apdu image.

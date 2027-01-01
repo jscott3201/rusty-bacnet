@@ -6,12 +6,17 @@
 
 use bacnet_types::error::RemoteError;
 use std::net::Ipv4Addr;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use bacnet_client::client::BACnetClient;
-use bacnet_objects::audit::{AuditLogObject, AuditLogPersistence, AuditLogSnapshot};
+use bacnet_objects::audit::{AuditLogObject, AuditLogSnapshot};
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
+use bacnet_objects::log_persistence::{
+    LockPolicy, LogLimits, LogStorage, MemoryLogFiles, MemoryLogStorage,
+};
+use bacnet_objects::snapshot::audit_log;
+use bacnet_objects::snapshot::journal::{TRANSACTIONS_OFFSET, new_journal};
 use bacnet_server::server::BACnetServer;
 use bacnet_services::audit::{AuditLogQueryRequest, BACnetAuditLogQueryParameters};
 use bacnet_types::MacAddr;
@@ -25,24 +30,25 @@ use bacnet_types::enums::{
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{Date, ObjectIdentifier, Time};
 
-#[derive(Default)]
-struct MemoryPersistence(Mutex<Option<AuditLogSnapshot>>);
-
-impl MemoryPersistence {
-    fn with_snapshot(snapshot: AuditLogSnapshot) -> Self {
-        Self(Mutex::new(Some(snapshot)))
-    }
-}
-
-impl AuditLogPersistence for MemoryPersistence {
-    fn load(&self, _expected_object: ObjectIdentifier) -> Result<Option<AuditLogSnapshot>, Error> {
-        Ok(self.0.lock().unwrap().clone())
-    }
-
-    fn commit(&self, snapshot: &AuditLogSnapshot) -> Result<(), Error> {
-        *self.0.lock().unwrap() = Some(snapshot.clone());
-        Ok(())
-    }
+/// Audit Log storage in memory holding `snapshot` as 0.16 left it, written
+/// through a storage of its own: a log's start reads it and writes it again
+/// as this build's image.
+fn seeded(snapshot: &AuditLogSnapshot) -> Arc<dyn LogStorage> {
+    let files = MemoryLogFiles::new();
+    let image = audit_log::encode(snapshot).unwrap();
+    let seeding = MemoryLogStorage::new(files.clone());
+    let most = image.len().max(TRANSACTIONS_OFFSET);
+    seeding
+        .open(
+            &new_journal(snapshot.object_identifier),
+            LogLimits::new(most, most).unwrap(),
+        )
+        .unwrap();
+    seeding.begin_image(0).unwrap();
+    seeding.write_image(&image).unwrap();
+    seeding.finish_image().unwrap();
+    seeding.close();
+    Arc::new(MemoryLogStorage::new(files))
 }
 
 fn device(instance: u32) -> ObjectIdentifier {
@@ -113,7 +119,7 @@ fn log_object(
     records: Vec<BACnetAuditLogRecordResult>,
 ) -> AuditLogObject {
     let total_record_count = records.last().map_or(0, |entry| entry.sequence_number);
-    let persistence = Arc::new(MemoryPersistence::with_snapshot(AuditLogSnapshot {
+    let storage = seeded(&AuditLogSnapshot {
         object_identifier: oid(ObjectType::AUDIT_LOG, instance),
         generation: 1,
         capacity,
@@ -122,8 +128,15 @@ fn log_object(
         records,
         completed_receipts: Vec::new(),
         description: None,
-    }));
-    AuditLogObject::new(instance, format!("Audit-{instance}"), capacity, persistence).unwrap()
+    });
+    AuditLogObject::new(
+        instance,
+        format!("Audit-{instance}"),
+        capacity,
+        storage,
+        LockPolicy::Require,
+    )
+    .unwrap()
 }
 
 fn by_target(
@@ -306,7 +319,7 @@ async fn started() -> (
 
 #[tokio::test]
 async fn audit_query_both_choices_times_all_three_filters() {
-    let (server, mut client, server_mac) = started().await;
+    let (server, client, server_mac) = started().await;
     let log = oid(ObjectType::AUDIT_LOG, 7);
 
     // By-target over device(2): records 1 (success), 2 (failure), 4 (failure).
@@ -360,7 +373,7 @@ async fn audit_query_both_choices_times_all_three_filters() {
 
 #[tokio::test]
 async fn audit_query_empty_results_and_requested_count_boundaries() {
-    let (server, mut client, server_mac) = started().await;
+    let (server, client, server_mac) = started().await;
     let log = oid(ObjectType::AUDIT_LOG, 7);
 
     // No retained record matches: honest empty page.
@@ -459,7 +472,7 @@ async fn audit_query_empty_results_and_requested_count_boundaries() {
 
 #[tokio::test]
 async fn audit_query_continuation_has_no_omission_or_duplication() {
-    let (server, mut client, server_mac) = started().await;
+    let (server, client, server_mac) = started().await;
     let log = oid(ObjectType::AUDIT_LOG, 7);
     let parameters = || by_target(device(2), BACnetSuccessFilter::ALL);
 
@@ -497,7 +510,7 @@ async fn audit_query_continuation_has_no_omission_or_duplication() {
 
 #[tokio::test]
 async fn audit_query_u64_cursor_pages_identities_above_u32() {
-    let (server, mut client, server_mac) = started().await;
+    let (server, client, server_mac) = started().await;
     let log = oid(ObjectType::AUDIT_LOG, 9);
     let base = u64::from(u32::MAX) + 1;
     let parameters = || by_target(device(2), BACnetSuccessFilter::ALL);
@@ -546,7 +559,7 @@ async fn audit_query_u64_cursor_pages_identities_above_u32() {
 
 #[tokio::test]
 async fn audit_query_matches_address_recipient_and_unknown_audit_log_errors() {
-    let (server, mut client, server_mac) = started().await;
+    let (server, client, server_mac) = started().await;
     let log = oid(ObjectType::AUDIT_LOG, 7);
 
     // Record 3 targets an Address recipient: it matches through the optional
@@ -622,7 +635,7 @@ async fn audit_query_matches_address_recipient_and_unknown_audit_log_errors() {
 
 #[tokio::test]
 async fn audit_query_reassembles_segmented_ack_under_small_max_apdu() {
-    let (server, mut client, server_mac) = started().await;
+    let (server, client, server_mac) = started().await;
     let log = oid(ObjectType::AUDIT_LOG, 8);
 
     // 40 padded records (~15 KiB ACK) far exceed the 480-octet max-APDU, so

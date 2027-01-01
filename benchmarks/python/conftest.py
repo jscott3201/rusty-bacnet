@@ -18,10 +18,9 @@ from helpers import (
 @pytest_asyncio.fixture(scope="module")
 async def bip_server_a():
     """Rust-backed BACnet server on BIP (port 47808)."""
-    server = BACnetServer(
-        1000, "BenchServer-A", "127.0.0.1",
-        PORT_BIP_SERVER_RUST, "127.0.0.255", "bip",
-    )
+    server = BACnetServer.bip(
+        1000, device_name="BenchServer-A", interface="127.0.0.1",
+        port=PORT_BIP_SERVER_RUST, broadcast_address="127.0.0.255", )
     populate_server(server)
     await server.start()
     yield server
@@ -31,10 +30,9 @@ async def bip_server_a():
 @pytest_asyncio.fixture(scope="module")
 async def bip_server_b():
     """Second Rust-backed BACnet server on BIP (port 47809)."""
-    server = BACnetServer(
-        2000, "BenchServer-B", "127.0.0.1",
-        PORT_BIP_SERVER_PY, "127.0.0.255", "bip",
-    )
+    server = BACnetServer.bip(
+        2000, device_name="BenchServer-B", interface="127.0.0.1",
+        port=PORT_BIP_SERVER_PY, broadcast_address="127.0.0.255", )
     populate_server(server)
     await server.start()
     yield server

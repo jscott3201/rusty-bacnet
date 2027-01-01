@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::database::ObjectDatabase;
+use crate::traits::ClaimToken;
 
 const R22: ProtocolRevision = ProtocolRevision::R22;
 const R23: ProtocolRevision = ProtocolRevision::R23;
@@ -125,32 +126,37 @@ fn a_channel_takes_its_claim_from_the_database() {
     }
 }
 
-/// A Channel an application wraps is told the claim by the application:
-/// the setter is public, and holds the Channel to the claim it is given.
+/// Told a claim through the trait, as a wrapper passes it on, the Channel
+/// holds to it, and refuses one without the choice it holds.
 #[test]
-fn an_application_tells_a_channel_it_wraps_the_claim() {
+fn a_channel_holds_to_the_claim_it_is_told() {
     let colour = || PropertyValue::ApplicationData(XY.to_vec());
     let mut channel = ChannelObject::new(1, "CH-1", 1).unwrap();
     let write = |channel: &mut ChannelObject, value| {
         channel.write_property(PropertyIdentifier::PRESENT_VALUE, None, value, None)
     };
     write(&mut channel, colour()).unwrap_err();
-    channel.set_protocol_revision(R24).unwrap();
+    channel.tell_claim(R24, &ClaimToken::new()).unwrap();
     assert_eq!(channel.protocol_revision(), R24);
     write(&mut channel, colour()).unwrap();
     // Holding the colour, it can't be told a claim without that choice.
     for lower in [R22, R23] {
-        match channel.set_protocol_revision(lower) {
-            Err(Error::Revision(RevisionError::ChannelValue {
+        // Asked first, it refuses what being told refuses.
+        assert!(matches!(
+            channel.check_claim(lower),
+            Err(RevisionError::ChannelValue { .. })
+        ));
+        match channel.tell_claim(lower, &ClaimToken::new()) {
+            Err(RevisionError::ChannelValue {
                 object,
                 claimed,
                 needs,
-            })) => assert_eq!((object, claimed, needs), (oid(), lower, R24)),
+            }) => assert_eq!((object, claimed, needs), (oid(), lower, R24)),
             other => panic!("{other:?}"),
         }
         assert_eq!(channel.protocol_revision(), R24);
     }
     write(&mut channel, PropertyValue::Null).unwrap();
-    channel.set_protocol_revision(R22).unwrap();
+    channel.tell_claim(R22, &ClaimToken::new()).unwrap();
     write(&mut channel, colour()).unwrap_err();
 }

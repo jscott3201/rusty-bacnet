@@ -25,7 +25,7 @@ class CommandSourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ast.unparse(method.args.kwonlyargs[index].annotation), "Optional[ObjectIdentifier]")
 
     async def test_six_family_local_source_owner_and_atomic_correction(self):
-        server = BACnetServer(824, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(824, interface="127.0.0.1", port=0)
         families = (
             (ObjectType.ANALOG_OUTPUT, server.add_analog_output, PropertyValue.real(2.0), ()),
             (ObjectType.ANALOG_VALUE, server.add_analog_value, PropertyValue.real(2.0), ()),

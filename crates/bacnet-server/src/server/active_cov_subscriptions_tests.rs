@@ -355,7 +355,9 @@ async fn active_cov_wire_rpm_rows_share_one_request_snapshot_and_agree_with_rp()
                     (ACTIVE, None),
                     (ACTIVE, None),
                     (PropertyIdentifier::ALL, None),
-                    (PropertyIdentifier::OPTIONAL, None),
+                    // The server runs the services, which require the list
+                    // (#2959).
+                    (PropertyIdentifier::REQUIRED, None),
                 ],
             ),
             (wildcard(), vec![(ACTIVE, None)]),
@@ -366,7 +368,7 @@ async fn active_cov_wire_rpm_rows_share_one_request_snapshot_and_agree_with_rp()
     assert_eq!(
         rows.len(),
         5,
-        "explicit x2, ALL, OPTIONAL and wildcard rows"
+        "explicit x2, ALL, REQUIRED and wildcard rows"
     );
     assert!(rows.iter().all(|row| row == &rows[0]), "one snapshot");
     let rpm = decode_subscriptions(&rows[0]);

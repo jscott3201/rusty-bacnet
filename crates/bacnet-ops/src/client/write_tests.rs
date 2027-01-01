@@ -407,7 +407,7 @@ async fn a_priority_read_the_link_refused_says_why() {
 
 /// A link whose sends of a read fail as `fail` says, given the service
 /// and how many reads went before it.
-fn failing(
+pub(super) fn failing(
     inner: bacnet_transport::loopback::LoopbackTransport,
     fail: fn(Service, usize) -> Option<Error>,
 ) -> TestTransport {

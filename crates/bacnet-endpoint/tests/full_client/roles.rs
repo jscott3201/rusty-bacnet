@@ -3,7 +3,6 @@
 use super::*;
 use bacnet_client::client::CovNotificationDelivery;
 use bacnet_encoding::constructed::encode_event_notification;
-use bacnet_endpoint_core::coordinator::{CanonicalPeer, LeaseHolder};
 use bacnet_services::alarm_event::EventNotificationRequest;
 use bacnet_services::cov_multiple::{
     CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
@@ -18,10 +17,7 @@ use std::sync::Arc;
 /// The next notification `receiver` hears, failing after [`WAIT`] rather
 /// than hanging when none comes.
 async fn next<T: Clone>(receiver: &mut tokio::sync::broadcast::Receiver<T>) -> T {
-    tokio::time::timeout(WAIT, receiver.recv())
-        .await
-        .expect("no notification within the wait")
-        .unwrap()
+    bounded_for(WAIT, receiver.recv()).await.unwrap()
 }
 
 /// The invoke IDs of the node's Confirmed-Requests for `service`, in order.
@@ -39,8 +35,8 @@ fn requests(log: &SendLog, service: ConfirmedServiceChoice) -> Vec<u8> {
 
 #[tokio::test(start_paused = true)]
 async fn a_client_request_and_a_server_notification_share_one_invoke_id_pool() {
-    let lab = lab(SessionRole::Both).await;
-    let client = Arc::new(lab.session.client().unwrap());
+    let lab = lab(Kind::Device).await;
+    let client = Arc::new(lab.node.client().unwrap());
     let (node, peer) = (Wire::mac(NODE), Wire::mac(PEER));
     // Another device subscribes to the node's AI-1 with confirmed
     // notifications, which the node's server role sends and that device
@@ -52,8 +48,8 @@ async fn a_client_request_and_a_server_notification_share_one_invoke_id_pool() {
         .await
         .unwrap();
     next(&mut heard).await;
-    eventually(WAIT, "the first notification acknowledged", async || {
-        lab.session.active_leases() == 0
+    wait_until_for(WAIT, "the first notification acknowledged", async || {
+        lab.node.active_leases() == 0
     })
     .await;
 
@@ -75,17 +71,17 @@ async fn a_client_request_and_a_server_notification_share_one_invoke_id_pool() {
                 .read_property(&peer_mac, ai1(), PropertyIdentifier::PRESENT_VALUE, None)
                 .await
         });
-        lab.session
+        lab.node
             .server()
             .unwrap()
             .set_present_value_local(&ai1(), PropertyValue::Real(30.0 + f32::from(round)))
             .await
             .unwrap();
-        eventually(WAIT, "both answers on their way", async || {
+        wait_until_for(WAIT, "both answers on their way", async || {
             lab.wire.held(&node) == 2
         })
         .await;
-        assert_eq!(lab.session.active_leases(), 2);
+        assert_eq!(lab.node.active_leases(), 2);
         let read_id =
             requests(&lab.node_sent, ConfirmedServiceChoice::READ_PROPERTY)[sent_before.0];
         let notification_id = requests(
@@ -101,8 +97,8 @@ async fn a_client_request_and_a_server_notification_share_one_invoke_id_pool() {
             next(&mut heard).await.delivery(),
             CovNotificationDelivery::Confirmed
         );
-        eventually(WAIT, "the notification acknowledged", async || {
-            lab.session.active_leases() == 0
+        wait_until_for(WAIT, "the notification acknowledged", async || {
+            lab.node.active_leases() == 0
         })
         .await;
     }
@@ -117,7 +113,7 @@ async fn a_client_request_and_a_server_notification_share_one_invoke_id_pool() {
         .len(),
         21
     );
-    assert_eq!(lab.session.policy_counters().unclaimed_terminal, 0);
+    assert_eq!(lab.node.policy_counters().unclaimed_terminal, 0);
 
     drop((client, other));
     stop(lab).await;
@@ -129,10 +125,9 @@ async fn a_peer_request_with_the_clients_outstanding_invoke_id_reaches_the_serve
     // Confirmed-Request from that peer under the same number is the peer's
     // own transaction, so the server answers it and the client's lease is
     // left alone for the answer that is still to come.
-    let lab = lab(SessionRole::Both).await;
-    let client = Arc::new(lab.session.client().unwrap());
+    let lab = lab(Kind::Device).await;
+    let client = Arc::new(lab.node.client().unwrap());
     let (node, peer) = (Wire::mac(NODE), Wire::mac(PEER));
-    let coordinator = lab.session.coordinator();
 
     // The client's read waits at the peer.
     lab.wire.hold(&peer);
@@ -142,7 +137,7 @@ async fn a_peer_request_with_the_clients_outstanding_invoke_id_reaches_the_serve
             .read_property(&to, ai1(), PropertyIdentifier::PRESENT_VALUE, None)
             .await
     });
-    eventually(WAIT, "the client's read held at the peer", async || {
+    wait_until_for(WAIT, "the client's read held at the peer", async || {
         lab.wire.held(&peer) == 1
     })
     .await;
@@ -150,8 +145,11 @@ async fn a_peer_request_with_the_clients_outstanding_invoke_id_reaches_the_serve
     let [id] = ids[..] else {
         panic!("one read from the node: {ids:?}");
     };
-    let held = || coordinator.holder_of(&CanonicalPeer::direct(&peer), id);
-    assert_eq!(held(), Some(LeaseHolder::Client));
+    // The node's one lease is the client's read: the server takes none to
+    // answer a peer. (Before #2617 PR 5b this asked the coordinator for
+    // the holder of (peer, id); the node no longer lends it out.)
+    let held = || lab.node.active_leases();
+    assert_eq!(held(), 1);
 
     // The peer asks the node under the same invoke ID.
     let device = oid(ObjectType::DEVICE, NODE_DEVICE);
@@ -170,15 +168,11 @@ async fn a_peer_request_with_the_clients_outstanding_invoke_id_reaches_the_serve
                         && ack.service_choice == ConfirmedServiceChoice::READ_PROPERTY)
         })
     };
-    eventually(WAIT, "the server's answer under that ID", async || {
+    wait_until_for(WAIT, "the server's answer under that ID", async || {
         answered()
     })
     .await;
-    assert_eq!(
-        held(),
-        Some(LeaseHolder::Client),
-        "the client's lease stays"
-    );
+    assert_eq!(held(), 1, "the client's lease stays");
     assert!(!read.is_finished());
 
     // The peer's answer to the client then completes the client's read.
@@ -186,9 +180,8 @@ async fn a_peer_request_with_the_clients_outstanding_invoke_id_reaches_the_serve
     let value = read.await.unwrap().unwrap();
     assert_eq!(value.object_identifier, ai1());
     assert_eq!(value.property_identifier, PropertyIdentifier::PRESENT_VALUE);
-    assert_eq!(held(), None);
-    assert_eq!(lab.session.active_leases(), 0);
-    assert_eq!(lab.session.policy_counters().unclaimed_terminal, 0);
+    assert_eq!(held(), 0);
+    assert_eq!(lab.node.policy_counters().unclaimed_terminal, 0);
 
     drop(client);
     stop(lab).await;
@@ -196,8 +189,8 @@ async fn a_peer_request_with_the_clients_outstanding_invoke_id_reaches_the_serve
 
 #[tokio::test(start_paused = true)]
 async fn a_confirmed_cov_notification_reaches_the_full_clients_subscription() {
-    let lab = lab(SessionRole::Both).await;
-    let client = lab.session.client().unwrap();
+    let lab = lab(Kind::Device).await;
+    let client = lab.node.client().unwrap();
     let peer = Wire::mac(PEER);
     let mut notifications = client.cov_notifications();
 
@@ -279,8 +272,8 @@ async fn a_confirmed_cov_multiple_notification_reaches_the_full_client() {
     // Beside the node's server role, the classifier hands the full client a
     // ConfirmedCOVNotificationMultiple as it does a ConfirmedCOVNotification
     // (#2654): the client acknowledges it, and the server role sees none.
-    let lab = lab(SessionRole::Both).await;
-    let client = lab.session.client().unwrap();
+    let lab = lab(Kind::Device).await;
+    let client = lab.node.client().unwrap();
     let peer = Wire::mac(PEER);
     let mut notifications = client.cov_notifications();
 
@@ -338,7 +331,7 @@ async fn a_confirmed_cov_multiple_notification_reaches_the_full_client() {
 }
 
 /// A ConfirmedEventNotification's parameters.
-fn event_notification() -> Vec<u8> {
+pub(super) fn event_notification() -> Vec<u8> {
     let request = EventNotificationRequest {
         process_identifier: 1,
         initiating_device_identifier: oid(ObjectType::DEVICE, 3003),
@@ -393,7 +386,7 @@ async fn ask_the_node(lab: &Lab) -> Vec<Apdu> {
 #[tokio::test(start_paused = true)]
 async fn beside_a_server_role_the_node_answers_as_it_does_with_no_full_client() {
     // What the node sends with no full client.
-    let alone = lab(SessionRole::Both).await;
+    let alone = lab(Kind::Device).await;
     let expected = ask_the_node(&alone).await;
     // The full server rejects the file read, whose parameters are missing,
     // acknowledges the event notification and reads its Device.
@@ -413,8 +406,8 @@ async fn beside_a_server_role_the_node_answers_as_it_does_with_no_full_client() 
 
     // With one, the octets are the same: the client adds no reject and no
     // acknowledgment of its own.
-    let lab = lab(SessionRole::Both).await;
-    let client = lab.session.client().unwrap();
+    let lab = lab(Kind::Device).await;
+    let client = lab.node.client().unwrap();
     let mut events = client.event_notifications();
     assert_eq!(ask_the_node(&lab).await, expected);
     // The client still heard the event notification the server role had to
@@ -429,11 +422,11 @@ async fn beside_a_server_role_the_node_answers_as_it_does_with_no_full_client() 
 
 #[tokio::test(start_paused = true)]
 async fn with_no_server_role_the_full_client_answers_as_a_standalone_client_does() {
-    let lab = lab(SessionRole::ClientOnly).await;
-    // With no full client a client-only session answers nothing.
+    let lab = lab(Kind::Silent).await;
+    // With no full client a client-only node answers nothing.
     assert_eq!(ask_the_node(&lab).await, []);
 
-    let client = lab.session.client().unwrap();
+    let client = lab.node.client().unwrap();
     let mut events = client.event_notifications();
     let answers = ask_the_node(&lab).await;
     let [
@@ -455,13 +448,13 @@ async fn with_no_server_role_the_full_client_answers_as_a_standalone_client_does
     );
     assert!(events.try_recv().is_ok());
 
-    // An Unconfirmed-Request still goes to the session itself, with a copy
-    // for the client. A client-only session has no server to answer a
-    // Who-Is, so the session's own count of requests that found no server
+    // An Unconfirmed-Request still goes to the node itself, with a copy
+    // for the client. A client-only node has no server to answer a
+    // Who-Is, so the node's own count of requests that found no server
     // role is what shows it was handed one.
     let before = (
-        lab.session.policy_counters().no_server_role,
-        lab.session.client_seat_counters().apdus,
+        lab.node.policy_counters().no_server_role,
+        lab.node.client_seat_counters().apdus,
     );
     let who_is = Apdu::UnconfirmedRequest(bacnet_encoding::apdu::UnconfirmedRequest {
         service_choice: bacnet_types::enums::UnconfirmedServiceChoice::WHO_IS,
@@ -469,17 +462,13 @@ async fn with_no_server_role_the_full_client_answers_as_a_standalone_client_does
     });
     lab.wire
         .broadcast(&Wire::mac(OTHER), npdu_of(&who_is, false));
-    eventually(
-        WAIT,
-        "the Who-Is at the session and at the seat",
-        async || {
-            let now = (
-                lab.session.policy_counters().no_server_role,
-                lab.session.client_seat_counters().apdus,
-            );
-            now == (before.0 + 1, before.1 + 1)
-        },
-    )
+    wait_until_for(WAIT, "the Who-Is at the node and at the seat", async || {
+        let now = (
+            lab.node.policy_counters().no_server_role,
+            lab.node.client_seat_counters().apdus,
+        );
+        now == (before.0 + 1, before.1 + 1)
+    })
     .await;
 
     drop(client);

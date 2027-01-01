@@ -35,7 +35,7 @@ async fn stall(hub: &CountedHub, source: IpAddr, count: usize) -> Vec<TcpStream>
     for _ in 0..count {
         let admitted = hub.active.load(Ordering::Acquire) + 1;
         stalled.push(aliased(hub, source).await);
-        until(|| hub.active.load(Ordering::Acquire) == admitted).await;
+        until!(|| hub.active.load(Ordering::Acquire) == admitted).await;
     }
     stalled
 }
@@ -168,14 +168,14 @@ async fn the_cap_frees_its_slots_however_handshakes_end() {
     for mut tcp in stalled {
         tcp.write_all(b"not a TLS record").await.unwrap();
     }
-    until(|| hub.active.load(Ordering::Acquire) == 0).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 0).await;
 
     // So does an expired one.
     let stalled = stall(&hub, flooder, 2).await;
     at_cap(&hub, flooder, 2).await;
     tokio::time::pause();
     tokio::time::advance(Duration::from_millis(10_001)).await;
-    until(|| hub.active.load(Ordering::Acquire) == 0).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 0).await;
     tokio::time::resume();
     drop(stalled);
     assert_eq!(hub.hub.status().await.outcomes.tls_timeouts, 2);
@@ -186,7 +186,7 @@ async fn the_cap_frees_its_slots_however_handshakes_end() {
     let stalled = stall(&hub, flooder, 2).await;
     at_cap(&hub, flooder, 3).await;
     drop(stalled);
-    until(|| hub.admission.pending.total() == 0).await;
+    until!(|| hub.admission.pending.total() == 0).await;
 
     // So does a refusal after TLS: a Connect-Request claiming the hub's
     // own VMAC is refused and closed.
@@ -195,7 +195,7 @@ async fn the_cap_frees_its_slots_however_handshakes_end() {
         poll_io(refused.next()).await,
         Some(Ok(Message::Close(_)) | Err(_)) | None
     ));
-    until(|| hub.admission.pending.total() == 0).await;
+    until!(|| hub.admission.pending.total() == 0).await;
     let _stalled = stall(&hub, flooder, 2).await;
     at_cap(&hub, flooder, 4).await;
     let status = hub.hub.status().await;

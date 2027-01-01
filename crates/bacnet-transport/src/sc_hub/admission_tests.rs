@@ -68,9 +68,9 @@ impl Peer {
         }
     }
 
-    async fn binary(&mut self) -> Vec<u8> {
+    async fn binary(&mut self) -> Bytes {
         match poll_io(self.ws.next()).await.unwrap().unwrap() {
-            Message::Binary(data) => data.to_vec(),
+            Message::Binary(data) => data,
             other => panic!("expected BVLC binary, got {other:?}"),
         }
     }

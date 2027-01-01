@@ -15,6 +15,7 @@ use bacnet_endpoint_core::coordinator::{
     NOTIFICATION_RESERVE, OutboundTransactionCoordinator, REQUESTER_RESERVE,
 };
 use bacnet_endpoint_core::endpoint_ingress::{EndpointIngress, IngressReceivers};
+use bacnet_endpoint_core::host::NodeIngress as _;
 use bacnet_objects::analog::AnalogValueObject;
 use bacnet_services::cov::{CovNotificationRequest, SubscribeCOVRequest};
 use bacnet_types::enums::EngineeringUnits;

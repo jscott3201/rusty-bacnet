@@ -63,7 +63,7 @@ bacnet --interface 192.168.2.50 --allow-write unregister 192.168.1.10
 
 ## Register from Python
 
-`ForeignDevice` works on `BACnetClient`, `BACnetServer` and `BipEndpoint`:
+`ForeignDevice` works on `BACnetClient.bip`, `BACnetServer.bip` and `BACnetNode.bip`:
 
 ```python
 import asyncio
@@ -72,7 +72,7 @@ from rusty_bacnet import BACnetClient, ForeignDevice
 
 async def main():
     bbmd = ForeignDevice("192.168.1.10:47808", ttl=600, renewal=20)
-    async with BACnetClient(port=0, foreign_device=bbmd) as client:
+    async with BACnetClient.bip(port=0, foreign_device=bbmd) as client:
         devices = await client.discover(wait=3.0)
         status = await client.foreign_registration()
         print(status["last_outcome"], status["lease_remaining"])
@@ -83,14 +83,14 @@ async def main():
 asyncio.run(main())
 ```
 
-The BBMD may be a host name, such as `ForeignDevice("bbmd.example:47808")`, looked up when the owner starts and then alongside the registrations, at most every 30 seconds. The client, server or endpoint registers when it starts, and its first broadcasts wait for that registration to be answered. A host name that doesn't resolve still starts it: registration waits, broadcasts are held and then refused, and the name is tried again every 30 seconds. `foreign_registration()` reads the state without sending anything. `registered` and `lease_remaining` describe the lease; `last_outcome` and `last_result` describe the latest attempt. They are separate: a lease can still be live while a renewal is pending, refused or timed out. The totals (`attempts`, `accepted`, `refused`, `lapses`, `renewal_hints`) survive a stop. For a host name, `bbmd_lookups` and `bbmd_lookup_failures` count the lookups, `last_bbmd_lookup_failure` says why the newest failed, and `waiting_for_bbmd` is true until the name first resolves. See <a href={`${repository}/blob/v${release}/docs/python-api.md#bbmd-and-foreign-device-modes`}>BBMD and foreign-device modes</a> for every field.
+The BBMD may be a host name, such as `ForeignDevice("bbmd.example:47808")`, looked up when the owner starts and then alongside the registrations, at most every 30 seconds. The client, server or node registers when it starts, and its first broadcasts wait for that registration to be answered. A host name that doesn't resolve still starts it: registration waits, broadcasts are held and then refused, and the name is tried again every 30 seconds. `foreign_registration()` reads the state without sending anything. `registered` and `lease_remaining` describe the lease; `last_outcome` and `last_result` describe the latest attempt. They are separate: a lease can still be live while a renewal is pending, refused or timed out. The totals (`attempts`, `accepted`, `refused`, `lapses`, `renewal_hints`) survive a stop. For a host name, `bbmd_lookups` and `bbmd_lookup_failures` count the lookups, `last_bbmd_lookup_failure` says why the newest failed, and `waiting_for_bbmd` is true until the name first resolves. See <a href={`${repository}/blob/v${release}/docs/python-api.md#bbmd-and-foreign-device-modes`}>BBMD and foreign-device modes</a> for every field.
 
 </TabItem>
 <TabItem label="Rust">
 
 ## Register from Rust
 
-Pass `BipMode::Foreign(ForeignDeviceConfig { bbmd, ttl, renewal_interval })` to `.mode(..)` on the client, server or endpoint builder. `bbmd` is a `ForeignBbmd`: an address, `(ip, port).into()`, or a host name with its port, `"bbmd.example:47808".parse()?`, looked up as the CLI's is. `BACnetClient::foreign_registration()`, `BACnetServer::foreign_registration()` and `EndpointSession::foreign_registration()` return a `ForeignRegistrationSnapshot` with the same fields as Python's. The <a href={`${repository}/blob/v${release}/docs/rust-api.md#bip-modes-on-the-builders`}>B/IP modes on the builders</a> section has a complete example.
+Pass `BipMode::Foreign(ForeignDeviceConfig { bbmd, ttl, renewal_interval })` to `.mode(..)` on the client or server builder, or on a node's `BipLink`. `bbmd` is a `ForeignBbmd`: an address, `(ip, port).into()`, or a host name with its port, `"bbmd.example:47808".parse()?`, looked up as the CLI's is. `BACnetClient::foreign_registration()`, `BACnetServer::foreign_registration()` and, on a node, `link().bip`'s `status.snapshot().foreign_registration` give a `ForeignRegistrationSnapshot` with the same fields as Python's. The <a href={`${repository}/blob/v${release}/docs/rust-api.md#bip-modes-on-the-builders`}>B/IP modes on the builders</a> section has a complete example.
 
 </TabItem>
 </Tabs>
@@ -100,16 +100,16 @@ Pass `BipMode::Foreign(ForeignDeviceConfig { bbmd, ttl, renewal_interval })` to 
 - **TTL** is how many seconds the BBMD keeps the entry: 300 by default in the CLI and Python, 1 to 65535 on the wire. This stack's BBMD refuses a TTL over 3600 seconds under its default policy, so check what the BBMD you use accepts.
 - **Renewal** is the time between registrations, half the TTL by default. It must be shorter than the TTL. Python takes 0.1 seconds or more; Rust takes any positive interval and raises one below 100 ms to 100 ms.
 - **Behind a NAT router**, keep the renewal below the router's UDP mapping timeout, which is 30 seconds or less on many routers, and keep the TTL long. The [NAT page](/rusty-bacnet/connect/nat/#register-a-foreign-device-from-behind-nat) explains why.
-- **When the BBMD has no entry for you**, it refuses the broadcasts you send through it (Distribute-Broadcast-To-Network) with a NAK. The client, server or endpoint counts each one in `renewal_hints` and brings its next registration forward. A lease that ran out with no newer success counts in `lapses`.
+- **When the BBMD has no entry for you**, it refuses the broadcasts you send through it (Distribute-Broadcast-To-Network) with a NAK. The client, server or node counts each one in `renewal_hints` and brings its next registration forward. A lease that ran out with no newer success counts in `lapses`.
 
 ## Run a BBMD
 
-In Python, give a server, client or endpoint a `Bbmd`:
+In Python, give a server, client or node a `Bbmd`:
 
 ```python
 from rusty_bacnet import BACnetServer, Bbmd
 
-server = BACnetServer(
+server = BACnetServer.bip(
     1234, interface="192.168.1.10", broadcast_address="192.168.1.255",
     bbmd=Bbmd(["10.0.5.2:47808"], accept_foreign_devices=True,
               management_acl=["192.168.1.100"]),

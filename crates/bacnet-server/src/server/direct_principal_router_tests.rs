@@ -26,7 +26,7 @@ async fn capture_npdu(f: &mut Fixture, peer: &mut Peer, npdu: &[u8]) -> Received
             .build_direct_encapsulated_npdu(npdu, &[])
             .unwrap(),
     );
-    peer.ws.send(&wire).await.unwrap();
+    peer.ws.send(wire.freeze()).await.unwrap();
     bounded(f.admitted.recv()).await.unwrap()
 }
 

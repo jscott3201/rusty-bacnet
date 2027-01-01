@@ -150,7 +150,7 @@ async fn send_encoded_with_options(
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &message);
-    hub.send(&buf).await.unwrap();
+    hub.send(buf.freeze()).await.unwrap();
 }
 
 /// The next NPDU `hub` relays to `to`, skipping everything else.
@@ -213,11 +213,7 @@ async fn forwarded_attributes_beyond_max_bvlc_return_reason_4() {
     send_with_options(
         &hubs.hub_a,
         2,
-        vec![ScOption {
-            option_type: 31,
-            must_understand: false,
-            data: vec![0xAB; 100],
-        }],
+        vec![ScOption::new(31, false, vec![0xAB; 100]).unwrap()],
     )
     .await;
     send_to_peer(&hubs.hub_a, 2).await;
@@ -241,11 +237,7 @@ async fn forwarded_reject_attributes_beyond_max_bvlc_do_not_make_feedback() {
     send_encoded_with_options(
         &hubs.hub_a,
         Bytes::from(reject),
-        vec![ScOption {
-            option_type: 31,
-            must_understand: false,
-            data: vec![0xab; 100],
-        }],
+        vec![ScOption::new(31, false, vec![0xab; 100]).unwrap()],
     )
     .await;
     send_to_peer(&hubs.hub_a, 2).await;

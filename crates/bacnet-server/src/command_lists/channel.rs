@@ -60,10 +60,8 @@ use std::pin::pin;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use bacnet_objects::channel::{
-    ChannelDistribution, ChannelMember, MemberDatatype, coerce_channel_value,
-};
-use bacnet_objects::command::{CommandRun, WriteFailure};
+use bacnet_objects::channel::{MemberDatatype, coerce_channel_value};
+use bacnet_objects::host::{ChannelDistribution, ChannelMember, CommandRun, WriteFailure};
 use bacnet_types::constructed::BACnetActionCommand;
 use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};

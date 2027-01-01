@@ -140,3 +140,30 @@ fn the_read_types_are_send_and_sync() {
     send_sync::<Value>();
     send_sync::<OpsError>();
 }
+
+/// A row's value becomes a [`Value`]'s own octets: moved when it alone holds
+/// its buffer (a ReadProperty value), copied when it shares one (a slice of
+/// an RPM answer still in use), and trimmed when it was the last slice left
+/// of an answer, so it doesn't keep that answer's buffer (#2944).
+#[test]
+fn a_value_s_octets_are_its_own() {
+    let alone = Bytes::from(vec![0x44, 0x42, 0x91, 0x00, 0x00]);
+    let at = alone.as_ptr();
+    let octets = owned_octets(alone);
+    assert_eq!(octets.as_ptr(), at, "moved, not copied");
+
+    let answer = Bytes::from(vec![7_u8; 4096]);
+    let range = answer.as_ptr_range();
+    let octets = owned_octets(answer.slice(100..105));
+    assert_eq!(octets, [7; 5]);
+    assert!(
+        !range.contains(&octets.as_ptr()),
+        "a slice in use is copied"
+    );
+
+    let last = answer.slice(200..205);
+    drop(answer);
+    let octets = owned_octets(last);
+    assert_eq!(octets, [7; 5]);
+    assert_eq!(octets.capacity(), 5, "the rest of the answer is given back");
+}

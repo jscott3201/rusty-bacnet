@@ -192,7 +192,8 @@ fn property_metadata_binary_legacy_order_and_indexed_list() {
                         || matches!(
                             condition,
                             Some(
-                                IntrinsicReportingRequired
+                                Commandable
+                                    | IntrinsicReportingRequired
                                     | ValueSourceTracking
                                     | CommandableValueSourceTracking
                             )

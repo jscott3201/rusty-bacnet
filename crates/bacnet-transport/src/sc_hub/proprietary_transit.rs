@@ -61,7 +61,7 @@ mod tests {
     fn decoded(function: u8, flags: u8, body: &[u8]) -> (ScMessage, Vec<u8>) {
         let mut wire = vec![function, flags, 0x22, 0x33];
         wire.extend_from_slice(body);
-        let msg = decode_sc_message(&wire).unwrap();
+        let msg = decode_sc_message(&Bytes::copy_from_slice(&wire)).unwrap();
         (msg, wire)
     }
 
@@ -109,12 +109,12 @@ mod tests {
     fn broadcast_and_reserved_origins_are_silent() {
         let mut wire = vec![12, 4, 0x22, 0x33];
         wire.extend_from_slice(&BROADCAST_VMAC);
-        let msg = decode_sc_message(&wire).unwrap();
+        let msg = decode_sc_message(&Bytes::copy_from_slice(&wire)).unwrap();
         assert!(local_nak(&msg, &wire).is_none());
         for origin in [UNKNOWN_VMAC, BROADCAST_VMAC] {
             let mut wire = vec![12, 8, 0x22, 0x33];
             wire.extend_from_slice(&origin);
-            let msg = decode_sc_message(&wire).unwrap();
+            let msg = decode_sc_message(&Bytes::copy_from_slice(&wire)).unwrap();
             assert!(local_nak(&msg, &wire).is_none());
         }
     }
@@ -123,11 +123,11 @@ mod tests {
     fn nak_targets_envelope_source() {
         let mut wire = vec![12, 8, 0x22, 0x33];
         wire.extend_from_slice(&[0x43; 6]);
-        let msg = decode_sc_message(&wire).unwrap();
+        let msg = decode_sc_message(&Bytes::copy_from_slice(&wire)).unwrap();
         let nak = local_nak(&msg, &wire).unwrap();
         assert_eq!(nak.destination_vmac, Some([0x43; 6]));
         let mut buf = BytesMut::new();
         encode_sc_message(&mut buf, &nak);
-        assert_eq!(decode_sc_message(&buf).unwrap(), nak);
+        assert_eq!(decode_sc_message(&buf.freeze()).unwrap(), nak);
     }
 }

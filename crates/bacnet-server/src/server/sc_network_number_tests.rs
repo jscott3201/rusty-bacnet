@@ -2,6 +2,7 @@ use super::super::*;
 use bacnet_endpoint_core::coordinator::CanonicalPeer;
 #[path = "../../tests/support/sc_number_socket.rs"]
 mod socket;
+use bacnet_test_support::{bounded, spin_until};
 use socket::*;
 
 #[tokio::test]
@@ -30,15 +31,17 @@ async fn sc_number_server_blocked_write_flood_ack_handler_and_canceled_stop() {
         )
         .unwrap();
     peer.learn_and_query().await;
-    count(&observed.numbers_started, 1).await;
+    spin_until(
+        "the node to start sending its Network-Number-Is",
+        async || observed.numbers_started.load(Ordering::SeqCst) == 1,
+    )
+    .await;
     // The worker cannot drain its 256-entry input while physically sending.
     // Pace by actual network intake, not by sleeps or the SC origin quota.
     for sequence in 3..=260 {
         peer.send(false, &[1, 0x80, 0x12]).await;
-        bounded(async {
-            while server.test_network().network_control_ingress_sequence() < sequence {
-                tokio::task::yield_now().await;
-            }
+        spin_until("the network layer to take the control in", async || {
+            server.test_network().network_control_ingress_sequence() >= sequence
         })
         .await;
     }
@@ -65,18 +68,18 @@ async fn sc_number_server_blocked_write_flood_ack_handler_and_canceled_stop() {
     {
         let stop = server.stop();
         tokio::pin!(stop);
-        bounded(async {
-            tokio::select! { biased;
-                _ = &mut stop => panic!("held transport stop completed"),
-                _ = count(&observed.disconnect_started, 1) => {}
-            }
-        })
-        .await;
+        tokio::select! { biased;
+            _ = &mut stop => panic!("held transport stop completed"),
+            _ = spin_until("the stop to start sending its Disconnect-Request", async || observed.disconnect_started.load(Ordering::SeqCst) == 1) => {}
+        }
     }
     assert_eq!(observed.numbers_dropped.load(Ordering::SeqCst), 1);
     observed.disconnect_release.add_permits(1);
     bounded(server.stop()).await.unwrap();
-    count(&observed.socket_dropped, 1).await;
+    spin_until("the socket to be dropped", async || {
+        observed.socket_dropped.load(Ordering::SeqCst) == 1
+    })
+    .await;
     assert_eq!(observed.numbers_started.load(Ordering::SeqCst), 1);
     assert_eq!(observed.numbers_completed.load(Ordering::SeqCst), 0);
     assert_eq!(
@@ -107,7 +110,11 @@ async fn sc_number_server_live_release_and_bare_drop_join() {
         .await;
         let mut server = server.unwrap();
         peer.learn_and_query().await;
-        count(&observed.numbers_started, 1).await;
+        spin_until(
+            "the node to start sending its Network-Number-Is",
+            async || observed.numbers_started.load(Ordering::SeqCst) == 1,
+        )
+        .await;
         if !bare_drop {
             observed.number_release.add_permits(1);
             peer.number().await;
@@ -115,7 +122,10 @@ async fn sc_number_server_live_release_and_bare_drop_join() {
             bounded(server.stop()).await.unwrap();
         }
         drop(server);
-        count(&observed.socket_dropped, 1).await;
+        spin_until("the socket to be dropped", async || {
+            observed.socket_dropped.load(Ordering::SeqCst) == 1
+        })
+        .await;
         assert_eq!(observed.numbers_dropped.load(Ordering::SeqCst), 1);
         assert_eq!(
             observed.numbers_completed.load(Ordering::SeqCst),

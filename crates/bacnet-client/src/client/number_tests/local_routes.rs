@@ -194,7 +194,7 @@ fn local_request(sent: Sent) -> ConfirmedRequest {
 /// Send a routed WriteProperty to the peer on `network` and return where it
 /// went, once its answer has completed it.
 async fn request(learned: bool, network: u16) -> Route {
-    let (mut client, inbound, mut outbound) = client(learned).await;
+    let (client, inbound, mut outbound) = client(learned).await;
     let (result, route) = bounded(async {
         let station = Station::routed(&ROUTER, network, &PEER);
         tokio::join!(
@@ -226,7 +226,7 @@ async fn a_device_added_as_routed_on_this_network_is_written_locally() {
         (true, REMOTE_NETWORK, routed(REMOTE_NETWORK)),
         (false, THIS_NETWORK, routed(THIS_NETWORK)),
     ] {
-        let (mut client, inbound, mut outbound) = client(learned).await;
+        let (client, inbound, mut outbound) = client(learned).await;
         client
             .add_routed_device(RoutedDeviceConfig {
                 instance: 9,
@@ -271,7 +271,7 @@ async fn a_who_is_on_this_network_by_number_goes_as_a_local_broadcast() {
         (true, REMOTE_NETWORK, Some(REMOTE_NETWORK)),
         (false, THIS_NETWORK, Some(THIS_NETWORK)),
     ] {
-        let (mut client, _inbound, mut outbound) = client(learned).await;
+        let (client, _inbound, mut outbound) = client(learned).await;
         client
             .who_is(Broadcast::Network(network), None)
             .await
@@ -328,7 +328,7 @@ async fn client_with_routed_row(
 /// too long for it.
 #[tokio::test(start_paused = true)]
 async fn a_routed_row_on_this_network_still_bounds_a_local_request() {
-    let (mut client, _inbound, mut outbound) =
+    let (client, _inbound, mut outbound) =
         client_with_routed_row(Segmentation::NO_SEGMENTATION).await;
     let result = bounded(client.confirmed_request(
         &Station::routed(&ROUTER, THIS_NETWORK, &PEER),
@@ -346,7 +346,7 @@ async fn a_routed_row_on_this_network_still_bounds_a_local_request() {
 /// with no SNET, carry it through.
 #[tokio::test(start_paused = true)]
 async fn a_long_request_to_this_network_is_segmented_to_the_peer() {
-    let (mut client, inbound, mut outbound) =
+    let (client, inbound, mut outbound) =
         client_with_routed_row(Segmentation::SEGMENTED_BOTH).await;
     let peer = async {
         let mut segments = 0;
@@ -445,7 +445,7 @@ async fn retry_of(
 /// again after the APDU timeout, and the peer's own answer completes it.
 #[tokio::test(start_paused = true)]
 async fn an_answer_relayed_with_this_networks_snet_leaves_a_local_request_open() {
-    let (mut client, inbound, mut outbound) = client(true).await;
+    let (client, inbound, mut outbound) = client(true).await;
     for (routed, drops) in [(true, 1), (false, 2)] {
         let peer = async {
             let request = local_request(outbound.recv().await.unwrap());
@@ -468,7 +468,7 @@ async fn an_answer_relayed_with_this_networks_snet_leaves_a_local_request_open()
 /// timeout, and the station's own answer to that completes it.
 #[tokio::test(start_paused = true)]
 async fn a_relayed_answer_naming_another_network_station_or_invoke_id_leaves_the_request_open() {
-    let (mut client, inbound, mut outbound) = client(true).await;
+    let (client, inbound, mut outbound) = client(true).await;
     let peer = async {
         let request = local_request(outbound.recv().await.unwrap());
         let ack = simple_ack(&request);
@@ -498,7 +498,7 @@ async fn a_relayed_answer_naming_another_network_station_or_invoke_id_leaves_the
 /// to the retry completes it.
 #[tokio::test(start_paused = true)]
 async fn with_the_number_unknown_a_relayed_answer_leaves_a_local_request_open() {
-    let (mut client, inbound, mut outbound) = client(false).await;
+    let (client, inbound, mut outbound) = client(false).await;
     let peer = async {
         let request = local_request(outbound.recv().await.unwrap());
         let relayed = relayed_from(THIS_NETWORK, &PEER);
@@ -526,7 +526,7 @@ async fn with_the_number_unknown_a_relayed_answer_leaves_a_local_request_open() 
 #[tokio::test(start_paused = true)]
 async fn a_request_routed_before_the_number_was_learned_completes_on_its_relayed_answer() {
     const STRANGER: [u8; 1] = [4];
-    let (mut client, inbound, mut outbound) = client(false).await;
+    let (client, inbound, mut outbound) = client(false).await;
     let echo = relayed_from(THIS_NETWORK, &PEER);
     send_to_client(&inbound, &i_am(9), &ROUTER, echo).await;
     asked(&mut outbound).await;
@@ -575,7 +575,7 @@ async fn an_i_am_relayed_from_this_network_is_the_local_device() {
 
     let i_am = i_am(9);
     for (learned, rows) in [(true, 1), (false, 2)] {
-        let (mut client, inbound, _outbound) = client(learned).await;
+        let (client, inbound, _outbound) = client(learned).await;
         let mut events = client.device_events();
         send_to_client(&inbound, &i_am, &PEER, None).await;
         let relayed = relayed_from(THIS_NETWORK, &PEER);
@@ -613,7 +613,7 @@ async fn an_i_am_relayed_from_this_network_is_the_local_device() {
 async fn learning_the_number_folds_the_routed_row_an_echo_made() {
     use crate::client::DeviceEventKind;
 
-    let (mut client, inbound, mut outbound) = client(false).await;
+    let (client, inbound, mut outbound) = client(false).await;
     let echo = || relayed_from(THIS_NETWORK, &PEER);
     send_to_client(&inbound, &i_am(9), &PEER, None).await;
     send_to_client(&inbound, &i_am(9), &ROUTER, echo()).await;
@@ -653,7 +653,7 @@ async fn learning_the_number_folds_the_routed_row_an_echo_made() {
 /// learned (#2572), and the registration refreshes it.
 #[tokio::test(start_paused = true)]
 async fn a_routed_registration_on_this_network_folds_to_the_local_row() {
-    let (mut client, inbound, mut outbound) = client(false).await;
+    let (client, inbound, mut outbound) = client(false).await;
     let relayed = relayed_from(THIS_NETWORK, &PEER);
     send_to_client(&inbound, &i_am(9), &ROUTER, relayed).await;
     asked(&mut outbound).await;
@@ -683,7 +683,7 @@ async fn a_routed_registration_on_this_network_folds_to_the_local_row() {
 /// one's answer restarts that row's age (#2560).
 #[tokio::test(start_paused = true)]
 async fn the_local_row_sizes_and_is_refreshed_by_a_routed_named_request() {
-    let (mut client, inbound, mut outbound) = client(true).await;
+    let (client, inbound, mut outbound) = client(true).await;
     let seen = crate::discovery::now();
     client
         .device_table

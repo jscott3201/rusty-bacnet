@@ -17,15 +17,36 @@ use clap::{Parser, Subcommand, ValueEnum};
 mod export;
 mod mcp;
 pub(crate) mod password;
+mod sc_cert;
 
 pub(crate) use export::ExportFormat;
 pub(crate) use mcp::McpAction;
 use password::PasswordArgs;
+pub(crate) use sc_cert::ScCertStep;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum FileReadAccess {
     Stream,
     Record,
+}
+
+/// The tier `--accept-tier` names (#2979).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum AcceptTier {
+    /// T1 and T2 changes.
+    T2,
+    /// Every tier.
+    T3,
+}
+
+impl AcceptTier {
+    /// The highest tier it accepts.
+    pub(crate) fn tier(self) -> bacnet_tool::safety::Tier {
+        match self {
+            Self::T2 => bacnet_tool::safety::Tier::T2,
+            Self::T3 => bacnet_tool::safety::Tier::T3,
+        }
+    }
 }
 
 #[derive(Debug, Parser)]
@@ -40,15 +61,32 @@ pub(crate) struct Cli {
     #[arg(skip)]
     pub(crate) command_name: Option<String>,
 
+    /// The profile a `write` or `writem` runs on, loaded by the write
+    /// guard before anything is sent (#2979).
+    #[cfg(feature = "tui")]
+    #[arg(skip)]
+    pub(crate) write_profile: Option<Box<crate::commands::write::WriteProfile>>,
+
     /// Let commands that change a device run: writes, object and file
     /// changes, alarm acknowledgment, time sync and unregister, and (with
     /// --yes or a typed confirmation) communication control and reinitialize.
-    /// The TUI ignores it: its writes need an armed write session.
+    /// A write or writem also needs --profile, and above T1 a typed
+    /// confirmation or --accept-tier. The TUI ignores it: its writes need an
+    /// armed write session.
     #[arg(long, global = true)]
     pub(crate) allow_write: bool,
 
+    /// Send a write or writem of this tier or lower without a typed
+    /// confirmation: t2 accepts T1 and T2 changes, t3 every tier but a
+    /// write for a person only (a Command object's Present_Value), which
+    /// goes only at a terminal. Off a terminal a T2 or T3 change needs it;
+    /// --allow-write alone covers T1.
+    #[arg(long, global = true, value_name = "TIER")]
+    pub(crate) accept_tier: Option<AcceptTier>,
+
     /// Confirm communication control and reinitialize without typing the
-    /// target; they need it when stdin is not a terminal.
+    /// target; they need it when stdin is not a terminal. It never stands
+    /// in for --accept-tier.
     #[arg(long, global = true)]
     pub(crate) yes: bool,
 
@@ -73,8 +111,14 @@ pub(crate) struct Cli {
     #[arg(short, long, default_value = "255.255.255.255", global = true)]
     pub(crate) broadcast: Ipv4Addr,
 
-    /// APDU timeout in milliseconds.
-    #[arg(short, long, default_value_t = 6000, global = true)]
+    /// APDU timeout in milliseconds (1 to 4294967295).
+    #[arg(
+        short,
+        long,
+        default_value_t = 6000,
+        global = true,
+        value_parser = clap::value_parser!(u64).range(1..=MAX_TIMEOUT_MS)
+    )]
     pub(crate) timeout: u64,
 
     /// Least time in milliseconds from the latest request to a device
@@ -86,7 +130,7 @@ pub(crate) struct Cli {
         default_value_t = 0,
         global = true,
         value_parser = clap::value_parser!(u64)
-            .range(..=bacnet_client::client::MAX_MIN_REQUEST_INTERVAL_MS)
+            .range(..=MAX_MIN_INTERVAL_MS)
     )]
     pub(crate) min_interval_ms: u64,
 
@@ -341,11 +385,12 @@ pub(crate) struct Cli {
 }
 
 impl Cli {
-    /// What `--allow-write` and `--yes` allow.
+    /// What `--allow-write`, `--yes` and `--accept-tier` allow.
     pub(crate) fn policy(&self) -> crate::core::guard::Policy {
         crate::core::guard::Policy {
             allow_write: self.allow_write,
             yes: self.yes,
+            accept: self.accept_tier.map(AcceptTier::tier),
         }
     }
 }
@@ -414,8 +459,8 @@ pub(crate) enum Command {
         #[arg(long, value_name = "SECS", default_value_t = 300,
               value_parser = clap::value_parser!(u32).range(10..=28_800))]
         cov_lifetime: u32,
-        /// Least time between two polls of a watched point a device won't
-        /// report by COV, in seconds.
+        /// Time from the start of one poll to the start of the next, for
+        /// the watched points a device won't report by COV, in seconds.
         #[arg(long, value_name = "SECS", default_value_t = 10,
               value_parser = clap::value_parser!(u64).range(1..=3_600))]
         poll_interval: u64,
@@ -571,9 +616,19 @@ pub(crate) enum Command {
         specs: Vec<String>,
     },
 
-    /// Write a property.
+    /// Write a property, through the profile's ledger and audit log.
+    ///
+    /// Needs --allow-write and --profile. The write is read first and
+    /// previewed at its tier, as in the TUI: T1 goes at once, T2 asks for y
+    /// and T3 for the device instance typed at a terminal; off a terminal
+    /// T2 and T3 need --accept-tier.
     #[command(alias = "wp")]
     Write {
+        /// The profile whose transport, write policy and workspace (its
+        /// ledger and audit log) the write uses; transport flags are
+        /// refused with it.
+        #[arg(long, value_name = "NAME")]
+        profile: Option<String>,
         /// Target device.
         target: String,
         /// Object specifier.
@@ -587,9 +642,16 @@ pub(crate) enum Command {
         priority: Option<bacnet_ops::Priority>,
     },
 
-    /// Write multiple properties (WritePropertyMultiple).
+    /// Write multiple properties (WritePropertyMultiple), as write does.
+    ///
+    /// A batch is at least T2, so off a terminal it needs --accept-tier t2,
+    /// or t3 when one of its writes is T3.
     #[command(alias = "wpm")]
     Writem {
+        /// The profile whose transport, write policy and workspace the
+        /// writes use, as write's.
+        #[arg(long, value_name = "NAME")]
+        profile: Option<String>,
         /// Target device.
         target: String,
         /// Each object, then its comma-separated writes, each with an
@@ -640,6 +702,17 @@ pub(crate) enum Command {
         state: String,
         #[command(flatten)]
         password: PasswordArgs,
+    },
+
+    /// Stage, validate and activate a BACnet/SC port's certificates, one
+    /// step a command, through the profile's audit log.
+    ///
+    /// Needs --allow-write and --profile, and a terminal: each step goes
+    /// once the device instance is typed, and --yes and --accept-tier don't
+    /// cover it.
+    ScCert {
+        #[command(subcommand)]
+        step: ScCertStep,
     },
 
     /// List the objects with an active event or an unacknowledged
@@ -699,6 +772,12 @@ pub(crate) enum Command {
         start: i32,
         /// Input file path.
         input: String,
+        /// The profile whose transport sends it and whose audit log records
+        /// it first. A File on a device whose Network Ports can't be read
+        /// goes only with one, from a person at a terminal (#3117);
+        /// transport flags are refused with it.
+        #[arg(long, value_name = "NAME")]
+        profile: Option<String>,
     },
 
     /// List the serial ports to pass to --mstp (a JSON array of names,
@@ -806,6 +885,12 @@ pub(crate) enum Command {
         target: String,
         /// Object specifier (type:instance or type,instance).
         object: String,
+        /// The profile whose transport sends it and whose audit log records
+        /// it first. A File on a device whose Network Ports can't be read
+        /// goes only with one, from a person at a terminal (#3130);
+        /// transport flags are refused with it.
+        #[arg(long, value_name = "NAME")]
+        profile: Option<String>,
     },
 
     /// Synchronize time with a device.
@@ -846,6 +931,27 @@ pub(crate) enum Command {
         #[arg(long, default_value_t = 65535)]
         snaplen: u32,
     },
+}
+
+/// The longest request pacing interval, in the milliseconds the flag and a
+/// profile take: `RequestSettings::MAX_MIN_REQUEST_INTERVAL`.
+pub(crate) const MAX_MIN_INTERVAL_MS: u64 =
+    bacnet_client::client::RequestSettings::MAX_MIN_REQUEST_INTERVAL.as_millis() as u64;
+
+/// The longest APDU timeout: a Device states it in 32 bits of milliseconds,
+/// and the client refuses more (and zero).
+pub(crate) const MAX_TIMEOUT_MS: u64 = u32::MAX as u64;
+
+/// A profile's `timeout_ms`, held to the range `--timeout` takes.
+#[cfg(feature = "tui")]
+pub(crate) fn check_timeout_ms(timeout_ms: u64) -> Result<(), String> {
+    if (1..=MAX_TIMEOUT_MS).contains(&timeout_ms) {
+        Ok(())
+    } else {
+        Err(format!(
+            "timeout_ms must be 1 to {MAX_TIMEOUT_MS}, got {timeout_ms}"
+        ))
+    }
 }
 
 /// The hardening settings of a BACnet/SC TLS configuration, as flags: the

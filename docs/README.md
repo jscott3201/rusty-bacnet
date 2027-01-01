@@ -1,6 +1,6 @@
 # Engineering documentation
 
-These documents follow the `dev` branch. The latest release is **0.16.0**, and the [v0.16.0 documentation tree](https://github.com/jscott3201/rusty-bacnet/tree/v0.16.0/docs) is the copy that matches it. A `dev` checkout may hold later changes while its version still reads 0.16.0, so record the source revision when using these APIs. The [website](https://jscott3201.github.io/rusty-bacnet/) gives a shorter task-oriented path for the release: its `start/` pages install and make a first read, and its `integrate/` guides lead to these contracts.
+These documents follow the `dev` branch. The latest release is **0.17.0**, and the [v0.17.0 documentation tree](https://github.com/jscott3201/rusty-bacnet/tree/v0.17.0/docs) is the copy that matches it. A `dev` checkout may hold later changes while its version still reads 0.17.0, so record the source revision when using these APIs. The [website](https://jscott3201.github.io/rusty-bacnet/) gives a shorter task-oriented path for the release: its `start/` pages install and make a first read, and its `integrate/` guides lead to these contracts.
 
 ## Start with your question
 
@@ -33,6 +33,12 @@ These documents follow the `dev` branch. The latest release is **0.16.0**, and t
 - [MCP server](design/mcp.md): the `bacnet-ops` and `bacnet-tool` core, the `bacnet-mcp` tool surface, its safety model and phases (#2064).
 - [`bacnet-objects` without std](design/objects-no-std.md): the `alloc` build for bare-metal targets with an allocator, what it drops and why (#1615).
 - [Device core](design/device-core.md) (approved): a sans-IO request core that serves an `ObjectDatabase` for firmware and the hosted server, its API, error map, PR plan and size budget (#2178).
+- [Events, alarms and faults in the device core](design/device-core-events.md): how the core evaluates and reports them (#2303).
+- [Appending to a log's storage](design/log-append-persistence.md): the image slots and journal the logs keep their records in (#2921).
+- [One node](design/node-facade.md): the `Node` and `NodeBuilder` that replaced the endpoint sessions (#2617).
+- [Request settings](design/request-settings.md): one set of settings for a client's requests.
+- [BACnet/SC Network Port](design/sc-network-port.md): the port's rows, its certificates and the changes a peer can make (#2852).
+- [Rules for sans-IO cores](design/sans-io-cores.md): what every I/O-free core follows (time, effects, storage, errors, counters, crate shape) and the CI each new one adds (#2995).
 - [Website audit for 0.15.0](design/website-audit-0.15.md): page inventory, sample verification, and the task sitemap and PR plan the maintainer approved for the 0.15 site.
 - [Conformance and support reporting](design/conformance-reporting.md): how the website shows support: capability tables generated from the code and a sample PICS (#1496).
 

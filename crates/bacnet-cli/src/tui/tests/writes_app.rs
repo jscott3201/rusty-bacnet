@@ -1,18 +1,19 @@
 //! Write sessions in `update` alone, with the worker's reports scripted:
 //! arming and its form, expiry on the app's clock, the flags-only refusal,
-//! the exit guard on a double Ctrl-C, and the leftover ledger at launch.
+//! the exit guard on a double Ctrl-C and its revert-all ending with the
+//! session, and the leftover ledger at launch.
 
 use insta::assert_snapshot;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 
 use super::*;
 use crate::tui::app::Overlay;
-use crate::tui::app::safety::Modal;
+use crate::tui::app::safety::{CONFIRM_GUARD, Modal};
 use crate::tui::profile::Safety;
-use crate::tui::safety::ledger::{Entry, State};
-use crate::tui::safety::{Level, SafetyCommand, SafetyEvent, Stored};
+use crate::tui::safety::ledger::{Entry, State, testing};
+use crate::tui::safety::{Change, Level, SafetyCommand, SafetyEvent, Stored};
 
-fn ready(app: &mut App, workspace: bool, ledger: Vec<Entry>) {
+pub(super) fn ready(app: &mut App, workspace: bool, ledger: Vec<Entry>) {
     worker(
         app,
         WorkerEvent::Safety(SafetyEvent::Ready {
@@ -20,11 +21,12 @@ fn ready(app: &mut App, workspace: bool, ledger: Vec<Entry>) {
             workspace,
             run: "this-run".into(),
             ledger,
+            refused: None,
         }),
     );
 }
 
-fn entry(run: &str) -> Entry {
+pub(super) fn entry(run: &str) -> Entry {
     Entry {
         id: 1,
         run: run.into(),
@@ -143,7 +145,7 @@ fn a_double_ctrl_c_goes_through_the_exit_guard() {
 
 #[test]
 fn ctrl_c_on_a_preview_declines_it() {
-    use crate::tui::safety::{Change, Gate, Preview, Tier};
+    use crate::tui::safety::{Gate, Preview, Tier};
     let mut app = connected_app();
     ready(&mut app, true, Vec::new());
     let preview = Box::new(Preview {
@@ -151,7 +153,9 @@ fn ctrl_c_on_a_preview_declines_it() {
         device: 100,
         items: Vec::new(),
         batch: false,
+        reverts: false,
         gate: Gate::Allowed(Tier::T1),
+        why: None,
     });
     app.overlay = Overlay::Safety(Box::new(Modal::Confirm {
         req: 1,
@@ -164,7 +168,8 @@ fn ctrl_c_on_a_preview_declines_it() {
     assert_eq!(
         commands,
         [Command::Safety(SafetyCommand::Declined {
-            change: Change::Write(preview)
+            change: Change::Write(preview),
+            ended: false,
         })]
     );
     assert_eq!(app.overlay, Overlay::None);
@@ -172,7 +177,7 @@ fn ctrl_c_on_a_preview_declines_it() {
 
 /// An armed app showing a T1 preview opened now.
 fn confirming() -> App {
-    use crate::tui::safety::{Change, Gate, Preview, Tier};
+    use crate::tui::safety::{Gate, Preview, Tier};
     let mut app = connected_app();
     ready(&mut app, true, Vec::new());
     worker(
@@ -186,7 +191,9 @@ fn confirming() -> App {
             device: 100,
             items: Vec::new(),
             batch: false,
+            reverts: false,
             gate: Gate::Allowed(Tier::T1),
+            why: None,
         })),
         typed: String::new(),
         error: None,
@@ -197,7 +204,6 @@ fn confirming() -> App {
 
 #[test]
 fn enter_right_after_a_preview_opens_is_ignored() {
-    use crate::tui::app::safety::CONFIRM_GUARD;
     let mut app = confirming();
     assert!(
         press(&mut app, KeyCode::Enter).is_empty(),
@@ -277,6 +283,36 @@ fn entries_from_an_earlier_run_open_the_ledger_at_launch() {
     assert!(text.contains("[kept, earlier run]"), "{text}");
 }
 
+/// A one-shot write's entry is from a run of its own (#2979). Settled, it
+/// is listed, marked as the CLI's, but raises no notice, so a script's
+/// writes don't greet every session (lead decision); one still sending,
+/// or whose answer never came, does.
+#[test]
+fn a_settled_cli_entry_raises_no_notice_and_an_unsettled_one_does() {
+    use crate::tui::safety::ledger::Origin;
+    let cli = |state| Entry {
+        origin: Origin::cli("ops"),
+        state,
+        ..entry("a-cli-run")
+    };
+    let mut app = connected_app();
+    ready(&mut app, true, vec![cli(State::Applied)]);
+    assert_eq!(app.safety.leftovers(), 0);
+    assert_eq!(app.overlay, Overlay::None);
+    press(&mut app, KeyCode::Char('u'));
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("[cli: \"ops\"]"), "{text}");
+    for state in [State::Sending, State::Unknown] {
+        let mut app = connected_app();
+        ready(&mut app, true, vec![cli(state)]);
+        assert_eq!(app.safety.leftovers(), 1, "{state:?}");
+        assert!(
+            matches!(&app.overlay, Overlay::Safety(m) if matches!(**m, Modal::Ledger { notice: Some(_), .. })),
+            "{state:?}"
+        );
+    }
+}
+
 /// An MCP agent's change, saved to the profile's ledger by the shared
 /// desk, is listed when the TUI opens the profile afterwards, marked with
 /// its front end and principal (#2068, acceptance 7).
@@ -306,24 +342,201 @@ fn an_agents_entries_are_listed_and_marked_as_mcp() {
         out_of_service: None,
         notes: Vec::new(),
         gate: Gate::Allowed(Tier::T1),
+        why: None,
+        person_only: None,
     };
-    let mut ledger = Ledger::open(dir.path())
-        .unwrap()
-        .written_by(Origin::mcp("agent-user"));
-    let id = ledger.begin(
+    let mut ledger = Ledger::open(dir.path()).unwrap();
+    let id = testing::begin(
+        &mut ledger,
         &planned,
         "mcp-run",
         "2026-10-29T12:00:00.000Z",
         bacnet_tool::safety::ledger::Place::default(),
+        &Origin::mcp("agent-user"),
     );
-    ledger.finish(id, Some(true), &[]);
+    testing::finish(&mut ledger, id, Some(true), &[]);
     ledger.save().unwrap();
     let file = std::fs::read_to_string(dir.path().join("ledger.json")).unwrap();
     assert!(file.contains("\"front_end\": \"mcp\""), "{file}");
     let mut app = connected_app();
-    let entries = Ledger::open(dir.path()).unwrap().entries().to_vec();
+    let mut entries = Ledger::open(dir.path()).unwrap().entries().to_vec();
+    // A later release's front end is no writer here, so it is named
+    // rather than taken for the person's (#2988), quoted as the file says.
+    let mut named = entry("earlier-run");
+    (named.id, named.seq) = (2, 2);
+    named.origin.front_end = bacnet_tool::safety::FrontEnd::Other("later".into());
+    named.origin.principal = Some("someone".into());
+    entries.push(named);
     ready(&mut app, true, entries);
     let text = screen(&mut app, 120, 40);
     assert!(text.contains("[earlier run] [mcp:"), "{text}");
-    assert!(text.contains("agent-user]"), "{text}");
+    assert!(text.contains("\"agent-user\"]"), "{text}");
+    assert!(text.contains("[earlier run] [\"later\":"), "{text}");
+    assert!(text.contains("\"someone\"]"), "{text}");
+}
+
+/// A refused ledger's view shows the reason whole on a line of its own,
+/// then the file, wrapped and never cut, whatever the path's length
+/// (#2985): a short path, a long one without spaces and a long one with.
+#[test]
+fn a_refused_ledger_shows_its_reason_whatever_the_path() {
+    use crate::tui::safety::Unusable;
+    let why = "refused: entry 1: its priority is outside 1 to 16";
+    let paths = [
+        "/tmp/l.json".to_string(),
+        format!("/{}/ledger.json", "z".repeat(300)),
+        format!("/{}ledger.json", "zzzz zz/".repeat(40)),
+    ];
+    for path in paths {
+        let mut app = connected_app();
+        let refused = Unusable {
+            why: why.into(),
+            path: path.clone(),
+        };
+        worker(
+            &mut app,
+            WorkerEvent::Safety(SafetyEvent::Ready {
+                policy: Safety::default(),
+                workspace: true,
+                run: "this-run".into(),
+                ledger: Vec::new(),
+                refused: Some(refused),
+            }),
+        );
+        let shown = screen(&mut app, 120, 40);
+        assert!(shown.contains(&format!("Ledger {why}")), "{shown}");
+        let zs = |text: &str| text.chars().filter(|&c| c == 'z').count();
+        assert_eq!(zs(&shown), zs(&path), "{shown}");
+        assert!(shown.contains("Esc close"), "{shown}");
+    }
+}
+
+/// The person's entry at priority 12, whose revert is T1 (the ledger's
+/// light `y`), and one at 8, whose revert is T2 and needs an armed session.
+pub(super) fn light_and_heavy() -> (Entry, Entry) {
+    let mut light = entry("this-run");
+    (light.id, light.seq, light.priority) = (2, 2, Some(12));
+    (light, entry("this-run"))
+}
+
+/// The dialog shown, if any.
+pub(super) fn shown_modal(app: &App) -> Option<Modal> {
+    match &app.overlay {
+        Overlay::Safety(modal) => Some((**modal).clone()),
+        _ => None,
+    }
+}
+
+/// An armed session's exit guard, then its revert-all of `entries`: the
+/// worker asked when each is light (through the light `y`'s dialog, drawn
+/// first), else the first device's dialog. Returns the request sent, if
+/// one was.
+pub(super) fn revert_on_the_way_out(app: &mut App, entries: Vec<Entry>) -> Option<u64> {
+    ready(app, true, entries);
+    worker(app, WorkerEvent::Safety(SafetyEvent::Armed { minutes: 10 }));
+    press_with(app, KeyCode::Char('c'), KeyModifiers::CONTROL);
+    press_with(app, KeyCode::Char('c'), KeyModifiers::CONTROL);
+    assert!(matches!(shown_modal(app), Some(Modal::ExitGuard(_))));
+    let mut commands = press(app, KeyCode::Char('r'));
+    if let Some(Modal::Ledger { confirm: true, .. }) = shown_modal(app) {
+        advance(app, CONFIRM_GUARD);
+        commands = press(app, KeyCode::Char('y'));
+    }
+    match commands.as_slice() {
+        [Command::Safety(SafetyCommand::Revert { req, .. })] => Some(*req),
+        [] => None,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A revert-all of `entries` from the ledger: the dialog it leaves, once
+/// the worker has answered when one was sent, and whether the TUI quit.
+fn later_revert_all(app: &mut App, entries: Vec<Entry>) -> (Option<Modal>, bool) {
+    ready(app, true, entries);
+    press(app, KeyCode::Char('u'));
+    let mut commands = press(app, KeyCode::Char('R'));
+    if let Some(Modal::Ledger { confirm: true, .. }) = shown_modal(app) {
+        advance(app, CONFIRM_GUARD);
+        commands = press(app, KeyCode::Char('y'));
+    }
+    if let [Command::Safety(SafetyCommand::Revert { req, .. })] = commands.as_slice() {
+        let (req, failed, left) = (*req, 0, Vec::new());
+        worker(
+            app,
+            WorkerEvent::Safety(SafetyEvent::Reverted { req, failed, left }),
+        );
+    }
+    (shown_modal(app), app.quit)
+}
+
+/// A revert-all the exit guard started ends with its session (#2988):
+/// once a new session clears its dialog (its confirmation, or its wait
+/// after the link dropped), a light revert-all doesn't quit, and one that
+/// needs an armed session opens the ledger's dialog, not the exit guard.
+#[test]
+fn a_revert_from_the_exit_guard_ends_with_its_session() {
+    use crate::tui::app::safety::revert::REVERT_ARM_HINT;
+    let (light, heavy) = light_and_heavy();
+    for (on_the_way_out, dropped) in [(&heavy, false), (&light, true)] {
+        let later = [(&light, false), (&heavy, true)];
+        for (then, needs_arming) in later {
+            let mut app = connected_app();
+            let sent = revert_on_the_way_out(&mut app, vec![on_the_way_out.clone()]);
+            assert_eq!(sent.is_some(), dropped, "a wait, or a confirmation");
+            let generation = app.generation;
+            if dropped {
+                worker(&mut app, WorkerEvent::Disconnected { generation });
+            }
+            let generation = generation + 1;
+            worker(&mut app, WorkerEvent::SessionStarted { generation });
+            assert_eq!(app.overlay, Overlay::None);
+            let local = "10.0.0.1:47808".into();
+            worker(&mut app, WorkerEvent::Connected { local });
+            let (shown, quit) = later_revert_all(&mut app, vec![then.clone()]);
+            assert!(!quit, "dropped {dropped}, needs arming {needs_arming}");
+            let notice = match needs_arming {
+                true => REVERT_ARM_HINT.to_string(),
+                false => "Reverted; 0 change(s) left.".to_string(),
+            };
+            let confirm = false;
+            let ledger = Modal::Ledger {
+                notice: Some(notice),
+                confirm,
+            };
+            assert_eq!(shown, Some(ledger), "dropped {dropped}");
+        }
+    }
+}
+
+/// Declining the exit guard's revert after the link dropped closes the
+/// dialog: the session it was for has ended, so it doesn't go back to the
+/// guard (#2988).
+#[test]
+fn declining_the_exit_guards_revert_after_a_disconnect_closes_it() {
+    let (_, heavy) = light_and_heavy();
+    let mut app = connected_app();
+    assert_eq!(revert_on_the_way_out(&mut app, vec![heavy]), None);
+    let generation = app.generation;
+    worker(&mut app, WorkerEvent::Disconnected { generation });
+    assert!(matches!(shown_modal(&app), Some(Modal::Confirm { .. })));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(shown_modal(&app), None);
+}
+
+/// Closing the wait for the exit guard's revert ends the quit with it: its
+/// answer is dropped, and a later light revert-all doesn't quit (#2988).
+#[test]
+fn closing_the_wait_for_the_exit_guards_revert_ends_the_quit() {
+    let (light, _) = light_and_heavy();
+    let mut app = connected_app();
+    let req = revert_on_the_way_out(&mut app, vec![light.clone()]).unwrap();
+    press(&mut app, KeyCode::Esc);
+    let (failed, left) = (0, Vec::new());
+    worker(
+        &mut app,
+        WorkerEvent::Safety(SafetyEvent::Reverted { req, failed, left }),
+    );
+    assert!(!app.quit);
+    let (_, quit) = later_revert_all(&mut app, vec![light]);
+    assert!(!quit);
 }

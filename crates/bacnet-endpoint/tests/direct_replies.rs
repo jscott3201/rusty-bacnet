@@ -4,14 +4,16 @@
 mod support;
 use bacnet_client::client::{BACnetClient, ClientConfig};
 use bacnet_encoding::apdu::Apdu;
-use bacnet_endpoint::session::{EndpointSession, SessionConfig, SessionRole};
+use bacnet_endpoint::{Node, read_only_server};
+use bacnet_test_support::{bounded_for, spin_until_for};
+use bacnet_transport::link::Prebuilt;
 use support::*;
 
 #[tokio::test]
 async fn standalone_client_replies_on_original_tls_socket() {
     let ca = TestCa::new();
     let (mut f, port) = Fixture::new(&ca).await;
-    let mut client = BACnetClient::start(ClientConfig::default(), port)
+    let client = BACnetClient::start(ClientConfig::default(), port)
         .await
         .unwrap();
     let mut peer = f.peer(ca.tls("A"), None).await;
@@ -26,16 +28,19 @@ async fn standalone_client_replies_on_original_tls_socket() {
 async fn shared_endpoint_replies_on_original_tls_socket() {
     let ca = TestCa::new();
     let (mut f, port) = Fixture::new(&ca).await;
-    let mut session = EndpointSession::new(port, SessionRole::Both, SessionConfig::default())
-        .unwrap()
+    let mut node = Node::builder(Prebuilt::new(port))
         .device(node())
-        .with_database(database("original"));
-    session.start().await.unwrap();
+        .database(database("original"))
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
+    node.start().await.unwrap();
     let mut peer = f.peer(ca.tls("A"), None).await;
     let admitted = f.capture(&mut peer, &read_name(8), None).await;
     f.feed(admitted).await;
     assert!(matches!(f.response(&peer).await.1, Apdu::ComplexAck(a) if a.invoke_id == 8));
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     f.listener.stop().await;
 }
 

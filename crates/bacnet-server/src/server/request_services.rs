@@ -1,5 +1,7 @@
 //! Owned handle bundles the request dispatch path passes around.
 use super::*;
+#[cfg(test)]
+use bacnet_objects::host::{ScPortChangeSteps, ScPortStartup};
 
 /// The server handles a confirmed-request task owns: object database,
 /// network, COV state, segmented-send state, notification and DCC state, the
@@ -24,6 +26,8 @@ pub(super) struct RequestServices<T: TransportPort + 'static> {
     pub(super) confirmed_event_repeats: Arc<super::event_forwarding_repeats::ConfirmedEventRepeats>,
     pub(super) received_event_log: Arc<super::received_event_log::ReceivedEventLog>,
     pub(super) mutation_decisions: Arc<crate::mutation::MutationDecisions>,
+    /// The gate on changes to the server's BACnet/SC ports (#2852).
+    pub(super) sc_ports: Arc<super::sc_port_gate::ScPortGate>,
     /// The server's throttles on warnings a peer can set off.
     pub(super) warnings: Arc<InboundWarnings>,
     pub(super) config: Arc<ServerConfig>,
@@ -32,7 +36,11 @@ pub(super) struct RequestServices<T: TransportPort + 'static> {
     pub(super) execution: crate::device_view::DeviceExecution,
     /// On a node's seat, where a segmented request the server reassembled
     /// goes when the node's client hears a copy of it (#2743).
-    pub(super) client_copies: Option<bacnet_endpoint_core::seat::ClientCopies>,
+    pub(super) client_copies: Option<bacnet_endpoint_core::host::ClientCopies>,
+    /// On a node's seat, told of each ReinitializeDevice the server
+    /// accepts, after its own Audit record and under the same database
+    /// guard: the node's source Audit records it too (#2617).
+    pub(super) accepted_reinitialize: Option<super::reinitialize::ReinitializeAudit>,
 }
 
 /// The server's throttles on warnings a peer can set off once per packet
@@ -68,10 +76,12 @@ impl<T: TransportPort + 'static> Clone for RequestServices<T> {
             confirmed_event_repeats: Arc::clone(&self.confirmed_event_repeats),
             received_event_log: Arc::clone(&self.received_event_log),
             mutation_decisions: Arc::clone(&self.mutation_decisions),
+            sc_ports: Arc::clone(&self.sc_ports),
             warnings: Arc::clone(&self.warnings),
             config: Arc::clone(&self.config),
             execution: self.execution,
             client_copies: self.client_copies.clone(),
+            accepted_reinitialize: self.accepted_reinitialize.clone(),
         }
     }
 }
@@ -236,9 +246,11 @@ impl<T: TransportPort + 'static> RequestServices<T> {
             confirmed_event_repeats: Arc::default(),
             received_event_log: Arc::default(),
             mutation_decisions: Arc::new(crate::mutation::MutationDecisions::default()),
+            sc_ports: Arc::default(),
             warnings: Arc::default(),
             execution: crate::device_view::DeviceExecution::server(false, &config.time_sync_policy),
             client_copies: None,
+            accepted_reinitialize: None,
             config,
         }
     }
@@ -306,6 +318,39 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         Arc::make_mut(&mut self.config)
     }
 
+    /// Take the database's BACnet/SC ports for this server again, as start
+    /// takes them, by the config as it stands: for a test that sets the
+    /// ports up once the server runs.
+    pub(super) async fn own_sc_ports_for_test(&mut self) {
+        let activation = self.config.sc_port_activation(Some(Ok(())));
+        let mut db = self.db.write().await;
+        let started = super::sc_port_start::StartedScPorts {
+            owner: db.own_sc_ports(activation.activates()),
+            activation,
+            saves: Arc::default(),
+        };
+        self.sc_ports = Arc::new(super::sc_port_gate::ScPortGate::new(started, &db));
+    }
+
+    /// Run the start's step for the BACnet/SC ports again on this running
+    /// server, as a start runs it, but with the guards a running server
+    /// needs: the ports copied under a read guard, loaded, checked and
+    /// probed with none, put in force under the write guard. For a test
+    /// that sets the ports up once the server runs, at a claim a start
+    /// refuses on an SC link.
+    pub(super) async fn start_sc_ports_for_test(&mut self) -> Result<(), Error> {
+        let ports = self.db.read().await.sc_ports_at_start();
+        let prepared = super::sc_port_start::prepare(ports, &self.config).await?;
+        let mut db = self.db.write().await;
+        let (started, reconnects) = prepared.install(&mut db)?;
+        self.sc_ports = Arc::new(super::sc_port_gate::ScPortGate::new(started, &db));
+        drop(db);
+        for reconnect in reconnects {
+            reconnect.run();
+        }
+        Ok(())
+    }
+
     /// The retained server's own confirmed-request handles.
     pub(super) fn test_services(&self) -> RequestServices<T> {
         RequestServices {
@@ -327,10 +372,12 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             confirmed_event_repeats: Arc::default(),
             received_event_log: Arc::default(),
             mutation_decisions: Arc::clone(&self.mutation_decisions),
+            sc_ports: Arc::clone(&self.sc_ports),
             warnings: Arc::default(),
             config: Arc::clone(&self.config),
             execution: self.execution,
             client_copies: None,
+            accepted_reinitialize: None,
         }
     }
 

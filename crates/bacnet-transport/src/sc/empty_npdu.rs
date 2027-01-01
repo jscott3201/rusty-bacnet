@@ -29,7 +29,7 @@ pub(super) async fn reject<W: WebSocketPort>(
         );
         let mut buf = BytesMut::new();
         encode_sc_message(&mut buf, &nak);
-        if let Err(e) = budget.send(ws, &buf).await? {
+        if let Err(e) = budget.send(ws, buf.freeze()).await? {
             warn!("BACnet/SC missing NPDU payload NAK send error: {}", e);
         }
     }

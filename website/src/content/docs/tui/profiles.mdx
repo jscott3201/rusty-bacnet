@@ -27,12 +27,12 @@ In the list, Up and Down (or Tab and Shift-Tab) choose, Enter previews, `r` relo
 
 ![The new B/IP profile form with its fields and their defaults.](../../../assets/tui/profiles-new-bip.webp)
 
-Tab and Shift-Tab (or Up and Down) move between fields, Backspace erases, and Enter saves without connecting. Esc discards the draft. A failed save keeps the draft and shows why; a new profile never overwrites an existing name.
+Tab and Shift-Tab (or Up and Down) move between fields, Backspace erases, and Enter saves without connecting. Esc discards the draft. A failed save keeps the draft and shows why; a new profile never overwrites an existing name. When the fields don't all fit, as the BACnet/SC ones don't at 80 by 24, the list scrolls to keep the field you are on in view, the border counts the fields above and below (`↑ 2 more`), and the title, the keys, the field's help and the error line stay on screen.
 
 | Transport | Fields |
 |---|---|
 | B/IP | Name, interface, UDP port, broadcast address, APDU timeout, pacing, BBMD, TTL, renewal, multicast group, group TTL, writes, dangerous |
-| BACnet/SC | Name, hub URL, failover hub URL, CA, certificate and key files, VMAC, device UUID, timeout, pacing, connect timeout, reconnect (on or off), writes, dangerous |
+| BACnet/SC | Name, hub URL, failover hub URL, CA, certificate and key files, VMAC, device UUID, timeout, pacing, connect timeout, reconnect (on or off), key exchange, chain limit, auth policy, name check, hub key pins, writes, dangerous |
 | MS/TP | Name, serial port, MAC (0 to 127), baud, Max_Master, Max_Info_Frames, timeout, pacing, writes, dangerous |
 
 Some fields change the mode as well as a value:
@@ -84,13 +84,16 @@ Each profile has a `[safety]` table:
 
 ### The MCP table
 
-A profile may also hold an `[mcp]` table for `bacnet mcp serve`, the [MCP server for AI agent hosts](/rusty-bacnet/guides/ai-agents/), which connects through the same profiles. It limits the networks and devices an agent may reach, how fast it may send, whether it may send a broad Who-Is, and whether it is offered writes. The TUI keeps the table when it saves the profile but doesn't use it, and its `writes` and `dangerous` settings don't apply to the server. The server needs its own first-use authorization, `bacnet mcp authorize --profile NAME`, which is recorded in the table and cleared when the table widens what an agent may reach. [Use rusty-bacnet with AI agents](/rusty-bacnet/guides/ai-agents/#authorize-a-profile) shows an example table and links the reference that lists every key, its default and its limits.
+A profile may also hold an `[mcp]` table for `bacnet mcp serve`, the [MCP server for AI agent hosts](/rusty-bacnet/guides/ai-agents/), which connects through the same profiles. It limits the networks and devices an agent may reach, how fast it may send, whether it may send a broad Who-Is, and whether it is offered writes. The TUI keeps the table when it saves the profile. `writes = "never"` in `[safety]` applies to the server too: it refuses a profile that says so and also offers an agent writes (`mcp_writes = "elicit"`). `dangerous` doesn't: an agent never writes at priority 6. The server needs its own first-use authorization, `bacnet mcp authorize --profile NAME`, which is recorded in the table and cleared when the table widens what an agent may reach. [Use rusty-bacnet with AI agents](/rusty-bacnet/guides/ai-agents/#authorize-a-profile) shows an example table and links the reference that lists every key, its default and its limits.
 
 ## Connect, disconnect and reconnect
 
 - `c` connects, or reconnects after a disconnect. A profile session shows its preview again first.
 - `x` disconnects, or cancels a connection that is still being made. The TUI waits for the transport to be released before you can load or edit another profile.
 - A failed connection stays on screen with the reason, so you can fix the settings (`p`) and retry (`c`).
+- One front end at a time connects on a profile: a TUI session, `bacnet mcp serve`, or a one-shot `bacnet write` or `writem`, since each builds the profile's own transport. While another has the profile, the session doesn't connect, and the reason names it and its process ID, such as `bacnet mcp serve (pid 4242)`; on Windows, which can't read the lock file another process holds, it says only that another bacnet process has the profile. Retry (`c`) once it ends. A connected session has the profile in turn until you disconnect, idle or not: a second TUI on it doesn't connect, `bacnet mcp serve` doesn't start, and a one-shot write is refused (`workspace-locked`).
+- To watch an AI agent's work beside the TUI, give the TUI a profile of its own, with its own port, VMAC and Device UUID, or attach the agent to the TUI with `bacnet mcp connect` (see [Use rusty-bacnet with AI agents](/rusty-bacnet/guides/ai-agents/)).
+- A passive session takes no such hold: it sends nothing, so it can't clash with a write or a server over the profile's address or identity. It is B/IP only, though, and listens on the profile's own port, so beside a one-shot write or `bacnet mcp serve` on the same profile both must share that port (`share_port = true` in the profile). Without that, whichever starts second fails when it binds the port, saying the address is in use rather than naming a process. With it, the passive session sees the broadcasts and only the unicasts that reach its own socket.
 
 Disconnecting stops the local foreign-device renewals. The BBMD's entry for you is not removed at once; it expires after its TTL and grace period (Annex J.5.2).
 

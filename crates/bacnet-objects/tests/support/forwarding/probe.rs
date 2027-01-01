@@ -13,10 +13,8 @@ use super::fixtures::{METADATA, address, noon, oid, property_error};
 use bacnet_objects::access_control::{AccessEventReport, CommittedAccessEvent};
 use bacnet_objects::analog::AnalogValueObject;
 use bacnet_objects::audit::{
-    AuditLogObject, AuditLogPersistence, AuditLogSnapshot, AuditReporterAuthority,
-    AuditReporterObject, ObjectAuditPolicy,
+    AuditLogObject, AuditReporterAuthority, AuditReporterObject, ObjectAuditPolicy,
 };
-use bacnet_objects::command::{CommandRun, RunPlan, WriteFailure};
 use bacnet_objects::command_source::CommandOrigin;
 use bacnet_objects::device::{DeviceAuthority, DeviceConfig, DeviceObject};
 use bacnet_objects::durable::DurableWrites;
@@ -25,14 +23,18 @@ use bacnet_objects::event::{
     EventTransitionCommitError, TransitionOutcome,
 };
 use bacnet_objects::file::{FileConfiguration, FileObject, FileStorage};
+use bacnet_objects::host::{
+    AccessEvents, AuditLogForwarding, AuditPolicy, CalendarState, CommandRunner, EnrollmentEval,
+    StagingSource,
+};
+use bacnet_objects::host::{CommandRun, RunPlan, StagingWritePlan, WriteFailure};
+use bacnet_objects::log_persistence::{LockPolicy, MemoryLogFiles, MemoryLogStorage};
 use bacnet_objects::log_reporting::BufferReadyReport;
 use bacnet_objects::property_metadata::PropertyMetadata;
-use bacnet_objects::staging::StagingWritePlan;
 use bacnet_objects::traits::{
-    AccessEvents, AuditLog, AuditPolicy, BACnetObject, CalendarState, Clocks, CommandRunner,
-    CovReportedProperty, CovReporting, EnrollmentEval, EventReporting, LifeSafety,
-    LifeSafetyOperationEffect, LifeSafetyOperationOutcome, LocalInput, LocalInputValue, LogBuffer,
-    ReliabilityEval, ScheduleRunner, StagingSource, Timed,
+    AuditLog, BACnetObject, ClaimToken, Clocks, CovReportedProperty, CovReporting, EventReporting,
+    LifeSafety, LifeSafetyOperationEffect, LifeSafetyOperationOutcome, LocalInput, LocalInputValue,
+    LogBuffer, ReliabilityEval, ScheduleRunner, Timed,
 };
 use bacnet_objects::trend::TrendLogObject;
 use bacnet_types::calendar::SpecificDate;
@@ -43,6 +45,7 @@ use bacnet_types::enums::{
 };
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier, PropertyValue, Time};
+use bacnet_types::protocol_revision::{ProtocolRevision, RevisionError};
 
 #[path = "access_batch.rs"]
 mod access_batch;
@@ -66,17 +69,6 @@ pub fn take(log: &CallLog) -> Vec<String> {
     std::mem::take(&mut *log.lock().unwrap())
 }
 
-struct NoPersistence;
-
-impl AuditLogPersistence for NoPersistence {
-    fn load(&self, _: ObjectIdentifier) -> Result<Option<AuditLogSnapshot>, Error> {
-        Ok(None)
-    }
-    fn commit(&self, _: &AuditLogSnapshot) -> Result<(), Error> {
-        Ok(())
-    }
-}
-
 /// Answers every method of the trait, none the way its default would. The
 /// capability hooks lend out objects the probe owns, so an adapter has to
 /// hand out the probe's own and not a copy.
@@ -93,8 +85,14 @@ pub struct Probe {
 
 impl Probe {
     pub fn new(object_type: ObjectType, log: CallLog) -> Self {
-        let mut audit_log =
-            AuditLogObject::new(3, "Probe log", 4, Arc::new(NoPersistence)).unwrap();
+        let mut audit_log = AuditLogObject::new(
+            3,
+            "Probe log",
+            4,
+            Arc::new(MemoryLogStorage::new(MemoryLogFiles::new())),
+            LockPolicy::Require,
+        )
+        .unwrap();
         audit_log.set_member_of(Some(BACnetDeviceObjectReference {
             device_identifier: None,
             object_identifier: oid(ObjectType::AUDIT_LOG, 9),
@@ -132,9 +130,9 @@ impl Probe {
 }
 
 impl BACnetObject for Probe {
-    fn device_authority_internal(&mut self) -> Option<DeviceAuthority<'_>> {
-        self.called("device_authority_internal", ());
-        self.device.device_authority_internal()
+    fn device_authority(&mut self) -> Option<DeviceAuthority<'_>> {
+        self.called("device_authority", ());
+        self.device.device_authority()
     }
     fn audit_policy(&self) -> Option<&dyn AuditPolicy> {
         self.called("audit_policy", ());
@@ -194,6 +192,28 @@ impl BACnetObject for Probe {
     fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]> {
         self.called("property_metadata", ());
         Cow::Borrowed(&METADATA)
+    }
+    fn check_claim(&self, claimed: ProtocolRevision) -> Result<(), RevisionError> {
+        self.called("check_claim", (claimed,));
+        // Unlike the default, which takes every claim.
+        Err(RevisionError::ChannelValue {
+            object: self.oid,
+            claimed,
+            needs: ProtocolRevision::R24,
+        })
+    }
+    fn tell_claim(
+        &mut self,
+        claimed: ProtocolRevision,
+        _: &ClaimToken,
+    ) -> Result<(), RevisionError> {
+        self.called("tell_claim", (claimed,));
+        // Unlike the default, which takes every claim.
+        Err(RevisionError::ChannelValue {
+            object: self.oid,
+            claimed,
+            needs: ProtocolRevision::HIGHEST,
+        })
     }
     fn timed(&mut self) -> Option<&mut dyn Timed> {
         self.called("timed", ());
@@ -268,9 +288,18 @@ impl BACnetObject for Probe {
         self.called("audit_log_mut", ());
         Some(self)
     }
+    fn audit_log_forwarding(&self) -> Option<Arc<AuditLogForwarding>> {
+        self.called("audit_log_forwarding", ());
+        self.audit_log.audit_log_forwarding()
+    }
     fn durable_writes(&mut self) -> Option<&mut dyn DurableWrites> {
         self.called("durable_writes", ());
         self.audit_log.durable_writes()
+    }
+    fn holds_storage_lock(&self) -> bool {
+        self.called("holds_storage_lock", ());
+        // Not the default's answer.
+        true
     }
     fn file_configuration(&self) -> Option<&dyn FileConfiguration> {
         self.called("file_configuration", ());

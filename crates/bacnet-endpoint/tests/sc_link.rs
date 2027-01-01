@@ -1,4 +1,4 @@
-//! An endpoint session's BACnet/SC link through hub loss, failover, primary
+//! An endpoint node's BACnet/SC link through hub loss, failover, primary
 //! restore, redial and stop, against real in-process hubs, beside a client on
 //! the same hubs (#1946). Every test name starts with `sc_`, so
 //! `cargo nextest run -p bacnet-endpoint --features sc-tls -E 'test(/sc/)'`
@@ -10,17 +10,20 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bacnet_client::client::BACnetClient;
-use bacnet_endpoint::identity::DeviceIdentity;
-use bacnet_endpoint::sc::ScEndpointBuilder;
-use bacnet_endpoint::session::EndpointSession;
+use bacnet_endpoint::identity::{DeviceIdentity, NetworkPortEntry};
+use bacnet_endpoint::{Node, NodeBuilder, RequestSettings, read_only_server};
 use bacnet_test_pki::{Ca, Leaf, Spec};
+use bacnet_test_support::{bounded_for, wait_until_for};
+use bacnet_transport::link::{ScHubLink, ScSocketLink};
 use bacnet_transport::sc::{
     ScActiveHub, ScConnectError, ScConnectionState, ScDisconnectCause, ScEvent, ScHubDialer,
     ScLinkMonitor, ScLinkStatus, ScReconnectConfig, ScTransport, ScWebSocketErrorKind,
 };
 use bacnet_transport::sc_hub::{ScHub, ScHubTlsConfig};
 use bacnet_transport::sc_tls::{ScNodeTlsConfig, TlsWebSocket};
-use bacnet_types::enums::{ObjectType, PropertyIdentifier, Segmentation, ServiceSupported};
+use bacnet_types::enums::{
+    NetworkType, ObjectType, PropertyIdentifier, Segmentation, ServiceSupported,
+};
 use bacnet_types::primitives::ObjectIdentifier;
 use rustls::pki_types::CertificateDer;
 use tokio::sync::broadcast;
@@ -37,7 +40,7 @@ const WAIT: Duration = Duration::from_secs(30);
 /// runner once timed out in the upgrade of the first, real connection.
 const CONNECT_LIMIT_MS: u64 = 1_500;
 
-type Session = EndpointSession<ScTransport<TlsWebSocket>>;
+type ScNode = Node<ScTransport<TlsWebSocket>>;
 type Link = (ScConnectionState, Option<ScActiveHub>, Option<[u8; 6]>);
 
 struct Pki {
@@ -115,23 +118,32 @@ fn reconnect(max_retries: u32) -> ScReconnectConfig {
     }
 }
 
-/// An unstarted session for `vmac`, connected through `hubs`.
+/// An unstarted node for `vmac` with the read-only server, through `hubs`.
 async fn endpoint(
     hubs: ScHubDialer,
     vmac: [u8; 6],
     reconnect: Option<ScReconnectConfig>,
-) -> Session {
-    let mut builder = ScEndpointBuilder::new(vmac, uuid(vmac)).device(identity(vmac));
+) -> ScNode {
+    let mut link = ScHubLink::new(hubs, vmac, uuid(vmac));
     if let Some(config) = reconnect {
-        builder = builder.reconnect(config);
+        link = link.reconnect(config);
     }
-    builder.connect_hub_session(hubs).await.unwrap()
+    Node::builder(link)
+        .device(identity(vmac))
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap()
+}
+
+/// The link handles' monitor of `node`'s SC link.
+fn monitor(node: &ScNode) -> ScLinkMonitor {
+    node.link().sc.clone().expect("an SC link")
 }
 
 async fn recv(events: &mut broadcast::Receiver<ScEvent>) -> ScEvent {
-    tokio::time::timeout(WAIT, events.recv())
+    bounded_for(WAIT, events.recv())
         .await
-        .expect("no event in time")
         .expect("event stream ended or lagged")
 }
 
@@ -141,7 +153,7 @@ async fn until_event(
     seen: &mut Vec<ScEvent>,
     wanted: impl Fn(&ScEvent) -> bool,
 ) {
-    tokio::time::timeout(WAIT, async {
+    bounded_for(WAIT, async {
         loop {
             let event = events.recv().await.expect("event stream ended or lagged");
             seen.push(event.clone());
@@ -150,8 +162,7 @@ async fn until_event(
             }
         }
     })
-    .await
-    .unwrap_or_else(|_| panic!("event not seen in time; saw {seen:?}"));
+    .await;
 }
 
 fn is_connected(event: &ScEvent, hub: ScActiveHub, vmac: [u8; 6]) -> bool {
@@ -165,12 +176,11 @@ fn link(status: ScLinkStatus) -> Link {
 /// The client reads the endpoint's Device: the server role answers.
 async fn read_device(client: &BACnetClient<ScTransport<TlsWebSocket>>, vmac: [u8; 6]) {
     let device = ObjectIdentifier::new(ObjectType::DEVICE, instance(vmac)).unwrap();
-    let ack = tokio::time::timeout(
+    let ack = bounded_for(
         WAIT,
         client.read_property(&vmac, device, PropertyIdentifier::OBJECT_NAME, None),
     )
     .await
-    .expect("read hung")
     .expect("the endpoint answers");
     assert_eq!(ack.object_identifier, device);
 }
@@ -184,16 +194,16 @@ async fn sc_failover_and_primary_restore_read_as_the_clients_do() {
     let hubs = ScHubDialer::new(&url(&primary), pki.node.clone()).failover_url(&url(&failover));
 
     let endpoint_vmac = [0x02, 0, 0, 0, 0, 0x31];
-    let mut session = endpoint(hubs, endpoint_vmac, Some(reconnect(1))).await;
-    let monitor = session.sc_link().expect("an SC session has a link monitor");
+    let mut node = endpoint(hubs, endpoint_vmac, Some(reconnect(1))).await;
+    let monitor = monitor(&node);
     assert_eq!(
         link(monitor.connection_status()),
         (ScConnectionState::Disconnected, None, None)
     );
     // Subscribed before start, so it holds the first connect.
     let mut events = monitor.connection_events();
-    session.start().await.unwrap();
-    let (mut client, mut client_events) = BACnetClient::sc_builder()
+    node.start().await.unwrap();
+    let (client, mut client_events) = BACnetClient::sc_builder()
         .hub_url(&url(&primary))
         .failover_hub_url(&url(&failover))
         .reconnect(reconnect(1))
@@ -222,6 +232,19 @@ async fn sc_failover_and_primary_restore_read_as_the_clients_do() {
     assert_eq!(link(monitor.connection_status()), on_primary);
     assert_eq!(link(client.transport().connection_status()), on_primary);
     read_device(&client, endpoint_vmac).await;
+    // The node published its SC port (#2852): MAC_Address is the VMAC
+    // the link connected with, an octet string of six.
+    let port = ObjectIdentifier::new(ObjectType::NETWORK_PORT, 2).unwrap();
+    let mac = bounded_for(
+        WAIT,
+        client.read_property(&endpoint_vmac, port, PropertyIdentifier::MAC_ADDRESS, None),
+    )
+    .await
+    .expect("the endpoint answers");
+    assert_eq!(
+        mac.property_value,
+        [&[0x65, 6][..], &endpoint_vmac].concat()
+    );
 
     primary.stop().await;
     for (events, seen) in [
@@ -287,14 +310,14 @@ async fn sc_failover_and_primary_restore_read_as_the_clients_do() {
         assert_eq!(restored + 2, seen.len());
     }
 
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     client.stop().await.unwrap();
     primary.stop().await;
     failover.stop().await;
 }
 
 /// A primary that accepts TCP and never answers TLS is given up on within the
-/// connect timeout, and the session starts on the failover hub.
+/// connect timeout, and the node starts on the failover hub.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sc_a_stalled_primary_times_out_and_starts_on_the_failover_hub() {
     let pki = Pki::new();
@@ -312,14 +335,12 @@ async fn sc_a_stalled_primary_times_out_and_starts_on_the_failover_hub() {
         .connect_timeout_ms(CONNECT_LIMIT_MS);
     let started = Instant::now();
     let vmac = [0x02, 0, 0, 0, 0, 0x34];
-    let mut session = tokio::time::timeout(WAIT, endpoint(hubs, vmac, Some(reconnect(1))))
-        .await
-        .expect("connect_hub_session must not hang on a stalled primary");
+    let mut node = bounded_for(WAIT, endpoint(hubs, vmac, Some(reconnect(1)))).await;
     // Well under the OS connect timeout; the bound is the connect limit plus load.
     assert!(started.elapsed() < Duration::from_secs(20));
-    let monitor = session.sc_link().unwrap();
+    let monitor = monitor(&node);
     let mut events = monitor.connection_events();
-    session.start().await.unwrap();
+    node.start().await.unwrap();
     let first = recv(&mut events).await;
     assert!(
         is_connected(&first, ScActiveHub::Failover, FAILOVER_VMAC),
@@ -333,23 +354,23 @@ async fn sc_a_stalled_primary_times_out_and_starts_on_the_failover_hub() {
             Some(FAILOVER_VMAC)
         )
     );
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     failover.stop().await;
     holder.abort();
 }
 
 /// After the hub drops, each redial is bounded by the connect timeout, and
-/// the session reconnects once the hub is back.
+/// the node reconnects once the hub is back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sc_a_dropped_hub_is_redialled_within_the_connect_timeout() {
     let pki = Pki::new();
     let mut hub = pki.hub(0, "127.0.0.1:0", PRIMARY_VMAC).await.unwrap();
     let addr = hub.local_addr().unwrap();
     let hubs = ScHubDialer::new(&url(&hub), pki.node.clone()).connect_timeout_ms(CONNECT_LIMIT_MS);
-    let mut session = endpoint(hubs, [0x02, 0, 0, 0, 0, 0x33], Some(reconnect(50))).await;
-    let monitor = session.sc_link().unwrap();
+    let mut node = endpoint(hubs, [0x02, 0, 0, 0, 0, 0x33], Some(reconnect(50))).await;
+    let monitor = monitor(&node);
     let mut events = monitor.connection_events();
-    session.start().await.unwrap();
+    node.start().await.unwrap();
     let mut seen = Vec::new();
     until_event(&mut events, &mut seen, |e| {
         is_connected(e, ScActiveHub::Primary, PRIMARY_VMAC)
@@ -374,7 +395,7 @@ async fn sc_a_dropped_hub_is_redialled_within_the_connect_timeout() {
             held.push(socket);
         }
     });
-    let stalled_for = tokio::time::timeout(WAIT, async {
+    let stalled_for = bounded_for(WAIT, async {
         let mut attempt_at = None;
         loop {
             let event = events.recv().await.expect("event stream ended or lagged");
@@ -390,8 +411,7 @@ async fn sc_a_dropped_hub_is_redialled_within_the_connect_timeout() {
             }
         }
     })
-    .await
-    .unwrap_or_else(|_| panic!("no dial timeout in time; saw {seen:?}"));
+    .await;
     // The configured limit, not the 10 s default.
     assert!(
         (Duration::from_millis(CONNECT_LIMIT_MS - 50)..Duration::from_secs(6))
@@ -414,7 +434,7 @@ async fn sc_a_dropped_hub_is_redialled_within_the_connect_timeout() {
             Some(PRIMARY_VMAC)
         )
     );
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     hub.stop().await;
 }
 
@@ -428,27 +448,29 @@ async fn sc_without_reconnect_a_lost_hub_stays_lost() {
     let ws = TlsWebSocket::connect(&url(&hub), pki.node.clone())
         .await
         .unwrap();
-    let dialled = ScEndpointBuilder::new(dialled_vmac, uuid(dialled_vmac))
+    let dialled = Node::builder(ScSocketLink::new(ws, dialled_vmac, uuid(dialled_vmac)))
         .device(identity(dialled_vmac))
-        .build_hub_session(ws)
+        .server(read_only_server())
+        .build()
+        .await
         .unwrap();
     let hubs = ScHubDialer::new(&url(&hub), pki.node.clone());
     let connected = endpoint(hubs, [0x02, 0, 0, 0, 0, 0x37], None).await;
-    let mut sessions = Vec::new();
-    for mut session in [dialled, connected] {
-        let monitor = session.sc_link().unwrap();
+    let mut nodes = Vec::new();
+    for mut node in [dialled, connected] {
+        let monitor = monitor(&node);
         let mut events = monitor.connection_events();
-        session.start().await.unwrap();
+        node.start().await.unwrap();
         let first = recv(&mut events).await;
         assert!(
             is_connected(&first, ScActiveHub::Primary, PRIMARY_VMAC),
             "{first:?}"
         );
-        sessions.push((session, monitor, events));
+        nodes.push((node, monitor, events));
     }
 
     hub.stop().await;
-    for (_, monitor, events) in &mut sessions {
+    for (_, monitor, events) in &mut nodes {
         let lost = recv(events).await;
         assert!(
             matches!(
@@ -468,8 +490,8 @@ async fn sc_without_reconnect_a_lost_hub_stays_lost() {
         assert_eq!(status.state, ScConnectionState::Disconnected);
         assert_eq!(status.hub_vmac, None);
     }
-    for (mut session, _, _) in sessions {
-        let _ = session.stop().await;
+    for (mut node, _, _) in nodes {
+        let _ = node.stop().await;
     }
 }
 
@@ -477,21 +499,29 @@ async fn sc_without_reconnect_a_lost_hub_stays_lost() {
 async fn sc_hub_settings_are_checked_before_any_dial() {
     let pki = Pki::new();
     let vmac = [0x02, 0, 0, 0, 0, 0x35];
-    let builder = || ScEndpointBuilder::new(vmac, uuid(vmac));
     // Port 1 refuses: a dial would fail with a different error.
     let hubs = || ScHubDialer::new("wss://localhost:1", pki.node.clone());
-    let error = builder()
-        .connect_hub_session(hubs().failover_url("wss://localhost:2"))
-        .await
-        .err()
-        .expect("a failover hub needs reconnect");
+    let link = |hubs: ScHubDialer| ScHubLink::new(hubs, vmac, uuid(vmac));
+    let refused = async |node: NodeBuilder<ScHubLink>, what: &str| {
+        node.build().await.err().unwrap_or_else(|| panic!("{what}"))
+    };
+    let silent = |link: ScHubLink| Node::builder(link).silent_client();
+    let serving = |link: ScHubLink, identity: DeviceIdentity| {
+        Node::builder(link)
+            .device(identity)
+            .server(read_only_server())
+    };
+    let error = refused(
+        silent(link(hubs().failover_url("wss://localhost:2"))),
+        "a failover hub needs reconnect",
+    )
+    .await;
     assert!(error.to_string().contains("requires reconnect"), "{error}");
-    let error = builder()
-        .reconnect(reconnect(1))
-        .connect_hub_session(hubs().failover_url("https://localhost:2"))
-        .await
-        .err()
-        .expect("a non-wss failover URL is refused");
+    let error = refused(
+        silent(link(hubs().failover_url("https://localhost:2")).reconnect(reconnect(1))),
+        "a non-wss failover URL is refused",
+    )
+    .await;
     assert!(matches!(
         ScConnectError::from_error(error.error()),
         Some(ScConnectError::WebSocket {
@@ -499,35 +529,65 @@ async fn sc_hub_settings_are_checked_before_any_dial() {
             ..
         })
     ));
-    let error = builder()
-        .device(identity([0x02, 0, 0, 0, 0, 0x36]))
-        .connect_hub_session(hubs())
-        .await
-        .err()
-        .expect("another identity is refused");
-    assert!(error.to_string().contains("must equal builder"), "{error}");
-    // The session's own settings too, which only starting a session checked.
-    let session_errors = [
-        (builder().queue_capacity(0), "queue capacity"),
+    // Another node's UUID. (A whole other identity is refused too, first
+    // for its BACnet/SC port, whose VMAC is another node's: below.)
+    let other = identity(vmac).with_device_uuid(uuid([0x02, 0, 0, 0, 0, 0x36]));
+    let error = refused(serving(link(hubs()), other), "another UUID is refused").await;
+    assert!(
+        error.to_string().contains("must equal the link's"),
+        "{error}"
+    );
+    // A port declared VIRTUAL with a VMAC-sized MAC, and a second SC port
+    // naming another node beside the link's own (#2852).
+    let declared = |port: NetworkPortEntry| identity(vmac).with_network_port(port).unwrap();
+    let old = NetworkPortEntry {
+        network_type: NetworkType::VIRTUAL.to_raw(),
+        sc: None,
+        ..NetworkPortEntry::sc(3, 77, vmac)
+    };
+    let error = refused(
+        serving(link(hubs()), declared(old)),
+        "a six-octet VIRTUAL port is refused",
+    )
+    .await;
+    assert!(
+        error.to_string().contains("Network Port 3 is VIRTUAL"),
+        "{error}"
+    );
+    let error = refused(
+        serving(
+            link(hubs()),
+            declared(NetworkPortEntry::sc(3, 77, [0x09; 6])),
+        ),
+        "a second SC port with another VMAC is refused",
+    )
+    .await;
+    assert!(
+        error
+            .to_string()
+            .contains("Network Port 3 is a BACnet/SC port whose VMAC is not the link's"),
+        "{error}"
+    );
+    // The node's own settings too, which a build checks before its link
+    // opens (#2617 PR 5b; validate_only checked them without a dial).
+    let interval =
+        RequestSettings::new().with_min_request_interval(Duration::from_millis(3_600_001));
+    let node_errors = [
+        (silent(link(hubs())).queue_capacity(0), "queue capacity"),
         (
-            builder().min_request_interval_ms(3_600_001),
-            "min-request-interval",
+            silent(link(hubs())).requests(interval),
+            "minimum request interval",
         ),
     ];
-    for (builder, wanted) in session_errors {
-        assert!(builder.validate_only().is_err(), "{wanted}");
-        let error = builder
-            .connect_hub_session(hubs())
-            .await
-            .err()
-            .expect("a bad session setting is refused");
+    for (node, wanted) in node_errors {
+        let error = refused(node, "a bad node setting is refused").await;
         assert!(error.to_string().contains(wanted), "{error}");
     }
 }
 
 /// A dial no hub answers hands back the database the builder was given,
 /// as given (#2766), and the same database serves every object from a
-/// session the SC builder dials again, to a hub that answers.
+/// node the SC builder dials again, to a hub that answers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sc_a_dial_that_fails_hands_the_database_back() {
     let pki = Pki::new();
@@ -535,26 +595,36 @@ async fn sc_a_dial_that_fails_hands_the_database_back() {
     let db = identity(vmac).build_database().unwrap();
     let objects: Vec<_> = db.object_list().collect();
     // Port 1 refuses the connection.
-    let refused = ScEndpointBuilder::new(vmac, uuid(vmac))
-        .device(identity(vmac))
-        .database(db)
-        .connect_hub_session(ScHubDialer::new("wss://localhost:1", pki.node.clone()))
-        .await
-        .err()
-        .expect("nothing listens on port 1");
+    let refused = Node::builder(ScHubLink::new(
+        ScHubDialer::new("wss://localhost:1", pki.node.clone()),
+        vmac,
+        uuid(vmac),
+    ))
+    .device(identity(vmac))
+    .database(db)
+    .server(read_only_server())
+    .build()
+    .await
+    .err()
+    .expect("nothing listens on port 1");
     let (error, back) = refused.into_parts();
     let back = back.unwrap_or_else(|| panic!("no database came back with: {error}"));
     assert_eq!(back.object_list().collect::<Vec<_>>(), objects);
 
     let mut hub = pki.hub(0, "127.0.0.1:0", PRIMARY_VMAC).await.unwrap();
-    let mut session = ScEndpointBuilder::new(vmac, uuid(vmac))
-        .device(identity(vmac))
-        .database(back)
-        .connect_hub_session(ScHubDialer::new(&url(&hub), pki.node.clone()))
-        .await
-        .unwrap();
-    session.start().await.unwrap();
-    let mut client = BACnetClient::sc_builder()
+    let mut node = Node::builder(ScHubLink::new(
+        ScHubDialer::new(&url(&hub), pki.node.clone()),
+        vmac,
+        uuid(vmac),
+    ))
+    .device(identity(vmac))
+    .database(back)
+    .server(read_only_server())
+    .build()
+    .await
+    .unwrap();
+    node.start().await.unwrap();
+    let client = BACnetClient::sc_builder()
         .hub_url(&url(&hub))
         .tls_config(pki.node.clone())
         .vmac([0x02, 0, 0, 0, 0, 0x38])
@@ -564,14 +634,13 @@ async fn sc_a_dial_that_fails_hands_the_database_back() {
         .unwrap();
     for oid in objects {
         let read = client.read_property(&vmac, oid, PropertyIdentifier::OBJECT_NAME, None);
-        let ack = tokio::time::timeout(WAIT, read)
+        let ack = bounded_for(WAIT, read)
             .await
-            .expect("read hung")
             .unwrap_or_else(|error| panic!("{oid}: {error}"));
         assert_eq!(ack.object_identifier, oid);
     }
     client.stop().await.unwrap();
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     hub.stop().await;
 }
 
@@ -619,15 +688,15 @@ impl Drop for Stall {
     }
 }
 
-/// Stop `session`, then check that it dials no hub after `stop()` returns
-/// and that its event stream ends once the session and `monitor` are gone.
+/// Stop `node`, then check that it dials no hub after `stop()` returns
+/// and that its event stream ends once the node and `monitor` are gone.
 async fn stop_and_check_quiet(
-    mut session: Session,
+    mut node: ScNode,
     monitor: ScLinkMonitor,
     mut events: broadcast::Receiver<ScEvent>,
     listeners: &[&Stall],
 ) {
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     // A dial begun before stop() may still be in the accept queue.
     tokio::time::sleep(Duration::from_millis(200)).await;
     let dials = || listeners.iter().map(|l| l.dials()).collect::<Vec<_>>();
@@ -635,21 +704,20 @@ async fn stop_and_check_quiet(
     // Several redial periods: a running connector would dial again.
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(dials(), stopped, "a hub was dialled after stop()");
-    drop(session);
+    drop(node);
     drop(monitor);
-    tokio::time::timeout(WAIT, async {
+    bounded_for(WAIT, async {
         loop {
             if let Err(broadcast::error::RecvError::Closed) = events.recv().await {
                 return;
             }
         }
     })
-    .await
-    .expect("the event stream ends with the session");
+    .await;
 }
 
 /// Stopped while on the failover hub, probing a stalled primary: the probes
-/// end with the session.
+/// end with the node.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sc_stop_on_the_failover_hub_ends_the_primary_probes() {
     let pki = Pki::new();
@@ -661,10 +729,10 @@ async fn sc_stop_on_the_failover_hub_ends_the_primary_probes() {
     )
     .failover_url(&url(&failover))
     .connect_timeout_ms(CONNECT_LIMIT_MS);
-    let mut session = endpoint(hubs, [0x02, 0, 0, 0, 0, 0x38], Some(reconnect(1))).await;
-    let monitor = session.sc_link().unwrap();
+    let mut node = endpoint(hubs, [0x02, 0, 0, 0, 0, 0x38], Some(reconnect(1))).await;
+    let monitor = monitor(&node);
     let mut events = monitor.connection_events();
-    session.start().await.unwrap();
+    node.start().await.unwrap();
     let mut seen = Vec::new();
     until_event(&mut events, &mut seen, |e| {
         is_connected(e, ScActiveHub::Failover, FAILOVER_VMAC)
@@ -676,12 +744,12 @@ async fn sc_stop_on_the_failover_hub_ends_the_primary_probes() {
     })
     .await;
     assert!(primary.dials() >= 2, "the first dial and a probe");
-    stop_and_check_quiet(session, monitor, events, &[&primary]).await;
+    stop_and_check_quiet(node, monitor, events, &[&primary]).await;
     failover.stop().await;
 }
 
 /// Stopped while reconnecting after both hubs are lost: the redials end with
-/// the session.
+/// the node.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sc_stop_while_both_hubs_are_lost_ends_the_redials() {
     let pki = Pki::new();
@@ -697,10 +765,10 @@ async fn sc_stop_while_both_hubs_are_lost_ends_the_redials() {
         max_delay_ms: 50,
         max_retries: Some(1_000),
     };
-    let mut session = endpoint(hubs, [0x02, 0, 0, 0, 0, 0x39], Some(retries)).await;
-    let monitor = session.sc_link().unwrap();
+    let mut node = endpoint(hubs, [0x02, 0, 0, 0, 0, 0x39], Some(retries)).await;
+    let monitor = monitor(&node);
     let mut events = monitor.connection_events();
-    session.start().await.unwrap();
+    node.start().await.unwrap();
     let first = recv(&mut events).await;
     assert!(
         is_connected(&first, ScActiveHub::Primary, PRIMARY_VMAC),
@@ -711,12 +779,9 @@ async fn sc_stop_while_both_hubs_are_lost_ends_the_redials() {
     failover.stop().await;
     let primary = Stall::bind(&primary_addr).await;
     let failover = Stall::bind(&failover_addr).await;
-    tokio::time::timeout(WAIT, async {
-        while primary.dials() < 2 {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+    wait_until_for(WAIT, "the primary to be dialled again", async || {
+        primary.dials() >= 2
     })
-    .await
-    .expect("the session redials the lost primary");
-    stop_and_check_quiet(session, monitor, events, &[&primary, &failover]).await;
+    .await;
+    stop_and_check_quiet(node, monitor, events, &[&primary, &failover]).await;
 }

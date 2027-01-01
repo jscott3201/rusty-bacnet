@@ -17,11 +17,12 @@ async fn samples(wire: &Wire) -> usize {
 }
 
 /// Group 1's member names Active_COV_Subscriptions on the Device. Group 2's
-/// member reads the Device's REQUIRED properties, and the Device's COV lists
-/// are optional ones, so Group 2 reads neither list.
+/// member reads the Device's OPTIONAL properties, and the server's COV
+/// services make both lists required ones (#2959), so Group 2 reads neither
+/// list.
 async fn add_groups(wire: &Wire) {
     add_group(wire, 1, &[(device(), &[ACTIVE])]).await;
-    add_group(wire, 2, &[(device(), &[REQUIRED]), (av(1), &[ALL])]).await;
+    add_group(wire, 2, &[(device(), &[OPTIONAL]), (av(1), &[ALL])]).await;
 }
 
 #[tokio::test]
@@ -31,7 +32,7 @@ async fn reads_whose_plan_names_no_device_cov_list_take_no_snapshot() {
     let before = samples(&wire).await;
     // Present_Value is required on a Group, so OPTIONAL plans no member.
     for specs in [
-        vec![(device(), vec![(REQUIRED, None)])],
+        vec![(device(), vec![(OPTIONAL, None)])],
         vec![(group(1), vec![(OPTIONAL, None)])],
         vec![(group(2), vec![(PV, None), (ALL, None)])],
     ] {

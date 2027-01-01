@@ -6,6 +6,7 @@
 //! ([`Device::retry`]).
 
 use std::ops::ControlFlow;
+use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bacnet_client::client::Station;
@@ -19,10 +20,9 @@ use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
 
 use super::{Device, DeviceAddress, path_to};
-use crate::client::batch::{self, BatchRow, Batched, Missing};
+use crate::client::batch::{self, BatchRow, Batched, Cut, Missing};
 use crate::client::{
-    DEVICE_PROPERTIES, DeviceSummary, Halt, ListRead, Naming, PagedLog, ReadVia, RpmFailure,
-    Wanted, device_error, failed_locally, rpm_failure, unreachable,
+    DEVICE_PROPERTIES, DeviceSummary, ListRead, Naming, PagedLog, ReadVia, Wanted, device_error,
 };
 use crate::error::OpsError;
 use crate::format::{Floats, LogColumns, PropertyError, RawRow, StateTexts, Value, ValueFormat};
@@ -78,11 +78,20 @@ impl<T: TransportPort + 'static> Device<T> {
     ///
     /// A property the device refuses, or one of an object it doesn't have,
     /// is an error in its own row, and so is one its answer leaves out
-    /// ([`PropertyError::NoValue`]). A device that stops answering ends the
-    /// read with what was read before it, an object's properties read
-    /// before it included, and [`Readings::stopped`] says so. A following
-    /// handle whose read stopped before anything was read looks for its
-    /// device as any other read does, and reads again where it moved to.
+    /// ([`PropertyError::NoValue`]). A value is given only for the object,
+    /// property and array element it answers, in whatever order the device
+    /// answers. A value sent without an array index is the whole property.
+    /// It is taken as an element asked for only when all of these hold: the
+    /// request names that property of that object once, a reference to the
+    /// whole property counting too; the answer holds nothing else for it;
+    /// and the value is a single one, for element 0 an Unsigned. Otherwise
+    /// nothing says which element it is, and that element has no value.
+    ///
+    /// A device that stops answering ends the read with what was read
+    /// before it, an object's properties read before it included, and
+    /// [`Readings::stopped`] says so. A following handle whose read stopped
+    /// before anything was read looks for its device as any other read
+    /// does, and reads again where it moved to.
     ///
     /// # Errors
     ///
@@ -91,11 +100,13 @@ impl<T: TransportPort + 'static> Device<T> {
     /// included ([`read_object`](Self::read_object) reads those)
     /// ([`OpsError::Parse`]); and a device that can't be placed, an
     /// instance two addresses claim, or a routed address with no route
-    /// ([`OpsError::UnknownDevice`], [`OpsError::Ambiguous`]). And a
-    /// request the client or the link failed itself (a link that refuses
-    /// the send, say; [`OpsError::Client`], #2610) when nothing had been
-    /// read yet: a read fails only when nothing could be read. After the
-    /// first rows it ends with them, the error in [`Readings::stopped`].
+    /// ([`OpsError::UnknownDevice`], [`OpsError::Ambiguous`], and
+    /// [`OpsError::NoRoomForRoute`] when the full discovery table is why
+    /// there is no route). And a request the client or the link failed
+    /// itself (a link that refuses the send, say; [`OpsError::Client`],
+    /// #2610) when nothing had been read yet: a read fails only when
+    /// nothing could be read. After the first rows it ends with them, the
+    /// error in [`Readings::stopped`].
     pub async fn read_many<P: IntoProperty>(
         &self,
         properties: impl IntoIterator<Item = P>,
@@ -123,9 +134,9 @@ impl<T: TransportPort + 'static> Device<T> {
             }
         }
         let via = read.via();
-        let stopped = read.stopped.map(|error| OpsError::at(&address, error));
+        let stopped = read.stopped.map(|error| self.failed_at(&address, error));
         Ok(Readings {
-            readings: readings(raw_readings(&rows, read.rows, read.partial)),
+            readings: readings(raw_readings(&rows, read.rows)),
             via,
             stopped,
         })
@@ -141,7 +152,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let rpm = !client.refused_rpm(at);
         let read = batch::read(client.low_level(), client.limits(), at, rows, rpm)
             .await
-            .map_err(|error| OpsError::at(at, error))?;
+            .map_err(|error| self.failed_at(at, error))?;
         if read.refused_rpm {
             client.refuse_rpm(at);
         }
@@ -192,29 +203,12 @@ impl<T: TransportPort + 'static> Device<T> {
         wanted: Wanted<'_>,
     ) -> Result<(Vec<RawRow>, ReadVia), Error> {
         let mut reader = self.client.reader(at, self.instance());
-        let read = reader.properties(object, wanted).await;
+        // An RPM the device failed as a whole, not by refusing the service
+        // or for its size, is read by ReadProperty this time, as a bulk
+        // read reads such a batch.
+        let read = reader.properties_or_each(object, wanted).await;
         self.client.settle(&reader);
-        match read {
-            // An RPM the device failed as a whole, not by refusing the
-            // service or for its size: read this object by ReadProperty
-            // this time, as a bulk read reads such a batch. Not when the
-            // client's own link failed it (#1833): ReadProperty would fail
-            // the same way.
-            Err(Halt::Device(error))
-                if reader.rpm
-                    && !unreachable(&error)
-                    && !failed_locally(&error)
-                    && rpm_failure(&error) == RpmFailure::Other =>
-            {
-                tracing::debug!(
-                    "{object}: the RPM failed as a whole ({error}); reading one property at a time"
-                );
-                let mut once = self.client.reader(at, self.instance());
-                once.rpm = false;
-                once.properties(object, wanted).await.map_err(device_error)
-            }
-            read => read.map_err(device_error),
-        }
+        read.map_err(device_error)
     }
 
     /// The device's Object_List: whole, or element by element when the
@@ -294,8 +288,9 @@ impl<T: TransportPort + 'static> Device<T> {
     /// says where to read next.
     ///
     /// A page can take more than one request (the log's record counts,
-    /// then the ReadRange). It holds the device's gate throughout, so they
-    /// still go one at a time, and each takes a rate slot of its own.
+    /// then the ReadRange). It holds the device's gate throughout, so no
+    /// other request to the device goes between them, and each takes a rate
+    /// slot of its own.
     pub async fn read_trend(
         &self,
         log: ObjectIdentifier,
@@ -305,14 +300,8 @@ impl<T: TransportPort + 'static> Device<T> {
         sent!(self, |at| {
             let limits = self.client.limits();
             let path = path_to(self.client.low_level(), at).await?;
-            let _turn = limits.turn(at).await;
-            let requester = PagedLog {
-                client: self.client.low_level(),
-                limits,
-                path,
-                network: at.network(),
-                first: AtomicBool::new(true),
-            };
+            let turn = limits.turn(at).await?;
+            let requester = PagedLog::new((self.client.low_level(), limits), path, turn);
             // The requests go along the path, so the link MAC is unused.
             read_log_page(&requester, &[], log, cursor, page_size).await
         })
@@ -321,7 +310,7 @@ impl<T: TransportPort + 'static> Device<T> {
     /// The station `at` names, and the device's turn there.
     pub(super) async fn turn_at(&self, at: &DeviceAddress) -> Result<(Station, Turn), Error> {
         let path = path_to(self.client.low_level(), at).await?;
-        Ok((path, self.client.limits().turn(at).await))
+        Ok((path, self.client.limits().turn(at).await?))
     }
 
     /// One GetEventInformation answer: the objects with an event state
@@ -334,8 +323,9 @@ impl<T: TransportPort + 'static> Device<T> {
     ) -> Result<GetEventInformationAck, OpsError> {
         let client = self.client.low_level();
         sent!(self, |at| {
-            let (path, _turn) = self.turn_at(at).await?;
-            client.get_event_information(&path, after).await
+            let (path, turn) = self.turn_at(at).await?;
+            turn.send(pin!(client.get_event_information(&path, after)))
+                .await
         })
     }
 
@@ -344,8 +334,8 @@ impl<T: TransportPort + 'static> Device<T> {
     pub async fn alarm_summary(&self) -> Result<GetAlarmSummaryAck, OpsError> {
         let client = self.client.low_level();
         sent!(self, |at| {
-            let (path, _turn) = self.turn_at(at).await?;
-            client.get_alarm_summary(&path).await
+            let (path, turn) = self.turn_at(at).await?;
+            turn.send(pin!(client.get_alarm_summary(&path))).await
         })
     }
 
@@ -356,8 +346,9 @@ impl<T: TransportPort + 'static> Device<T> {
     ) -> Result<GetEnrollmentSummaryAck, OpsError> {
         let client = self.client.low_level();
         sent!(self, |at| {
-            let (path, _turn) = self.turn_at(at).await?;
-            client.get_enrollment_summary(&path, request).await
+            let (path, turn) = self.turn_at(at).await?;
+            turn.send(pin!(client.get_enrollment_summary(&path, request)))
+                .await
         })
     }
 
@@ -442,6 +433,8 @@ fn batch_rows(wanted: &[PropertyRef]) -> Vec<BatchRow<usize>> {
                 object: property.object,
                 wanted: vec![(property.property, property.index)],
                 one_by_one: 1,
+                origin: None,
+                cut: Cut::No,
             }),
         }
     }
@@ -449,34 +442,26 @@ fn batch_rows(wanted: &[PropertyRef]) -> Vec<BatchRow<usize>> {
 }
 
 /// The rows a batch read as raw readings, each property with the element
-/// it asked for. An answer's properties are matched to the ones asked for
-/// in order, by property; one the answer left out reads as
-/// [`PropertyError::NoValue`], and so does each property of a row it left
-/// out. The last row read only in part (`partial`) gives the properties it
-/// read and no others.
+/// it asked for: a row's entries line up with what it asked
+/// ([`Batched::rows`]), so one cut short gives the properties read before
+/// that and no others. Each property of a row the answer left out is
+/// [`PropertyError::NoValue`].
 fn raw_readings(
     asked: &[BatchRow<usize>],
     read: Vec<(usize, Result<Vec<RawRow>, Missing>)>,
-    partial: bool,
 ) -> Vec<RawReading> {
     let mut out = Vec::new();
-    let last = read.len().checked_sub(1);
-    for (at, (row, (_, answer))) in asked.iter().zip(read).enumerate() {
-        let partial = partial && Some(at) == last;
-        let mut answer: Vec<Option<RawRow>> = answer
-            .map(|rows| rows.into_iter().map(Some).collect())
-            .unwrap_or_default();
-        for &(property, index) in &row.wanted {
-            let found = answer
-                .iter_mut()
-                .find(|slot| slot.as_ref().is_some_and(|(p, _)| *p == property))
-                .and_then(Option::take);
-            match found {
-                Some((_, value)) => out.push((row.object, index, (property, value))),
-                // Not read before the device stopped answering.
-                None if partial => break,
-                None => out.push((row.object, index, (property, Err(PropertyError::NoValue)))),
-            }
+    for (row, (_, answer)) in asked.iter().zip(read) {
+        let wanted = row.wanted.iter();
+        match answer {
+            Ok(rows) => out.extend(
+                wanted
+                    .zip(rows)
+                    .map(|(&(_, index), read)| (row.object, index, read)),
+            ),
+            Err(Missing) => out.extend(wanted.map(|&(property, index)| {
+                (row.object, index, (property, Err(PropertyError::NoValue)))
+            })),
         }
     }
     out

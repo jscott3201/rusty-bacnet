@@ -3,9 +3,9 @@
 //! standard doesn't define end the request at once with
 //! [`Error::NetworkRejected`]; a busy router (2) and reason 3 leave it to
 //! its retries. A reject from another station, for another network, queued
-//! before the request went out, or one an answered request's frames may
-//! still draw, ends nothing. Every test runs on paused time at the client's
-//! default timing, 6000 ms and 3 retries.
+//! before the request went out, or one an earlier request's frames may
+//! still draw (#3240), ends nothing. Every test runs on paused time at the
+//! client's default timing, 6000 ms and 3 retries.
 
 use std::sync::Arc;
 
@@ -35,9 +35,9 @@ const DADR: [u8; 1] = [3];
 const DNET: u16 = 100;
 /// One APDU timeout at the default.
 const TIMEOUT: Duration = Duration::from_secs(6);
-/// The hold after a generation that may still draw a reject: the timeout
-/// times four attempts.
-const HOLD: Duration = Duration::from_secs(24);
+/// How long an ended request's frames may draw a reject: the timeout times
+/// four attempts.
+const WINDOW: Duration = Duration::from_secs(24);
 
 /// The reasons that end a request at once: other, no route, the withdrawn
 /// security reason, an addressing error, and one the standard doesn't name.
@@ -104,7 +104,7 @@ impl Rig {
     /// The next frame the client sends, and its confirmed request. On paused
     /// time a frame that never comes fails the test instead of hanging it.
     async fn next(&mut self) -> (SentFrame, apdu::ConfirmedRequest) {
-        let frame = timeout(4 * HOLD, self.frames.recv())
+        let frame = timeout(4 * WINDOW, self.frames.recv())
             .await
             .expect("no frame within the wait")
             .unwrap();
@@ -153,7 +153,7 @@ impl Rig {
     }
 
     async fn stop(self) {
-        let mut client = Arc::try_unwrap(self.client).ok().unwrap();
+        let client = Arc::try_unwrap(self.client).ok().unwrap();
         client.stop().await.unwrap();
     }
 }
@@ -220,6 +220,68 @@ async fn a_busy_router_and_reason_3_leave_the_request_to_its_retries() {
     }
 }
 
+/// A request sent once (#3188) to a busy router ends after its one timeout
+/// and names the router, as a request that ran out of retries does.
+#[tokio::test(start_paused = true)]
+async fn a_request_sent_once_names_a_busy_router() {
+    let mut rig = Rig::new().await;
+    let client = Arc::clone(&rig.client);
+    let task = tokio::spawn(async move {
+        let to = Station::routed(&ROUTER, DNET, &DADR);
+        let write = ConfirmedServiceChoice::WRITE_PROPERTY;
+        let write = client.confirmed_request(&to, write, &[0x41]);
+        crate::host::with_attempts(std::num::NonZeroU8::new(1), &Arc::default(), write).await
+    });
+    rig.next().await;
+    let sent = Instant::now();
+    rig.reject(&ROUTER, RejectMessageReason::ROUTER_BUSY, DNET)
+        .await;
+    let ended = task.await.unwrap();
+    assert!(
+        matches!(ended, Err(Error::RouterBusyTimeout(_))),
+        "{ended:?}"
+    );
+    assert_eq!(sent.elapsed(), TIMEOUT);
+    rig.quiet().await;
+    rig.settled();
+    rig.stop().await;
+}
+
+/// The path's note of a busy reject goes with its request, however the
+/// request ends: cut off by the client's stop, or dropped by its caller.
+/// It names the transaction, and a lease held past a stop waits for
+/// everything that does to go (#3024).
+#[tokio::test(start_paused = true)]
+async fn a_busy_note_goes_with_its_request() {
+    for dropped in [false, true] {
+        let mut rig = Rig::new().await;
+        let task = rig.routed(1);
+        rig.next().await;
+        rig.reject(&ROUTER, RejectMessageReason::ROUTER_BUSY, DNET)
+            .await;
+        for _ in 0..32 {
+            tokio::task::yield_now().await;
+        }
+        let limits = Arc::clone(&rig.client.routed_path_limits);
+        assert!(limits.busy_noted(&ROUTER, DNET), "the reject was noted");
+
+        if dropped {
+            task.abort();
+            assert!(task.await.unwrap_err().is_cancelled());
+            assert!(!limits.busy_noted(&ROUTER, DNET), "dropped");
+            rig.stop().await;
+        } else {
+            rig.client.stop().await.unwrap();
+            let ended = task.await.unwrap();
+            assert!(
+                matches!(ended, Err(Error::RequestCutOff { sent: true })),
+                "{ended:?}"
+            );
+            assert!(!limits.busy_noted(&ROUTER, DNET), "cut off");
+        }
+    }
+}
+
 /// A reject from a station that isn't the request's router, and one from
 /// the router naming another network, find no request: the request runs on
 /// to its retry and the device's answer.
@@ -246,7 +308,7 @@ async fn a_reject_from_another_station_or_for_another_network_is_not_the_request
 }
 
 /// A request answered on its retry leaves its frames able to draw a reject
-/// for the hold's length. A refusing reject then ends nothing, as nothing
+/// for the window. A refusing reject then ends nothing, as nothing
 /// says it isn't for one of those frames: the next request runs on to its
 /// retry and answer. Once the window has passed, one ends the request.
 #[tokio::test(start_paused = true)]
@@ -258,7 +320,7 @@ async fn an_answered_requests_frames_keep_a_reject_from_ending_the_next_request(
         if rig
             .client
             .routed_path_limits
-            .answered_window_open(&ROUTER, DNET)
+            .ignores_refusals(&ROUTER, DNET)
         {
             // The second request, inside the first one's window.
             rig.reject(&ROUTER, RejectMessageReason::NOT_DIRECTLY_CONNECTED, DNET)
@@ -272,11 +334,11 @@ async fn an_answered_requests_frames_keep_a_reject_from_ending_the_next_request(
     // Each answered on its retry, so the second opened a window too.
     let answered = Instant::now();
 
-    tokio::time::sleep_until(answered + HOLD).await;
+    tokio::time::sleep_until(answered + WINDOW).await;
     assert!(
         !rig.client
             .routed_path_limits
-            .answered_window_open(&ROUTER, DNET)
+            .ignores_refusals(&ROUTER, DNET)
     );
     let task = rig.routed(1);
     rig.next().await;
@@ -289,11 +351,12 @@ async fn an_answered_requests_frames_keep_a_reject_from_ending_the_next_request(
     rig.stop().await;
 }
 
-/// A request refused after its retry sent two frames, and the first may
-/// still draw a reject: the path is held for the horizon, as after a
-/// reason 4 or no answer, and the next request goes out when it ends.
+/// A request refused after its retry sent two frames, and the other may
+/// still draw a reject. The path is free at once (#3240). For one APDU
+/// timeout such a reject ends no other request, which runs on to its retry;
+/// one that comes then does.
 #[tokio::test(start_paused = true)]
-async fn a_request_refused_after_several_frames_holds_its_path() {
+async fn a_request_refused_after_several_frames_frees_its_path() {
     let mut rig = Rig::new().await;
     let task = rig.routed(1);
     rig.next().await;
@@ -308,7 +371,20 @@ async fn a_request_refused_after_several_frames_holds_its_path() {
         "{reject}"
     );
     rig.settled();
-    rig.next_goes_out_after(HOLD).await;
+
+    let ended = Instant::now();
+    let task = rig.routed(1);
+    let (_, first) = rig.next().await;
+    assert_eq!(ended.elapsed(), Duration::ZERO);
+    rig.reject(&ROUTER, RejectMessageReason::NOT_DIRECTLY_CONNECTED, DNET)
+        .await;
+    let (_, retry) = rig.next().await;
+    assert_eq!(ended.elapsed(), TIMEOUT, "ended by the other frame's");
+    assert_eq!(retry.invoke_id, first.invoke_id);
+    rig.reject(&ROUTER, RejectMessageReason::NOT_DIRECTLY_CONNECTED, DNET)
+        .await;
+    assert!(!rejected(task.await.unwrap()).single_frame);
+    assert_eq!(ended.elapsed(), TIMEOUT);
     rig.stop().await;
 }
 
@@ -365,14 +441,15 @@ async fn a_request_taking_a_segmented_answer_ends_on_a_refusing_reject() {
     )
     .await;
     // The client acknowledges the segment through the router.
-    let segment_ack = timeout(HOLD, rig.frames.recv()).await.unwrap().unwrap();
+    let segment_ack = timeout(WINDOW, rig.frames.recv()).await.unwrap().unwrap();
     assert_eq!(segment_ack.mac.as_slice(), ROUTER);
     assert!(matches!(segment_ack.apdu(), Apdu::SegmentAck(_)));
     rig.reject(&ROUTER, RejectMessageReason::NOT_DIRECTLY_CONNECTED, DNET)
         .await;
-    rejected(task.await.unwrap());
+    // The answer had begun, so the device had the request (#3244).
+    assert!(!rejected(task.await.unwrap()).single_frame);
     assert!(
-        timeout(HOLD, rig.client.segmented_cleanup.wait_processed())
+        timeout(WINDOW, rig.client.segmented_cleanup.wait_processed())
             .await
             .expect("the dispatch task was not asked to drop the reassembly"),
         "the reassembly of the answer was left behind"
@@ -474,7 +551,7 @@ fn control(reason: RejectMessageReason, ingress_sequence: u64) -> ReceivedNetwor
 /// it ends the request.
 #[tokio::test]
 async fn a_reject_queued_before_the_request_went_out_is_not_its_own() {
-    let limits = Arc::new(RoutedPathLimits::with_capacity(2, HOLD));
+    let limits = Arc::new(RoutedPathLimits::with_capacity(2, TIMEOUT, 4));
     let target = ConfirmedTarget::Routed {
         router_mac: &ROUTER,
         dest_network: DNET,
@@ -529,13 +606,13 @@ async fn a_reject_queued_before_the_request_went_out_is_not_its_own() {
 }
 
 impl RoutedPathLimits {
-    /// Whether an answered generation's frames on the path may still draw
-    /// a reject.
-    fn answered_window_open(&self, router_mac: &[u8], dnet: u16) -> bool {
+    /// Whether a reject that carries no size may be for an earlier
+    /// request's frame on the path, so that none is taken now.
+    fn ignores_refusals(&self, router_mac: &[u8], dnet: u16) -> bool {
         self.state()
             .entries
             .get(&RoutedPathKey::new(router_mac, dnet))
-            .is_some_and(|entry| entry.answered_now().is_some())
+            .is_some_and(|entry| entry.ignores_sizeless())
     }
 }
 

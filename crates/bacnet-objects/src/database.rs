@@ -1,6 +1,7 @@
 //! ObjectDatabase — stores and retrieves BACnet objects by identifier.
 
 use crate::collections::{HashMap, HashSet};
+use crate::host::AuditReporterState;
 use crate::prelude::*;
 use alloc::sync::Arc;
 
@@ -14,23 +15,25 @@ use crate::event_enrollment::EventEnrollmentMonitoredSource;
 use crate::traits::{BACnetObject, Clocks, DeadlineWaker, MonotonicClock, Retirement};
 
 mod adapter;
+pub(crate) mod audit_ownership;
 mod averaging_sampling;
 mod event_algorithm_inhibit;
 mod event_log;
+pub(crate) mod event_sequence;
 mod input_references;
 mod local_device;
-mod membership;
+pub(crate) mod membership;
 mod network_port;
 mod object_list;
-mod revision;
+pub(crate) mod revision;
+pub(crate) mod sc_port;
+mod sc_port_changes;
 mod store;
-#[doc(hidden)]
-pub use revision::ServingInternal;
 mod trend_poll;
 pub use adapter::{AdapterRefused, check_claim};
+use audit_ownership::AuditOwnership;
+use event_sequence::EventSequence;
 pub use local_device::LocalDevice;
-#[doc(hidden)]
-pub use membership::{MembershipWaker, MembershipWork};
 pub use store::EventWalk;
 use store::ObjectStore;
 use trend_poll::TrendPollSchedule;
@@ -44,7 +47,7 @@ pub struct ObjectDatabase {
     /// The Device a running server or endpoint speaks for, set from its
     /// frozen identity (#2227). `None` falls back to the lowest Device.
     bound_device: Option<ObjectIdentifier>,
-    /// Shared with each [`ServingInternal`] a server or endpoint holds
+    /// Shared with each [`Serving`](revision::Serving) a server or endpoint holds
     /// while it serves this database (#2846).
     serving: Arc<()>,
     network_port: Option<network_port::NetworkPortRegistration>,
@@ -79,26 +82,6 @@ pub struct ObjectDatabase {
     /// than it gets in.
     protocol_revision: ProtocolRevision,
 }
-
-/// A non-consuming reservation of the database-local event sequence source.
-#[doc(hidden)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EventSequenceReservation {
-    number: u16,
-}
-
-impl EventSequenceReservation {
-    /// The sequence number selected by this reservation.
-    #[doc(hidden)]
-    pub fn number(self) -> u16 {
-        self.number
-    }
-}
-
-mod audit_ownership;
-mod event_sequence;
-pub use audit_ownership::AuditOwnership;
-pub use event_sequence::EventSequence;
 
 impl Default for ObjectDatabase {
     fn default() -> Self {
@@ -149,7 +132,17 @@ impl ObjectDatabase {
     /// introduced, such as a Color object or a Lighting Output with a trim
     /// under a claim below 24. The error names the revision to claim. A
     /// [`DeviceObject`](crate::device::DeviceObject) must have been built
-    /// for the database's claim, and is refused otherwise.
+    /// for the database's claim, and is refused otherwise. The object is
+    /// judged as it stands, and asked whether it takes the claim
+    /// ([`BACnetObject::check_claim`]), then told it
+    /// ([`BACnetObject::tell_claim`]). Only an object that goes back on its
+    /// answer refuses there, past [`check_addable`](Self::check_addable),
+    /// and is dropped like any object `add` refuses.
+    ///
+    /// Returns [`Error::State`] for a BACnet/SC port at revision 24 or later
+    /// while a server or an endpoint serves the database (#2852): only a
+    /// start takes such a port, so this one would show a peer no
+    /// certificates and take no change. Add it before the start.
     ///
     /// Returns PROPERTY / DUPLICATE_NAME if another object already has the
     /// same `object_name()`, as
@@ -184,7 +177,7 @@ impl ObjectDatabase {
     pub fn add(&mut self, mut object: Box<dyn BACnetObject>) -> Result<(), Error> {
         // Nothing newer than the claimed revision comes in (#2846).
         self.check_addable(object.as_ref())?;
-        self.tell_claim(object.as_mut());
+        self.tell_claim(object.as_mut())?;
         if let Some(timed) = object.timed() {
             timed.bind_clocks(&self.clocks);
         }
@@ -196,7 +189,7 @@ impl ObjectDatabase {
         let mut renamed = false;
         if let Some(old) = self.objects.get(&oid) {
             if let Some(reporter) = old.audit_reporter() {
-                reporter.status_internal().configuration_changed();
+                reporter.status().configuration_changed();
             }
             let old_name = old.object_name().to_string();
             renamed = old_name != name;
@@ -227,6 +220,7 @@ impl ObjectDatabase {
             self.list_renamed(&oid);
         }
         self.membership_changed(oid, true);
+        self.sc_port_membership_changed(oid);
         Ok(())
     }
 
@@ -235,10 +229,26 @@ impl ObjectDatabase {
     /// itself. A caller holding objects it can't rebuild checks here before
     /// it hands one over (#2752).
     pub fn check_addable(&self, object: &(dyn BACnetObject + 'static)) -> Result<(), Error> {
+        self.check_addable_over(object, false)
+    }
+
+    /// [`check_addable`](Self::check_addable), for `object` going in where
+    /// a certificate File is taken out first when `over_certificate_file`,
+    /// as a publication of BACnet/SC ports does: that File's hold while the
+    /// database is served doesn't stand in its way.
+    fn check_addable_over(
+        &self,
+        object: &(dyn BACnetObject + 'static),
+        over_certificate_file: bool,
+    ) -> Result<(), Error> {
         let identifier = object.object_identifier();
         ObjectIdentifier::new_addressable(identifier.object_type(), identifier.instance_number())?;
         self.check_network_port_membership(&identifier)?;
+        if !over_certificate_file {
+            self.check_certificate_file_membership(&identifier)?;
+        }
         self.check_audit_membership(&identifier, true)?;
+        self.check_sc_port_addition(object)?;
         // A name in use by a *different* object.
         self.check_name_available(&identifier, object.object_name())?;
         self.check_claim(object)
@@ -443,48 +453,65 @@ impl ObjectDatabase {
         oid: &ObjectIdentifier,
     ) -> Result<Option<Box<dyn BACnetObject>>, Error> {
         self.check_removable(oid)?;
+        Ok(self.take_out(oid))
+    }
+
+    /// [`remove`](Self::remove) past its checks.
+    fn take_out(&mut self, oid: &ObjectIdentifier) -> Option<Box<dyn BACnetObject>> {
         self.trend_poll.retire(oid);
-        if self.objects.contains_key(oid) {
-            self.invalidate_enrollments_monitoring(oid);
+        let mut obj = self.objects.remove(oid)?;
+        self.name_index.remove(obj.object_name());
+        if let Some(type_set) = self.type_index.get_mut(&oid.object_type()) {
+            type_set.retain(|o| o != oid);
         }
-        match self.objects.remove(oid) {
-            Some(mut obj) => {
-                if let Some(reporter) = obj.audit_reporter() {
-                    reporter.status_internal().configuration_changed();
-                }
-                self.enrollment_eval_sources.remove(oid);
-                if let Some(eval) = obj.enrollment_eval_mut() {
-                    if eval.set_eval_state(Default::default()).is_err() {
-                        self.invalid_enrollment_eval_state.insert(*oid);
-                    } else {
-                        self.invalid_enrollment_eval_state.remove(oid);
-                    }
-                    let _ = eval.set_eval_source(None);
-                } else {
-                    self.invalid_enrollment_eval_state.remove(oid);
-                }
-                self.name_index.remove(obj.object_name());
-                if let Some(type_set) = self.type_index.get_mut(&oid.object_type()) {
-                    type_set.retain(|o| o != oid);
-                }
-                self.list_removed(oid);
-                self.audit_membership_changed(*oid, false);
-                retire(obj.as_mut(), Retirement::Removed);
-                self.commander_removed(*oid, obj.as_mut());
-                self.membership_changed(*oid, false);
-                Ok(Some(obj))
-            }
-            _ => Ok(None),
+        self.list_removed(oid);
+        self.audit_membership_changed(*oid, false);
+        self.end_removed(*oid, obj.as_mut());
+        self.membership_changed(*oid, false);
+        self.sc_port_membership_changed(*oid);
+        Some(obj)
+    }
+
+    /// End `object`, out of the database from under `oid`, as an object
+    /// leaving it for good: what [`remove`](Self::remove) and
+    /// [`retire_refused`](Self::retire_refused) both do (#2882). An Audit
+    /// Reporter's status is told; an Event Enrollment's evaluator state is
+    /// reset and its source cleared; a timed object retires as
+    /// [`Retirement::Removed`]; a Schedule or Staging object's NULLs for the
+    /// slots it holds are queued. The records kept under `oid` move only
+    /// while nothing else has been added there since: the enrollments
+    /// that monitored the object are marked for a reset, its database-held
+    /// evaluator source goes, and a reset of its own that failed
+    /// (Event_Detection_Enable FALSE) is recorded, so that the object added
+    /// back under `oid` is reset before it evaluates.
+    fn end_removed(&mut self, oid: ObjectIdentifier, object: &mut dyn BACnetObject) {
+        if let Some(reporter) = object.audit_reporter() {
+            reporter.status().configuration_changed();
         }
+        let reset = object.enrollment_eval_mut().map(|eval| {
+            let reset = eval.set_eval_state(Default::default()).is_ok();
+            let _ = eval.set_eval_source(None);
+            reset
+        });
+        if !self.objects.contains_key(&oid) {
+            self.invalidate_enrollments_monitoring(&oid);
+            self.enrollment_eval_sources.remove(&oid);
+            self.set_enrollment_eval_state_invalidated(oid, reset == Some(false));
+        }
+        retire(object, Retirement::Removed);
+        self.commander_removed(oid, object);
     }
 
     /// Whether [`remove`](Self::remove) would take the object at `oid` out:
     /// OBJECT / OBJECT_DELETION_NOT_PERMITTED while a running runtime holds
-    /// it (the Network Port a server or endpoint registered, or the Device
-    /// and Audit Reporters an installed Audit runtime protects). The bundled
-    /// server's DeleteObject refuses with this answer too.
+    /// it (the Network Port a server or endpoint registered, the
+    /// certificate Files of a BACnet/SC port while the database is served,
+    /// or the Device and Audit Reporters an installed Audit runtime
+    /// protects). The bundled server's DeleteObject refuses with this
+    /// answer too.
     pub fn check_removable(&self, oid: &ObjectIdentifier) -> Result<(), Error> {
         self.check_network_port_membership(oid)?;
+        self.check_certificate_file_membership(oid)?;
         self.check_audit_membership(oid, false)
     }
 
@@ -521,6 +548,7 @@ impl ObjectDatabase {
     pub fn set_clock_reader(&mut self, clock: Option<Arc<dyn ClockReader>>) {
         self.clocks.clock = clock;
         self.rebind_clocks();
+        self.lend_sc_clock();
     }
 
     /// Bind one process-local monotonic source to the database and every
@@ -575,19 +603,6 @@ impl ObjectDatabase {
         });
     }
 
-    /// Undo what a refused start began, before the database goes back to
-    /// its caller: the outputs it drove
-    /// ([`release_outputs`](Self::release_outputs)), and a registered
-    /// Network Port it published, once the port's owner has gone
-    /// ([`withdraw_network_port_internal`](Self::withdraw_network_port_internal)).
-    /// The server's refused start and the endpoint's both take this one
-    /// step (#2752, #2766).
-    #[doc(hidden)]
-    pub fn undo_refused_start_internal(&mut self) {
-        self.release_outputs();
-        self.withdraw_network_port_internal();
-    }
-
     /// Hand the database's clocks to every timed object again, after one of
     /// them changed.
     fn rebind_clocks(&mut self) {
@@ -604,8 +619,7 @@ impl ObjectDatabase {
     /// not a BACnet property or host callback, so built only for tests and
     /// with the `test-support` feature; `None` for any other object.
     #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn lighting_blink_count_internal(&mut self, oid: &ObjectIdentifier) -> Option<u64> {
+    pub fn lighting_blink_count(&mut self, oid: &ObjectIdentifier) -> Option<u64> {
         use crate::lighting::{BinaryLightingOutputObject, LightingOutputObject};
         let object = self
             .objects
@@ -637,40 +651,6 @@ impl ObjectDatabase {
     /// Read one coherent sample from the database's shared clock.
     pub fn clock_frame(&self) -> Option<ClockFrame> {
         self.clocks.clock.as_ref()?.read_clock()
-    }
-
-    #[doc(hidden)]
-    pub fn event_sequence_internal(&self) -> Arc<EventSequence> {
-        Arc::clone(&self.event_sequence)
-    }
-
-    /// Consume the next Device-local EventNotification sequence number.
-    ///
-    /// The counter wraps modulo 65536 as required by the timestamp production.
-    #[doc(hidden)]
-    pub fn next_event_sequence_number(&mut self) -> u16 {
-        let reservation = self.reserve_event_sequence_number();
-        let number = reservation.number();
-        let confirmed = self.confirm_event_sequence_number(reservation);
-        debug_assert!(
-            confirmed,
-            "a reservation cannot become stale without mutation"
-        );
-        number
-    }
-
-    /// Reserve the current sequence number without consuming it.
-    #[doc(hidden)]
-    pub fn reserve_event_sequence_number(&self) -> EventSequenceReservation {
-        EventSequenceReservation {
-            number: self.event_sequence.current(),
-        }
-    }
-
-    /// Consume an exact reservation if it is still current.
-    #[doc(hidden)]
-    pub fn confirm_event_sequence_number(&mut self, reservation: EventSequenceReservation) -> bool {
-        self.event_sequence.confirm(reservation.number)
     }
 
     /// Visit every `(ObjectIdentifier, &mut dyn BACnetObject)` pair.
@@ -741,6 +721,9 @@ fn retire(object: &mut dyn BACnetObject, retirement: Retirement) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) mod test_wrapper;
 
 #[cfg(test)]
 mod network_port_tests;

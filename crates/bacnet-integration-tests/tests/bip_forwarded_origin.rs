@@ -13,6 +13,7 @@
 use std::net::Ipv4Addr;
 
 use bacnet_network::router::{BACnetRouter, RouterOptions, RouterPort, StartedRouter};
+use bacnet_test_support::bounded;
 use bacnet_transport::any::AnyTransport;
 use bacnet_transport::bip::BipTransport;
 use bacnet_transport::bvll::decode_bip_mac;
@@ -21,7 +22,6 @@ use bacnet_transport::port::TransportPort;
 use bacnet_types::MacAddr;
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
-use tokio::time::{Duration, timeout};
 
 /// The B/IP network, and the one behind the router.
 const BIP_NET: u16 = 1;
@@ -73,10 +73,7 @@ async fn forwarded_origin_and_priority_survive_routing() {
     // The relay: SNET 1 and the origin's six octets as SADR, priority 3,
     // the APDU unchanged, unicast to station 5.
     let relayed = loop {
-        let received = timeout(Duration::from_secs(5), from_router.recv())
-            .await
-            .expect("the router relays it")
-            .unwrap();
+        let received = bounded(from_router.recv()).await.unwrap();
         // Skip the router's own network messages (its I-Am-Router).
         if received.npdu[1] & 0x80 == 0 {
             break received;
@@ -88,10 +85,7 @@ async fn forwarded_origin_and_priority_survive_routing() {
     assert_eq!(relayed.npdu.as_ref(), expected);
     assert_eq!(relayed.npdu[1] & 0x03, 3, "life-safety priority");
     assert!(!relayed.link_layer_group);
-    let to = timeout(Duration::from_secs(5), unicast_to.recv())
-        .await
-        .expect("the relay's destination is recorded")
-        .unwrap();
+    let to = bounded(unicast_to.recv()).await.unwrap();
     assert_eq!(to.as_slice(), [0x05]);
 
     router.stop().await.unwrap();

@@ -4,24 +4,13 @@ use bacnet_transport::sc::{ScControlRateLimit, ScNpduAdmissionPolicy, ScNpduDrop
 use pyo3::{PyResult, exceptions::PyValueError};
 use std::collections::HashMap;
 
-/// The SC NPDU admission policy from the `sc_npdu_per_origin_limit` and
-/// `sc_control_rate_limit` keywords, each accepted only for SC and checked
-/// with the native rules before any credential lookup or I/O.
+/// The SC NPDU admission policy from the `npdu_per_origin_limit` and
+/// `control_rate_limit` keywords, checked with the native rules before any
+/// credential lookup or I/O.
 pub(crate) fn policy(
-    transport: &str,
     limit: Option<usize>,
     control_rate_limit: Option<(u32, u32)>,
 ) -> PyResult<ScNpduAdmissionPolicy> {
-    for (name, given) in [
-        ("sc_npdu_per_origin_limit", limit.is_some()),
-        ("sc_control_rate_limit", control_rate_limit.is_some()),
-    ] {
-        if given && transport != "sc" {
-            return Err(PyValueError::new_err(format!(
-                "{name} applies only to transport='sc'"
-            )));
-        }
-    }
     let mut policy = ScNpduAdmissionPolicy::default();
     if let Some(limit) = limit {
         policy.per_origin_limit = limit;

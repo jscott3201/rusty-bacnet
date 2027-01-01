@@ -10,7 +10,6 @@ mod session;
 #[cfg(test)]
 mod tests;
 
-use application::Application;
 use bacnet_types::sync::MutexExt;
 use config::{PortConfig, PyBipRouterPort, RouterSettings};
 use lifecycle::Lifecycle;
@@ -27,8 +26,8 @@ fn router_not_started(state: bacnet_types::error::Lifecycle) -> PyErr {
     crate::errors::lifecycle_error(state, "router not started or already closing")
 }
 
-/// A B/IP router. With `application=`, a client and optionally a server run
-/// on its own application entity (#2071).
+/// A B/IP router. With `application=True`, one client or one node runs on
+/// its own application port (#2071, #3191).
 ///
 /// Use start/close or an async context. Successful awaited close joins all
 /// workers and transport cleanup. Failed close retains errors and prevents
@@ -36,8 +35,8 @@ fn router_not_started(state: bacnet_types::error::Lifecycle) -> PyErr {
 #[pyclass(name = "BACnetRouter", module = "rusty_bacnet")]
 pub(crate) struct PyBACnetRouter {
     configs: Vec<PortConfig>,
-    /// How the router shares its application entity (#2071).
-    application: Application,
+    /// Whether the router has an application port (#2071).
+    application: bool,
     /// The router's own options (#2725).
     settings: RouterSettings,
     lifecycle: Lifecycle<NativeSession>,
@@ -45,7 +44,8 @@ pub(crate) struct PyBACnetRouter {
 }
 
 impl PyBACnetRouter {
-    fn networks(&self) -> Vec<u16> {
+    /// The router's networks, in port order.
+    pub(crate) fn networks(&self) -> Vec<u16> {
         self.configs
             .iter()
             .map(|config| config.network_number)
@@ -71,11 +71,12 @@ impl PyBACnetRouter {
 impl PyBACnetRouter {
     /// Validate one to 255 immutable B/IP ports before any traffic.
     ///
-    /// `application` shares the router's own application entity (#2071):
-    /// `None` (forwarding only), `"client"` for one `BACnetClient`, or
-    /// `"client_and_server"` for a `BACnetClient` and a `BACnetServer`. Each
-    /// stack is built with `transport="router", router=router` and takes its
-    /// share when it starts, once per router start.
+    /// `application=True` gives the router an application port (#2071,
+    /// #3191), at the router's address on each of its networks, for one
+    /// `BACnetNode.router(router, ...)`, whose Device is then the router's
+    /// own, or for one `BACnetClient.router(router)`.
+    /// The one that starts takes the port, once per router start. Left
+    /// out, the router only forwards.
     ///
     /// The router's own options (#2725), `RouterOptions` in Rust, applied
     /// at each start: `remote_table_updates=True` takes routing-table
@@ -93,19 +94,18 @@ impl PyBACnetRouter {
     #[pyo3(signature = (
         ports,
         *,
-        application=None,
+        application=false,
         remote_table_updates=false,
         next_hop_rejects=false,
         control_policy="permissive",
     ))]
     fn new(
         ports: Vec<PyRef<'_, PyBipRouterPort>>,
-        application: Option<&str>,
+        application: bool,
         remote_table_updates: bool,
         next_hop_rejects: bool,
         control_policy: &str,
     ) -> PyResult<Self> {
-        let application = Application::parse(application)?;
         let settings =
             RouterSettings::parse(remote_table_updates, next_hop_rejects, control_policy)?;
         if ports.is_empty() || ports.len() > 255 {
@@ -133,11 +133,10 @@ impl PyBACnetRouter {
         })
     }
 
-    /// How the router shares its application entity: `None`, `"client"` or
-    /// `"client_and_server"`.
+    /// Whether the router has an application port, for one client or node.
     #[getter]
-    fn application(&self) -> Option<&'static str> {
-        self.application.name()
+    fn application(&self) -> bool {
+        self.application
     }
 
     /// Whether the router takes routing-table updates from another network.

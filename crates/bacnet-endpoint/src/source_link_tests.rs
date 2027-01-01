@@ -1,11 +1,13 @@
 //! Source Audit on links other than IPv4 B/IP (#2357): the per-link unicast
-//! rule, the SC and MS/TP builders' bindings, and an MS/TP and an SC session
+//! rule, the SC and MS/TP builders' bindings, and an MS/TP and an SC node
 //! that each record a peer's ReinitializeDevice and a local reset report
 //! through the Reporter's filters.
 use super::*;
 use crate::source_audit::recipient::{SourceLink, SourceRoutes};
+use crate::{Node, NodeBuilder, read_only_server};
 use bacnet_encoding::apdu::ConfirmedRequest;
 use bacnet_services::device_mgmt::ReinitializeDeviceRequest;
+use bacnet_transport::link::{MstpLink, Prebuilt, ScSocketLink};
 use bacnet_transport::mstp::{LoopbackSerial, MstpConfig, MstpTransport};
 use bacnet_transport::port::GroupDestinations;
 use bacnet_transport::test_transport::{SendMode, TestTransport};
@@ -68,13 +70,26 @@ fn each_link_takes_only_a_unicast_mac_of_its_own_format() {
     assert!(error.to_string().contains("duplicate"), "{error}");
 }
 
+/// A builder that reports source Audit over `link`, as bindings need.
+fn reporting<L: bacnet_transport::link::LinkSpec>(link: L) -> NodeBuilder<L> {
+    Node::builder(link)
+        .device(crate::DeviceIdentity::new(123, 42).unwrap())
+        .database(provisioned())
+        .server(read_only_server())
+        .source_audit_reporter(selected())
+}
+
+/// The SC and MS/TP links' bindings are checked before either link is
+/// opened, by the checks a build makes first.
 #[test]
 fn the_sc_and_mstp_builders_check_their_bindings() {
     let device = oid(ObjectType::DEVICE, 999);
     let sc = |vmac| {
-        crate::sc::ScEndpointBuilder::new([2; 6], [0x11; 16])
+        let (socket, _hub) = bacnet_transport::sc::LoopbackWebSocket::pair();
+        reporting(ScSocketLink::new(socket, [2; 6], [0x11; 16]))
             .source_audit_device_binding(device, vmac)
-            .validate_only()
+            .prepare()
+            .map(drop)
     };
     assert!(sc([3; 6]).is_ok());
     assert!(sc([0xFF; 6]).is_err());
@@ -82,39 +97,27 @@ fn the_sc_and_mstp_builders_check_their_bindings() {
     assert!(sc([2; 6]).is_err());
     let mstp = |station| {
         let (line, _peer) = LoopbackSerial::pair();
-        crate::mstp::MstpEndpointBuilder::new(line, 3)
+        reporting(MstpLink::new(line, 3))
             .source_audit_device_binding(device, station)
-            .build_session()
+            .prepare()
             .map(drop)
     };
     assert!(mstp(4).is_ok());
     assert!(mstp(0xFF).is_err());
     assert!(mstp(3).is_err());
-    // A bare transport can't keep route data.
-    let (line, _peer) = LoopbackSerial::pair();
-    assert!(
-        crate::mstp::MstpEndpointBuilder::new(line, 3)
-            .source_audit_device_binding(device, 4)
-            .build_transport()
-            .is_err()
-    );
 }
 
-/// A B/IP session refuses link bindings, and a non-B/IP one B/IP bindings,
+/// A B/IP node refuses link bindings, and a non-B/IP one B/IP bindings,
 /// at start.
 #[tokio::test(start_paused = true)]
 async fn bindings_of_the_wrong_link_fail_start() {
     let (sink, _records) = network().await;
-    let mut bip = session(database(false), SessionRole::ClientOnly, &sink)
-        .with_source_audit_device_binding(oid(ObjectType::DEVICE, 998), MacAddr::from_slice(&[4]));
+    let mut bip = node(database(false), &sink).await;
+    bip.source_audit_link_bindings
+        .push((oid(ObjectType::DEVICE, 998), MacAddr::from_slice(&[4])));
     assert!(bip.start().await.is_err());
     let (line, _peer) = LoopbackSerial::pair();
-    let mut mstp = crate::mstp::MstpEndpointBuilder::new(line, 3)
-        .role(SessionRole::ClientOnly)
-        .database(provisioned())
-        .build_session()
-        .unwrap()
-        .with_source_audit_reporter(selected());
+    let mut mstp = reporting(MstpLink::new(line, 3)).build().await.unwrap();
     mstp.source_audit_bindings
         .push((oid(ObjectType::DEVICE, 999), address(&sink)));
     assert!(mstp.start().await.is_err());
@@ -132,10 +135,8 @@ fn late_mac(inner: bacnet_transport::loopback::LoopbackTransport) -> TestTranspo
 }
 
 /// The selected Reporter's Reliability.
-async fn reporter_reliability<T: TransportPort + 'static>(
-    session: &EndpointSession<T>,
-) -> PropertyValue {
-    let db = session.database.as_ref().unwrap().read().await;
+async fn reporter_reliability<T: TransportPort + 'static>(node: &Node<T>) -> PropertyValue {
+    let db = node.database.as_ref().unwrap().read().await;
     db.get(&selected())
         .unwrap()
         .audit_reporter()
@@ -156,22 +157,25 @@ async fn a_binding_to_the_mac_learned_at_start_reads_configuration_error() {
     ] {
         let (inner, _peer) = bacnet_transport::loopback::LoopbackTransport::pair(vec![1], vec![2]);
         let transport = late_mac(inner);
-        let mut session =
-            EndpointSession::new(transport, SessionRole::ClientOnly, SessionConfig::default())
-                .unwrap()
-                .with_database(provisioned())
-                .with_source_audit_device_binding(
-                    oid(ObjectType::DEVICE, 999),
-                    MacAddr::from_slice(&[station]),
-                )
-                .with_source_audit_reporter(selected());
-        session.start().await.unwrap();
+        let mut node = Node::builder(Prebuilt::new(transport))
+            .device(crate::DeviceIdentity::new(123, 42).unwrap())
+            .database(provisioned())
+            .server(read_only_server())
+            .source_audit_reporter(selected())
+            .source_audit_device_binding(
+                oid(ObjectType::DEVICE, 999),
+                MacAddr::from_slice(&[station]),
+            )
+            .build()
+            .await
+            .unwrap();
+        node.start().await.unwrap();
         assert_eq!(
-            reporter_reliability(&session).await,
+            reporter_reliability(&node).await,
             PropertyValue::Enumerated(expected.to_raw()),
             "station {station}"
         );
-        session.stop().await.unwrap();
+        node.stop().await.unwrap();
     }
 }
 
@@ -180,29 +184,29 @@ async fn a_binding_to_the_mac_learned_at_start_reads_configuration_error() {
 /// started link: a binding to 000000 resolves, and one to this node's own
 /// VMAC, Device 123's, reads CONFIGURATION_ERROR.
 #[tokio::test]
-async fn a_bip6_session_checks_its_own_vmac_once_started() {
+async fn a_bip6_node_checks_its_own_vmac_once_started() {
     use bacnet_transport::bip6::Bip6Transport;
     for (vmac, expected) in [
         ([0, 0, 0], Reliability::NO_FAULT_DETECTED),
         ([0, 0, 123], Reliability::CONFIGURATION_ERROR),
     ] {
         let transport = Bip6Transport::new(std::net::Ipv6Addr::LOCALHOST, 0, Some(123));
-        let mut session =
-            EndpointSession::new(transport, SessionRole::ClientOnly, SessionConfig::default())
-                .unwrap()
-                .with_database(provisioned())
-                .with_source_audit_device_binding(
-                    oid(ObjectType::DEVICE, 999),
-                    MacAddr::from_slice(&vmac),
-                )
-                .with_source_audit_reporter(selected());
-        session.start().await.unwrap();
+        let mut node = Node::builder(Prebuilt::new(transport))
+            .device(crate::DeviceIdentity::new(123, 42).unwrap())
+            .database(provisioned())
+            .server(read_only_server())
+            .source_audit_reporter(selected())
+            .source_audit_device_binding(oid(ObjectType::DEVICE, 999), MacAddr::from_slice(&vmac))
+            .build()
+            .await
+            .unwrap();
+        node.start().await.unwrap();
         assert_eq!(
-            reporter_reliability(&session).await,
+            reporter_reliability(&node).await,
             PropertyValue::Enumerated(expected.to_raw()),
             "VMAC {vmac:?}"
         );
-        session.stop().await.unwrap();
+        node.stop().await.unwrap();
     }
 }
 
@@ -214,10 +218,9 @@ fn provisioned() -> ObjectDatabase {
 /// [`provisioned`] for Device `identity`.
 fn provisioned_for(identity: &crate::DeviceIdentity) -> ObjectDatabase {
     let mut db = database_for(identity, false);
-    db.set_clock_reader(None);
     db.get_mut(&oid(ObjectType::DEVICE, 123))
         .unwrap()
-        .device_authority_internal()
+        .device_authority()
         .unwrap()
         .provision_audit_recipient(BACnetRecipient::Device(oid(ObjectType::DEVICE, 999)))
         .unwrap();
@@ -225,16 +228,12 @@ fn provisioned_for(identity: &crate::DeviceIdentity) -> ObjectDatabase {
 }
 
 /// The selected Reporter now records only `operations`, at every level.
-async fn record_only<T: TransportPort + 'static>(
-    session: &EndpointSession<T>,
-    operations: &[AuditOperation],
-) {
+async fn record_only<T: TransportPort + 'static>(node: &Node<T>, operations: &[AuditOperation]) {
     let mut flags = AuditOperationFlags::empty();
     for operation in operations {
         flags.insert(*operation);
     }
-    session
-        .database
+    node.database
         .as_ref()
         .unwrap()
         .write()
@@ -254,8 +253,8 @@ async fn record_only<T: TransportPort + 'static>(
         .unwrap();
 }
 
-/// The peer's side: it asks the session to reinitialize and collects the
-/// Audit records the session sends it.
+/// The peer's side: it asks the node to reinitialize and collects the
+/// Audit records the node sends it.
 struct Peer<P: TransportPort + 'static> {
     network: NetworkLayer<P>,
     rx: bacnet_network::layer::ApduReceiver,
@@ -263,11 +262,11 @@ struct Peer<P: TransportPort + 'static> {
 }
 
 impl<P: TransportPort + 'static> Peer<P> {
-    /// Send `state` to `session` and return once its SimpleAck arrives,
+    /// Send `state` to `node` and return once its SimpleAck arrives,
     /// with any Audit record that came first.
     async fn reinitialize(
         &mut self,
-        session: &[u8],
+        node: &[u8],
         state: ReinitializedState,
         invoke_id: u8,
     ) -> Vec<BACnetAuditNotification> {
@@ -296,12 +295,12 @@ impl<P: TransportPort + 'static> Peer<P> {
         )
         .unwrap();
         self.network
-            .send_apdu(&bytes, session, true, NetworkPriority::Normal)
+            .send_apdu(&bytes, node, true, NetworkPriority::Normal)
             .await
             .unwrap();
         let mut early = Vec::new();
         loop {
-            let envelope = timeout(self.wait, self.rx.recv()).await.unwrap().unwrap();
+            let envelope = bounded_for(self.wait, self.rx.recv()).await.unwrap();
             match decode_apdu(envelope.apdu.clone()).unwrap() {
                 Apdu::SimpleAck(ack) if ack.invoke_id == invoke_id => return early,
                 Apdu::UnconfirmedRequest(_) => early.push(notification(&envelope, false).0),
@@ -311,7 +310,7 @@ impl<P: TransportPort + 'static> Peer<P> {
     }
 
     async fn record(&mut self) -> BACnetAuditNotification {
-        let envelope = timeout(self.wait, self.rx.recv()).await.unwrap().unwrap();
+        let envelope = bounded_for(self.wait, self.rx.recv()).await.unwrap();
         notification(&envelope, false).0
     }
 }
@@ -320,8 +319,8 @@ impl<P: TransportPort + 'static> Peer<P> {
 /// peer's reset names the peer, and a local one this device with no
 /// invoke ID.
 async fn records_resets<T: TransportPort + 'static, P: TransportPort + 'static>(
-    session: &EndpointSession<T>,
-    session_mac: &[u8],
+    node: &Node<T>,
+    node_mac: &[u8],
     peer: &mut Peer<P>,
 ) {
     let requester = BACnetRecipient::Address(BACnetAddress {
@@ -330,13 +329,13 @@ async fn records_resets<T: TransportPort + 'static, P: TransportPort + 'static>(
     });
     let this_device = BACnetRecipient::Device(oid(ObjectType::DEVICE, 123));
     // Resets filtered out: the backup step after them is the first record.
-    record_only(session, &[AuditOperation::DEVICE_BACKUP]).await;
+    record_only(node, &[AuditOperation::DEVICE_BACKUP]).await;
     let mut seen = peer
-        .reinitialize(session_mac, ReinitializedState::WARMSTART, 1)
+        .reinitialize(node_mac, ReinitializedState::WARMSTART, 1)
         .await;
-    session.report_device_reset_local().await.unwrap();
+    node.report_device_reset_local().await.unwrap();
     seen.extend(
-        peer.reinitialize(session_mac, ReinitializedState::START_BACKUP, 2)
+        peer.reinitialize(node_mac, ReinitializedState::START_BACKUP, 2)
             .await,
     );
     let backup = match seen.pop() {
@@ -345,11 +344,11 @@ async fn records_resets<T: TransportPort + 'static, P: TransportPort + 'static>(
     };
     assert!(seen.is_empty(), "filtered resets built records: {seen:?}");
     assert_eq!(backup.operation, AuditOperation::DEVICE_BACKUP);
-    assert_stamp(&backup.target_timestamp, session.server().is_some(), 0);
+    assert_stamp(&backup.target_timestamp, true, 0);
     // Resets recorded: the peer's, then the local one.
-    record_only(session, &[AuditOperation::DEVICE_RESET]).await;
+    record_only(node, &[AuditOperation::DEVICE_RESET]).await;
     let mut seen = peer
-        .reinitialize(session_mac, ReinitializedState::WARMSTART, 3)
+        .reinitialize(node_mac, ReinitializedState::WARMSTART, 3)
         .await;
     let peers = match seen.pop() {
         Some(record) => record,
@@ -358,7 +357,7 @@ async fn records_resets<T: TransportPort + 'static, P: TransportPort + 'static>(
     assert_eq!(peers.operation, AuditOperation::DEVICE_RESET);
     assert_eq!(peers.source_device, requester);
     assert_eq!(peers.invoke_id, Some(3));
-    session.report_device_reset_local().await.unwrap();
+    node.report_device_reset_local().await.unwrap();
     let local = peer.record().await;
     assert_eq!(local.operation, AuditOperation::DEVICE_RESET);
     assert_eq!(local.source_device, this_device);
@@ -366,11 +365,11 @@ async fn records_resets<T: TransportPort + 'static, P: TransportPort + 'static>(
     assert_eq!(local.target_device, this_device);
 }
 
-/// Two MS/TP masters on a loopback line: the session at station 1, the
+/// Two MS/TP masters on a loopback line: the node at station 1, the
 /// peer, Device 999, at station 2.
 #[tokio::test(start_paused = true)]
-async fn an_mstp_session_records_resets_through_its_reporter() {
-    let (session_line, peer_line) = LoopbackSerial::pair();
+async fn an_mstp_node_records_resets_through_its_reporter() {
+    let (node_line, peer_line) = LoopbackSerial::pair();
     let config = |this_station| MstpConfig {
         this_station,
         max_master: 3,
@@ -381,16 +380,16 @@ async fn an_mstp_session_records_resets_through_its_reporter() {
         .unwrap()
         .with_max_apdu(480)
         .unwrap();
-    let mut session = crate::mstp::MstpEndpointBuilder::new(session_line, 1)
-        .max_master(3)
+    let mut node = Node::builder(MstpLink::new(node_line, 1).max_master(3))
+        .device(identity.clone())
         .database(provisioned_for(&identity))
+        .server(allowing().on_reinitialize(|_, _| Ok(())))
+        .source_audit_reporter(selected())
         .source_audit_device_binding(oid(ObjectType::DEVICE, 999), 2)
-        .build_session()
-        .unwrap()
-        .with_source_audit_reporter(selected())
-        .device(identity)
-        .with_server(allowing().on_reinitialize(|_, _| Ok(())));
-    session.start().await.unwrap();
+        .build()
+        .await
+        .unwrap();
+    node.start().await.unwrap();
     let mut network = NetworkLayer::new(MstpTransport::new(peer_line, config(2)));
     let rx = network.start().await.unwrap();
     let mut peer = Peer {
@@ -398,15 +397,15 @@ async fn an_mstp_session_records_resets_through_its_reporter() {
         rx,
         wait: Duration::from_secs(10),
     };
-    records_resets(&session, &[1], &mut peer).await;
-    session.stop().await.unwrap();
+    records_resets(&node, &[1], &mut peer).await;
+    node.stop().await.unwrap();
     peer.network.stop().await.unwrap();
 }
 
-/// A BACnet/SC session and its peer, Device 999, on one hub.
+/// A BACnet/SC node and its peer, Device 999, on one hub.
 #[cfg(feature = "sc-tls")]
 #[tokio::test]
-async fn an_sc_session_records_resets_through_its_reporter() {
+async fn an_sc_node_records_resets_through_its_reporter() {
     use bacnet_transport::sc::ScTransport;
     use bacnet_transport::sc_hub::ScHub;
     use bacnet_transport::sc_tls::TlsWebSocket;
@@ -415,17 +414,18 @@ async fn an_sc_session_records_resets_through_its_reporter() {
         .await
         .unwrap();
     let url = format!("wss://127.0.0.1:{}", hub.local_addr().unwrap().port());
-    let (session_vmac, peer_vmac) = ([2; 6], [3; 6]);
+    let (node_vmac, peer_vmac) = ([2; 6], [3; 6]);
     let socket = TlsWebSocket::connect(&url, node_tls.clone()).await.unwrap();
-    let mut session = crate::sc::ScEndpointBuilder::new(session_vmac, [0x11; 16])
-        .database(provisioned())
-        .source_audit_device_binding(oid(ObjectType::DEVICE, 999), peer_vmac)
-        .build_hub_session(socket)
-        .unwrap()
-        .with_source_audit_reporter(selected())
+    let mut node = Node::builder(ScSocketLink::new(socket, node_vmac, [0x11; 16]))
         .device(crate::DeviceIdentity::new(123, 42).unwrap())
-        .with_server(allowing().on_reinitialize(|_, _| Ok(())));
-    session.start().await.unwrap();
+        .database(provisioned())
+        .server(allowing().on_reinitialize(|_, _| Ok(())))
+        .source_audit_reporter(selected())
+        .source_audit_device_binding(oid(ObjectType::DEVICE, 999), peer_vmac)
+        .build()
+        .await
+        .unwrap();
+    node.start().await.unwrap();
     let socket = TlsWebSocket::connect(&url, node_tls).await.unwrap();
     let mut network =
         NetworkLayer::new(ScTransport::new(socket, peer_vmac).with_device_uuid([0x22; 16]));
@@ -435,8 +435,8 @@ async fn an_sc_session_records_resets_through_its_reporter() {
         rx,
         wait: Duration::from_secs(10),
     };
-    records_resets(&session, &session_vmac, &mut peer).await;
-    session.stop().await.unwrap();
+    records_resets(&node, &node_vmac, &mut peer).await;
+    node.stop().await.unwrap();
     peer.network.stop().await.unwrap();
     hub.stop().await;
 }
@@ -470,3 +470,6 @@ fn sc_tls() -> (
 
 #[path = "source_routed_tests.rs"]
 mod routed;
+
+#[path = "source_router_port_tests.rs"]
+mod router_port;

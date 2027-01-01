@@ -346,7 +346,10 @@ fn file_persistence_keeps_a_forwarder_list_across_a_rebuild() {
     assert_eq!(rebuilt.recipient_list(), [destination(device(2), 6, false)]);
     assert!(rebuilt.recipient_list_saved());
     // No temporary file is left beside the list.
-    assert!(!path.with_file_name("lists.tmp").exists());
+    assert_eq!(
+        std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
+        1
+    );
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 

@@ -49,7 +49,7 @@ async fn device_events_emit_discovered_and_updated_for_i_am() {
     let sender_mac = vec![0x02];
     let (client_transport, sender_transport) =
         LoopbackTransport::pair(client_mac, sender_mac.clone());
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .build()
         .await
@@ -117,7 +117,7 @@ async fn a_second_claimant_is_discovered_and_reported_with_the_first() {
     let retained_mac = vec![0x03];
     let (client_transport, sender_transport) =
         LoopbackTransport::pair(client_mac, incoming_mac.clone());
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .build()
         .await
@@ -197,7 +197,7 @@ async fn a_second_claimant_is_discovered_and_reported_with_the_first() {
 #[tokio::test(start_paused = true)]
 async fn device_events_emit_lost_when_purge_removes_stale_device() {
     let (client_transport, _peer_transport) = LoopbackTransport::pair(vec![0x10], vec![0x11]);
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .build()
         .await
@@ -239,7 +239,7 @@ async fn device_events_emit_lost_when_purge_removes_stale_device() {
 #[tokio::test]
 async fn an_address_announcing_another_instance_loses_the_old_one() {
     let (client_transport, sender_transport) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .build()
         .await

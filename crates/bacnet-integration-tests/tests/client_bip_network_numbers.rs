@@ -10,6 +10,7 @@ mod support;
 #[path = "../../bacnet-endpoint/tests/support/port_retry.rs"]
 mod port_retry;
 use bacnet_client::client::{BACnetClient, ClientConfig, ClientOptions};
+use bacnet_test_support::bounded;
 use bacnet_transport::{
     bbmd::{BdtEntry, ForeignDevicePolicy},
     bip::{BipTransport, ForeignDeviceConfig},
@@ -47,7 +48,8 @@ async fn client(transport: BipTransport) -> std::io::Result<(Client, SocketAddrV
     let options = ClientOptions::default();
     // The router check after a window waits one APDU timeout (#2826).
     let config = ClientConfig {
-        apdu_timeout_ms: WINDOW_MS,
+        requests: bacnet_types::request_settings::RequestSettings::new()
+            .with_apdu_timeout(std::time::Duration::from_millis(WINDOW_MS)),
         ..ClientConfig::default()
     };
     let client = bounded(BACnetClient::start_with_options(config, transport, options))
@@ -73,7 +75,7 @@ async fn own_number(peer: &UdpSocket, local: SocketAddrV4, function: u8, value: 
 }
 /// Stops `client`, and rebinds its port to show the stop released the UDP
 /// socket before the client's Drop.
-async fn stop(mut client: Client, local: SocketAddrV4) -> std::io::Result<()> {
+async fn stop(client: Client, local: SocketAddrV4) -> std::io::Result<()> {
     bounded(client.stop()).await.unwrap();
     std::net::UdpSocket::bind(local).map(drop)
 }

@@ -28,7 +28,7 @@ def listed(*objects):
 
 class ObjectListFollowsTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.server = BACnetServer(2669, interface="127.0.0.1", port=0)
+        self.server = BACnetServer.bip(2669, interface="127.0.0.1", port=0)
         self.server.add_analog_input(1, "AI-1", units=62)
         self.server.add_binary_input(1, "BI-1")
         await self.server.start()
@@ -38,7 +38,7 @@ class ObjectListFollowsTests(unittest.IsolatedAsyncioTestCase):
 
         self.addAsyncCleanup(stop_server)
         self.address = await self.server.local_address()
-        self.client = BACnetClient(interface="127.0.0.1", port=0)
+        self.client = BACnetClient.bip(interface="127.0.0.1", port=0)
         await self.client.__aenter__()
 
         async def stop_client():

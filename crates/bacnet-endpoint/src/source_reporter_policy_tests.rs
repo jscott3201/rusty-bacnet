@@ -16,10 +16,8 @@ fn object_audit_policy_snapshot_is_forwarded_from_the_original_instance() {
         AnalogValueObject::new(7, "wrapped AV", EngineeringUnits::DEGREES_CELSIUS).unwrap();
     value.set_audit_policy(policy);
     let mut object: Box<dyn BACnetObject> = Box::new(value);
-    let owner = bacnet_objects::database::AuditOwnership::for_source(
-        oid(ObjectType::DEVICE, 123),
-        selected(),
-    );
+    let owner =
+        bacnet_objects::host::AuditOwnership::for_source(oid(ObjectType::DEVICE, 123), selected());
     source_reporter::install(
         &mut object,
         &owner,
@@ -77,10 +75,8 @@ fn sealed_policy_authority_forwards_assignment_and_dropped_preparation() {
         ..Default::default()
     });
     let mut object: Box<dyn BACnetObject> = Box::new(value);
-    let owner = bacnet_objects::database::AuditOwnership::for_source(
-        oid(ObjectType::DEVICE, 123),
-        selected(),
-    );
+    let owner =
+        bacnet_objects::host::AuditOwnership::for_source(oid(ObjectType::DEVICE, 123), selected());
     source_reporter::install(
         &mut object,
         &owner,

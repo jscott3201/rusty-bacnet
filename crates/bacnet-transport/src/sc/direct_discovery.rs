@@ -27,10 +27,11 @@
 //! These discovery/cache/idle deadlines are local policy. Annex AB.4.2 and
 //! AB.6.2 ground established direct selection and the handshake/address shape.
 
-use super::direct_membership::{DirectMembership, DirectRole, Refusal};
+use super::direct_membership::{Claim, DirectMembership, DirectRole, Refusal};
 pub(crate) use super::direct_pool::DirectPool;
-use super::direct_pool::PooledDirect;
-use std::collections::{HashMap, VecDeque};
+use super::direct_pool::{LinkEnd, PooledDirect};
+use super::direct_socket::DirectSocket;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{
@@ -52,7 +53,7 @@ use crate::sc_frame::{
     decode_sc_bvlc_result, encode_sc_message, is_valid_wss_uri,
 };
 
-use super::{ScConnection, ScConnectionState, WebSocketPort};
+use super::{ScConnection, ScConnectionState, ScDisconnectCause as Cause, WebSocketPort};
 
 /// Maximum cached direct-connection URI entries (owner-local bound).
 pub(crate) const DIRECT_URI_CACHE_MAX_ENTRIES: usize = 32;
@@ -82,91 +83,18 @@ pub(crate) const DIRECT_POOL_MAX_ENTRIES: usize = 16;
 pub(crate) const DIRECT_POOL_IDLE_TTL: Duration = Duration::from_secs(60);
 
 /// The node's timing that a link it dials inherits: the connect wait and
-/// the heartbeat `(interval, timeout)`, all in milliseconds.
+/// the heartbeat `(interval, timeout)`, in milliseconds, and the wait for a
+/// Disconnect-ACK (#2852).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct DirectTiming {
     pub(crate) connect_timeout_ms: u64,
     pub(crate) heartbeat_ms: (u64, u64),
+    pub(crate) disconnect_wait: Duration,
 }
 
-/// Backoff delay for `consecutive_failures` (1-indexed) direct failures.
-///
-/// Exponential `200ms, 400ms, 800ms, ...` capped at 5s. Pure and
-/// time-virtualized: tests assert progression without sleeping.
-pub(crate) fn redial_backoff_delay(consecutive_failures: u32) -> Duration {
-    let shift = consecutive_failures.saturating_sub(1).min(5);
-    DIRECT_REDIAL_INITIAL_BACKOFF
-        .saturating_mul(1u32 << shift)
-        .min(DIRECT_REDIAL_MAX_BACKOFF)
-}
-
-#[derive(Debug, Clone)]
-struct BackoffEntry {
-    consecutive_failures: u32,
-    not_before: Instant,
-}
-
-/// Bounded per-URI redial backoff table with FIFO eviction.
-///
-/// `is_backed_off` is a pure `Instant` comparison (no timers); failures
-/// advance the exponential delay, successes remove the entry.
-pub(crate) struct RedialBackoff {
-    entries: HashMap<String, BackoffEntry>,
-    order: VecDeque<String>,
-}
-
-impl RedialBackoff {
-    pub(crate) fn new() -> Self {
-        Self {
-            entries: HashMap::new(),
-            order: VecDeque::new(),
-        }
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    pub(crate) fn is_backed_off(&self, uri: &str, now: Instant) -> bool {
-        self.entries
-            .get(uri)
-            .is_some_and(|entry| now < entry.not_before)
-    }
-
-    pub(crate) fn record_failure(&mut self, uri: String, now: Instant) {
-        let failures = self
-            .entries
-            .get(&uri)
-            .map(|entry| entry.consecutive_failures.saturating_add(1))
-            .unwrap_or(1);
-        if !self.entries.contains_key(&uri) {
-            self.order.push_back(uri.clone());
-        }
-        let delay = redial_backoff_delay(failures);
-        self.entries.insert(
-            uri,
-            BackoffEntry {
-                consecutive_failures: failures,
-                not_before: now + delay,
-            },
-        );
-        while self.entries.len() > DIRECT_REDIAL_MAX_ENTRIES {
-            match self.order.pop_front() {
-                Some(oldest) => {
-                    self.entries.remove(&oldest);
-                }
-                None => break,
-            }
-        }
-    }
-
-    pub(crate) fn record_success(&mut self, uri: &str) {
-        if self.entries.remove(uri).is_some() {
-            self.order.retain(|existing| existing != uri);
-        }
-    }
-}
+pub(crate) use super::direct_backoff::RedialBackoff;
+#[cfg(test)]
+pub(crate) use super::direct_backoff::redial_backoff_delay;
 
 #[derive(Debug, Clone)]
 struct CacheEntry {
@@ -320,6 +248,8 @@ pub(crate) struct DirectShared<W: WebSocketPort> {
     pending: StdMutex<Waiters>,
     dialer: Mutex<Option<DirectDialer<W>>>,
     backoff: Mutex<RedialBackoff>,
+    /// Dials given up because another holder has the peer's UUID (#2954).
+    other_holder: crate::warn_throttle::WarnThrottle,
     pool: StdMutex<DirectPool>,
     enabled: AtomicBool,
     workers: StdMutex<Vec<tokio::task::JoinHandle<()>>>,
@@ -328,6 +258,10 @@ pub(crate) struct DirectShared<W: WebSocketPort> {
     physical: Arc<Semaphore>,
     #[cfg(feature = "sc-tls")]
     intake: StdMutex<Option<super::direct_pool::DirectIntake>>,
+    /// The port configuration dials go through, whose initiate setting
+    /// turns discovery on and off (#2852).
+    #[cfg(feature = "sc-tls")]
+    pub(super) port: StdMutex<Option<crate::sc_tls::ScPortTls>>,
 }
 
 impl<W: WebSocketPort> DirectShared<W> {
@@ -337,6 +271,7 @@ impl<W: WebSocketPort> DirectShared<W> {
             pending: StdMutex::new(Waiters::default()),
             dialer: Mutex::new(None),
             backoff: Mutex::new(RedialBackoff::new()),
+            other_holder: Default::default(),
             pool: StdMutex::new(DirectPool::new()),
             enabled: AtomicBool::new(true),
             workers: StdMutex::new(Vec::new()),
@@ -345,7 +280,19 @@ impl<W: WebSocketPort> DirectShared<W> {
             physical: Arc::new(Semaphore::new(DIRECT_POOL_MAX_ENTRIES * 2)),
             #[cfg(feature = "sc-tls")]
             intake: StdMutex::new(None),
+            #[cfg(feature = "sc-tls")]
+            port: StdMutex::new(None),
         }
+    }
+
+    /// Whether discovery and dials run: not disabled, and, through a
+    /// port's configuration, its initiate setting on (#2852).
+    pub(super) fn initiates(&self) -> bool {
+        #[cfg(feature = "sc-tls")]
+        if (self.port.locked().as_ref()).is_some_and(|port| !port.initiates()) {
+            return false;
+        }
+        self.enabled.load(Ordering::Acquire)
     }
 }
 
@@ -384,6 +331,9 @@ impl<W: WebSocketPort> super::ScTransport<W> {
         F: Fn(String) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<W, Error>> + Send + 'static,
     {
+        // A dial of the application's own (#2852).
+        #[cfg(feature = "sc-tls")]
+        self.forget_direct_port(None);
         let shared = match self.direct.take() {
             Some(shared) => shared,
             None => Arc::new(DirectShared::new(self.direct_membership.clone())),
@@ -400,8 +350,14 @@ impl<W: WebSocketPort> super::ScTransport<W> {
     /// Before start, enable direct discovery using the built-in authenticated TLS
     /// adapter. Only this path admits outbound application NPDUs with verified
     /// leaf/incarnation evidence and an original-socket response capability.
+    ///
+    /// A transport whose hub dials go through a port's TLS configuration
+    /// ([`ScPortTls::connect`](crate::sc_tls::ScPortTls::connect)) no longer
+    /// takes its port's changes once given another configuration here: use
+    /// [`with_direct_port_tls`](Self::with_direct_port_tls) for that.
     #[cfg(feature = "sc-tls")]
     pub fn with_direct_tls(mut self, config: crate::sc_tls::ScNodeTlsConfig) -> Self {
+        self.forget_direct_port(None);
         self = self.with_direct_discovery(true);
         if let Some(shared) = &self.direct {
             *shared
@@ -410,6 +366,51 @@ impl<W: WebSocketPort> super::ScTransport<W> {
                 .expect("builder has no active dial") = Some(DirectDialer::Tls(config));
         }
         self
+    }
+
+    /// [`with_direct_tls`](Self::with_direct_tls), dialling through
+    /// `port`, a BACnet/SC port's TLS configuration (#2852): each dial
+    /// takes the configuration in effect there when it begins, and while
+    /// the port's initiate setting is off there is no discovery and no
+    /// dial. A connection dialled under a configuration an activation has
+    /// replaced since is closed before any NPDU crosses it, and the
+    /// activation's reconnect retires the rest. With the hub dialled
+    /// through the same configuration
+    /// ([`ScPortTls::connect`](crate::sc_tls::ScPortTls::connect)), the
+    /// link takes its port's changes; through another, or none, it takes
+    /// none.
+    #[cfg(feature = "sc-tls")]
+    pub fn with_direct_port_tls(mut self, port: &crate::sc_tls::ScPortTls) -> Self {
+        self.forget_direct_port(Some(port));
+        port.bind_direct(&self.direct_membership);
+        self = self.with_direct_discovery(true);
+        if let Some(shared) = &self.direct {
+            *shared.port.locked() = Some(port.clone());
+            *shared
+                .dialer
+                .try_lock()
+                .expect("builder has no active dial") = Some(DirectDialer::Port(port.clone()));
+        }
+        self
+    }
+
+    /// Forget every port configuration but `keep` that this link was
+    /// bound to, by [`with_direct_port_tls`](Self::with_direct_port_tls)
+    /// or by its hub dials: discovery no longer follows its initiate
+    /// setting, the link takes none of its changes, and its activations no
+    /// longer retire this link's members, unless its listener accepts
+    /// through it.
+    #[cfg(feature = "sc-tls")]
+    fn forget_direct_port(&self, keep: Option<&crate::sc_tls::ScPortTls>) {
+        let kept = |port: &crate::sc_tls::ScPortTls| keep.is_some_and(|keep| keep.same(port));
+        let direct = (self.direct.as_ref()).and_then(|shared| shared.port.locked().take());
+        let hub = self.observer.port_tls.locked().clone();
+        if !hub.as_ref().is_some_and(kept) {
+            self.forget_hub_port();
+        }
+        if let Some(port) = direct.filter(|port| !kept(port) && !self.direct_through(port)) {
+            port.unbind_direct(&self.direct_membership);
+        }
     }
 
     #[cfg(all(test, feature = "sc-tls"))]
@@ -422,6 +423,12 @@ impl<W: WebSocketPort> super::ScTransport<W> {
 
     pub(super) fn direct_shared(&self) -> Option<Arc<DirectShared<W>>> {
         self.direct.clone()
+    }
+
+    /// Whether discovery and dials run now; `None` without discovery.
+    #[cfg(all(test, feature = "sc-tls"))]
+    pub(crate) fn direct_initiates_for_test(&self) -> Option<bool> {
+        self.direct.as_ref().map(|shared| shared.initiates())
     }
 
     #[cfg(test)]
@@ -529,21 +536,48 @@ impl<W: WebSocketPort> DirectShared<W> {
         self.pool.lock().unwrap().get(vmac, now)
     }
 
-    /// URIs still eligible for dial (ACK order preserved).
+    /// The URIs to dial, in the ACK's order: each once, so an ACK that
+    /// repeats one can't make a send dial it again (#2852), and none
+    /// backed off.
     async fn eligible_uris(&self, uris: &[String], now: Instant) -> Vec<String> {
         let guard = self.backoff.lock().await;
+        let mut seen = HashSet::new();
         uris.iter()
-            .filter(|uri| !guard.is_backed_off(uri, now))
+            .filter(|uri| !guard.is_backed_off(uri, now) && seen.insert(uri.as_str()))
             .cloned()
             .collect()
     }
 
-    async fn note_direct_failure(&self, uri: &str) {
+    /// Back `uri` off after a dial of it for `dest` failed with `cause`,
+    /// which the connection's record keeps (#2852).
+    async fn note_direct_failure(&self, uri: &str, dest: Vmac, cause: &Cause) {
+        self.membership.dial_failed(dest, uri, cause);
         let now = Instant::now();
         self.backoff
             .lock()
             .await
             .record_failure(uri.to_owned(), now);
+    }
+
+    /// Give up a socket dialled to `uri` that is no route: back the URI
+    /// off first, so sends during the goodbye go by the hub while its delay
+    /// lasts, then count the delay again from the goodbye's end, so a sender
+    /// that waits for each reply doesn't redial. A goodbye that outlasts the
+    /// delay (a peer that never answers) leaves its end open to a concurrent
+    /// send, whose failed dial then lengthens the delay (#2852).
+    async fn give_up(
+        &self,
+        (uri, dest): (&str, Vmac),
+        ws: &DirectSocket<W>,
+        wait: Duration,
+        answer: Duration,
+    ) {
+        // Either way the Connect-Accept was not the peer's to give: it
+        // named another node, or an identity another certificate holds.
+        let cause = Cause::UnexpectedConnectReply;
+        self.note_direct_failure(uri, dest, &cause).await;
+        LinkEnd::Retired.say_goodbye(ws, wait, answer).await;
+        self.backoff.lock().await.restart_delay(uri, Instant::now());
     }
 
     async fn note_direct_success(&self, uri: &str) {
@@ -680,9 +714,9 @@ impl<W: WebSocketPort> DirectShared<W> {
             };
             let mut buf = BytesMut::new();
             encode_sc_message(&mut buf, &request);
-            (entry, buf.freeze().to_vec(), receiver)
+            (entry, buf.freeze(), receiver)
         };
-        if ws.send(&request_bytes).await.is_err() {
+        if ws.send(request_bytes).await.is_err() {
             return None;
         }
         let wait = Duration::from_millis(connect_timeout_ms.max(1));
@@ -709,8 +743,9 @@ impl<W: WebSocketPort> DirectShared<W> {
         let DirectTiming {
             connect_timeout_ms,
             heartbeat_ms,
+            disconnect_wait,
         } = timing;
-        if !self.enabled.load(Ordering::Acquire) || dest == BROADCAST_VMAC {
+        if !self.initiates() || dest == BROADCAST_VMAC {
             return Err(Failure::Unavailable);
         }
         if let Some(route) = self.membership.route(&dest) {
@@ -737,8 +772,12 @@ impl<W: WebSocketPort> DirectShared<W> {
                 .map_err(|_| Failure::Unavailable)?;
             let ws = match tokio::time::timeout(wait, dialer.dial(uri.clone())).await {
                 Ok(Ok(ws)) => ws,
-                _ => {
-                    self.note_direct_failure(&uri).await;
+                failed => {
+                    let cause = match failed {
+                        Ok(Err(error)) => Cause::from_error(&error),
+                        _ => Cause::DialTimeout { stage: None },
+                    };
+                    self.note_direct_failure(&uri, dest, &cause).await;
                     continue;
                 }
             };
@@ -754,12 +793,17 @@ impl<W: WebSocketPort> DirectShared<W> {
                     .await
             {
                 super::handshake::close_failed_connect(&ws, &error).await;
-                self.note_direct_failure(&uri).await;
+                let cause = Cause::from_error(&error);
+                self.note_direct_failure(&uri, dest, &cause).await;
                 continue;
             }
             // A connected socket this dial gives up from here on ends in
-            // order: Disconnect-Request, then close 1000 (#2520).
-            let goodbye = super::direct_pool::LinkEnd::Retired;
+            // order: Disconnect-Request, then close 1000 (#2520). The send
+            // waits for its answer at most the close grace, not the
+            // configured disconnect wait: no stop budget bounds this path,
+            // and it holds a dial permit and a socket permit (#2852).
+            let goodbye = LinkEnd::Retired;
+            let goodbye_wait = wait.min(super::CLOSE_GRACE);
             let identity = {
                 let p = probe.lock().await;
                 (p.hub_vmac == Some(dest)).then(|| {
@@ -775,23 +819,39 @@ impl<W: WebSocketPort> DirectShared<W> {
                 })
             };
             let Some(identity) = identity else {
-                goodbye.say_goodbye(&ws, wait).await;
+                // The URI answers with another VMAC: it backs off as after
+                // any failed dial (#2852).
+                self.give_up((&uri, dest), &ws, wait, goodbye_wait).await;
                 continue;
             };
             let Some((limits, local_limits, uuid, local_uuid, local_vmac)) = identity else {
-                goodbye.say_goodbye(&ws, wait).await;
+                goodbye.say_goodbye(&ws, wait, goodbye_wait).await;
                 return Err(Failure::Unavailable);
             };
             let mut socket = Some(ws);
+            let mut contested = None;
             let pooled: Result<PooledDirect, Failure> = 'pooled: {
                 let mut pool = self.pool.locked();
-                if !self.enabled.load(Ordering::Acquire) {
+                if !self.initiates() {
                     break 'pooled Err(Failure::Unavailable);
                 }
                 pool.prune(Instant::now());
-                let mut reservation = self.membership.reserve(
+                // The dialled peer's verified certificate holds what it
+                // claims (#2954); a custom factory's socket has none.
+                #[cfg(feature = "sc-tls")]
+                let holder = socket
+                    .as_ref()
+                    .and_then(super::direct_socket::DirectSocket::leaf)
+                    .map(crate::port::ScPrincipal::from_leaf_sha256);
+                #[cfg(not(feature = "sc-tls"))]
+                let holder = None;
+                let claim = Claim {
                     uuid,
-                    dest,
+                    vmac: dest,
+                    holder,
+                };
+                let mut reservation = self.membership.reserve(
+                    claim,
                     local_uuid,
                     local_vmac,
                     DirectRole::Outbound,
@@ -800,17 +860,27 @@ impl<W: WebSocketPort> DirectShared<W> {
                 if matches!(reservation, Err(Refusal::Resources)) {
                     pool.evict_oldest();
                     reservation = self.membership.reserve(
-                        uuid,
-                        dest,
+                        claim,
                         local_uuid,
                         local_vmac,
                         DirectRole::Outbound,
                         DIRECT_POOL_MAX_ENTRIES,
                     );
                 }
-                let Ok(reservation) = reservation else {
-                    break 'pooled Err(Failure::Unavailable);
+                let reservation = match reservation {
+                    Ok(reservation) => reservation,
+                    Err(refusal) => {
+                        contested = (refusal == Refusal::OtherHolder).then_some(holder);
+                        break 'pooled Err(Failure::Unavailable);
+                    }
                 };
+                let reached = socket.as_ref().and_then(DirectSocket::peer_address);
+                let reservation = reservation.dialled(&uri, reached);
+                // Admitted only while the port configuration it was dialled
+                // through is in effect (#2852).
+                #[cfg(feature = "sc-tls")]
+                let reservation =
+                    reservation.under(socket.as_ref().and_then(DirectSocket::port_trust));
                 let member = reservation.commit_with_limits(limits, wait);
                 pool.prune(Instant::now());
                 let (pooled, worker) = PooledDirect::start(
@@ -821,6 +891,7 @@ impl<W: WebSocketPort> DirectShared<W> {
                     self.intake.locked().clone(),
                     local_limits,
                     heartbeat_ms,
+                    disconnect_wait,
                 );
                 let mut workers = self.workers.locked();
                 workers.retain(|task| !task.is_finished());
@@ -831,7 +902,24 @@ impl<W: WebSocketPort> DirectShared<W> {
             let pooled = match (pooled, socket) {
                 (Ok(pooled), _) => pooled,
                 (Err(failure), Some(ws)) => {
-                    goodbye.say_goodbye(&ws, wait).await;
+                    let Some(holder) = contested else {
+                        goodbye.say_goodbye(&ws, wait, goodbye_wait).await;
+                        return Err(failure);
+                    };
+                    // The other holder's member may stay for long, so this
+                    // URI backs off on the redial curve, as after a failed
+                    // handshake: 200 ms, doubling to at most 5 s (#2954).
+                    self.give_up((&uri, dest), &ws, wait, goodbye_wait).await;
+                    let holder = holder.map_or_else(
+                        || "no certificate".to_owned(),
+                        |principal| format!("{principal:?}"),
+                    );
+                    crate::warn_throttled!(
+                        self.other_holder,
+                        "direct dial to {uri} given up: its peer ({holder}) claims Device UUID \
+                         {:032x}, which another certificate holds",
+                        u128::from_be_bytes(uuid)
+                    );
                     return Err(failure);
                 }
                 (Err(failure), None) => return Err(failure),

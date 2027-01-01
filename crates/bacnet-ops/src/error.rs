@@ -3,8 +3,9 @@
 //!
 //! The low-level client's errors are sorted by what a caller does next:
 //! fix the text it gave ([`OpsError::Parse`]), name the device another way
-//! ([`OpsError::UnknownDevice`], [`OpsError::Ambiguous`]), try again later
-//! ([`OpsError::Unreachable`]), or take the device's answer
+//! ([`OpsError::UnknownDevice`], [`OpsError::Ambiguous`]), make room in the
+//! discovery table ([`OpsError::TableFull`], [`OpsError::NoRoomForRoute`]),
+//! try again later ([`OpsError::Unreachable`]), or take the device's answer
 //! ([`OpsError::Refused`]). Every other client error passes through as
 //! [`OpsError::Client`] unchanged, so the typed errors of `bacnet-types`
 //! (#1833) reach the caller as they are. A device that breaks the rules of
@@ -18,7 +19,10 @@
 //! no Priority_Array is [`OpsError::NoPriorityArray`]. With `sc-tls`, TLS
 //! material a BACnet/SC configuration refused is `OpsError::Tls`, so `?` on
 //! `ScNodeTlsConfig::from_pem_files` keeps its typed error (#2600).
-//! [`OpsError::written`] says whether a write went through first.
+//! [`OpsError::written`] says whether a write went through first. A
+//! request the limits held back from the requests kept together
+//! ([`Device::together`](crate::Device::together)) is
+//! [`OpsError::Together`], with nothing sent.
 
 use std::fmt;
 
@@ -33,6 +37,8 @@ use crate::client::{
 use crate::device::{Answer, DeviceAddress};
 use crate::format::PropertyError;
 use crate::label::kebab;
+use crate::limits::TogetherError;
+use crate::sc_port::ScPortFault;
 use crate::watch::WatchError;
 use crate::write::{WriteDenied, Written};
 
@@ -91,8 +97,10 @@ pub enum OpsError {
     /// Two or more addresses claim the instance named, so which device is
     /// meant is unknown: none of them confirmed it, asked which device
     /// answers there, or two or more did or said nothing either way
-    /// (#2824). Nothing but those questions was sent. Name one of
-    /// `candidates` by its address instead.
+    /// (#2824). So fails a write or command, too, when an address nobody
+    /// asked yet claimed the instance during each of its two waits for its
+    /// turn at the device (#3268). Nothing but those questions was sent.
+    /// Name one of `candidates` by its address instead.
     Ambiguous {
         /// The Device instance named.
         instance: u32,
@@ -109,7 +117,9 @@ pub enum OpsError {
     /// following it was refused (#2795), as its table row names another
     /// device at the address the handle holds and, asked, the device there
     /// is silent or another, or no route to it is known, and a write never
-    /// goes to another address on its own. A read through a following
+    /// goes to another address on its own; or as that device announced
+    /// itself as another during each of the write's two waits for its turn
+    /// (#3268). A read through a following
     /// handle looks for the device, asking its address first; a write after
     /// it goes where the read moved the handle.
     NotConfirmed {
@@ -127,22 +137,55 @@ pub enum OpsError {
         candidate: Option<DeviceAddress>,
         /// What the device at `at` did when asked which device it is:
         /// silent, another instance, no such Device object, or the question
-        /// turned away; `None` when it wasn't asked, as no route to it is
-        /// known.
+        /// turned away; or, not asked, that it announced itself as another
+        /// while the write waited ([`Answer::Announced`]). `None` when it
+        /// wasn't asked, as no route to it is known.
         answer: Option<Answer>,
         /// A handle's first placement by instance (#2824), rather than a
         /// write through a following handle (#2795).
         placing: bool,
     },
     /// A first placement of `instance` by its instance settled with the
-    /// client's discovery table full (4,096 addresses, #2824): an I-Am from
-    /// an address the table held no row for, the device's own answer to
-    /// the Who-Is among them, was dropped unheard, so the claims it holds
-    /// may leave the device out. Nothing but the Who-Is was sent. Name the
-    /// device by its address, or make room in the table.
+    /// client's discovery table full (4,096 addresses, #2824), and no row
+    /// left of those it keeps for answers to a Who-Is for one instance
+    /// (#2833): the 1,024 rows are taken, five or more new addresses
+    /// answered, the Who-Is went out more than 30 seconds ago or while 256
+    /// other instances were looked for, or none was sent. An answer dropped
+    /// during the placement counts though rows went since. The device's own
+    /// answer may have been dropped unheard, so the claims the table holds
+    /// may leave it out. A write or command through handles whose place is
+    /// contested fails so as well, when it asks again, or when such an
+    /// answer was dropped as it waited for its turn at the device a second
+    /// time (#3268). Nothing but the Who-Is, and then the questions which
+    /// device answers, was sent. Name the device by
+    /// its address, or make room in the table. An address behind a router
+    /// serves only while the table holds a row for it, which names the
+    /// router: with none, the station is looked for by a Who-Is that names
+    /// no instance, whose answer finds no room either
+    /// ([`NoRoomForRoute`](Self::NoRoomForRoute)).
     TableFull {
         /// The Device instance named.
         instance: u32,
+    },
+    /// No route to the station at a remote `address`, for want of room in
+    /// the client's discovery table (4,096 addresses, #3248): only the
+    /// station's row there names its router, and the table has none for it.
+    /// Either a lookup by the address got no answer the client kept, and the
+    /// table dropped an I-Am meanwhile, the station's own or another's, so
+    /// the station may be there or silent; or a request through a handle
+    /// pinned to the address found its row gone and the table full; or one
+    /// through a handle following an instance looked for its device there
+    /// again, and the rows kept for its answer were taken too. Nothing of
+    /// the request that failed so was sent but a lookup's Who-Is. Requests
+    /// before it in the same call may have gone: this can end a read part
+    /// way, or be the source of a [`ReadBack`](Self::ReadBack) or a
+    /// [`ScPortFault::VerdictUnread`], whose write went through. Make room
+    /// in the table, or name the router too, in a request of the low-level
+    /// client's ([`Station::routed`](crate::Station::routed)). A Who-Is
+    /// that couldn't be sent is not this error, but the link's own.
+    NoRoomForRoute {
+        /// The station's address.
+        address: DeviceAddress,
     },
     /// The device, or the way to it, didn't answer: the request timed out
     /// (the client's own timeout, or the transaction state machine giving
@@ -226,6 +269,22 @@ pub enum OpsError {
         /// Why that element's read failed.
         source: Box<OpsError>,
     },
+    /// A step on a BACnet/SC port's certificates failed other than by the
+    /// device's refusal or silence ([`crate::sc_port`]): the object is not
+    /// such a port, the input is not a certificate, or a step after an
+    /// acknowledged one failed, which the fault says (#2852).
+    ScPort(ScPortFault),
+    /// A request inside [`Device::together`](crate::Device::together) that
+    /// wasn't sent, which the [`TogetherError`] says why: the longest time
+    /// the device may be held is over, or the request was for another
+    /// device, which other requests kept together hold. Nothing of it was
+    /// sent, for a write too, and the device isn't at fault: it is
+    /// [`failed_locally`](Self::failed_locally), never
+    /// [`unreachable`](Self::unreachable). It speaks of the one request that
+    /// was refused: in a call that sends several, an earlier one may have
+    /// gone. A write that went, whose read after it was refused so, is
+    /// [`ReadBack`](Self::ReadBack), with this as its source.
+    Together(TogetherError),
 }
 
 impl OpsError {
@@ -261,10 +320,13 @@ impl OpsError {
                  the handle again once the device answers, after a discovery if it moved"
             ),
             (false, candidate) => {
+                let when = match answer {
+                    Some(Answer::Announced(_)) => "while the write waited for its turn",
+                    _ => "asked which device answers there",
+                };
                 let mut text = format!(
                     "device {instance} isn't confirmed at {at}, where the handle reaches it: \
-                     asked which device answers there, {said}, and a write never goes \
-                     elsewhere on its own"
+                     {when}, {said}, and a write never goes elsewhere on its own"
                 );
                 if let Some(candidate) = candidate {
                     text.push_str(&format!(
@@ -322,6 +384,7 @@ impl OpsError {
             Self::Unreachable { .. } => true,
             Self::Client(error) => is_unreachable(error),
             Self::ObjectList { source, .. } => source.unreachable(),
+            Self::ScPort(fault) => fault.source().is_some_and(Self::unreachable),
             _ => false,
         }
     }
@@ -337,8 +400,10 @@ impl OpsError {
     /// answering.
     pub fn failed_locally(&self) -> bool {
         match self {
+            Self::Together(_) => true,
             Self::Client(error) => is_failed_locally(error),
             Self::ObjectList { source, .. } => source.failed_locally(),
+            Self::ScPort(fault) => fault.source().is_some_and(Self::failed_locally),
             _ => false,
         }
     }
@@ -349,6 +414,7 @@ impl OpsError {
         match self {
             Self::Unreachable { source: error, .. } | Self::Client(error) => is_timed_out(error),
             Self::ObjectList { source, .. } => source.timed_out(),
+            Self::ScPort(fault) => fault.source().is_some_and(Self::timed_out),
             _ => false,
         }
     }
@@ -359,6 +425,7 @@ impl OpsError {
             Self::Refused { error, .. } => Some(*error),
             Self::Client(error) => error.remote(),
             Self::ObjectList { source, .. } => source.remote(),
+            Self::ScPort(fault) => fault.source().and_then(Self::remote),
             Self::NoPriorityArray { .. } => Some(RemoteError::Error {
                 class: ErrorClass::PROPERTY,
                 code: ErrorCode::UNKNOWN_PROPERTY,
@@ -384,7 +451,8 @@ impl OpsError {
 impl From<Error> for OpsError {
     /// A client error that names no device a request went to: the device
     /// lookups' errors as [`UnknownDevice`](Self::UnknownDevice) and
-    /// [`Ambiguous`](Self::Ambiguous), anything else as
+    /// [`Ambiguous`](Self::Ambiguous), [`Error::Together`] as
+    /// [`Together`](Self::Together), anything else as
     /// [`Client`](Self::Client). The [`Device`](crate::Device) methods sort
     /// a request's error by its device instead.
     fn from(error: Error) -> Self {
@@ -403,6 +471,7 @@ impl From<Error> for OpsError {
                     .filter_map(|c| DeviceAddress::new(c.network_number, &c.mac_address).ok())
                     .collect(),
             },
+            Error::Together(held) => Self::Together(held),
             error => Self::Client(error),
         }
     }
@@ -490,9 +559,17 @@ impl fmt::Display for OpsError {
             }
             Self::TableFull { instance } => write!(
                 f,
-                "device {instance} isn't placed: the discovery table is full (4,096 \
-                 addresses), so the device's own answer to the Who-Is for it may have been \
-                 dropped unheard; nothing was asked: name the device by its address"
+                "device {instance} isn't placed: the discovery table is full, or was during \
+                 the lookup (4,096 addresses, and no room left for its answers), so the device's \
+                 own answer to the Who-Is for it may have been dropped unheard; nothing more \
+                 was sent: name the device by its address (one behind a router serves only \
+                 while the table holds it)"
+            ),
+            Self::NoRoomForRoute { address } => write!(
+                f,
+                "no route to {address}: the discovery table is full, or was while the station \
+                 was looked for (4,096 addresses), so an I-Am from it may have been dropped, \
+                 and only its row there says which router serves it"
             ),
             Self::Unreachable { source, .. } => write!(f, "{source}"),
             Self::Refused {
@@ -512,6 +589,8 @@ impl fmt::Display for OpsError {
                 source,
             } => write!(f, "Object_List element {index} of {total}: {source}"),
             Self::Watch(error) => write!(f, "{error}"),
+            Self::ScPort(fault) => write!(f, "{fault}"),
+            Self::Together(error) => write!(f, "{error}"),
             #[cfg(feature = "sc-tls")]
             Self::Tls(error) => write!(f, "{error}"),
             Self::Client(error) => write!(f, "{error}"),
@@ -577,50 +656,30 @@ impl From<crate::ScTlsConfigError> for OpsError {
     }
 }
 
+impl From<TogetherError> for OpsError {
+    fn from(error: TogetherError) -> Self {
+        Self::Together(error)
+    }
+}
+
 impl From<WriteDenied> for OpsError {
     fn from(denied: WriteDenied) -> Self {
         Self::Denied(denied)
     }
 }
 
-/// How a device broke the rules of a paged read ([`OpsError::Paging`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum PagingFault {
-    /// An answer named an object an earlier answer of the same read named:
-    /// reading on would list it twice, or go round for ever.
-    Repeated {
-        /// The paged service, `GetEventInformation`.
-        service: &'static str,
-        /// The object named again.
-        object: ObjectIdentifier,
-    },
-    /// An answer said more remain but named no new object to go on after.
-    Stalled {
-        /// The paged service, `GetEventInformation`.
-        service: &'static str,
-    },
-}
+pub use bacnet_ops_core::error::{PagingFault, ParseError};
 
-impl fmt::Display for PagingFault {
-    /// `GetEventInformation named analog-input:3 again`, the object as the
-    /// tools' arguments write it.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Repeated { service, object } => write!(
-                f,
-                "{service} named {}:{} again",
-                kebab(object.object_type()),
-                object.instance_number()
-            ),
-            Self::Stalled { service } => {
-                write!(f, "{service} said more remain but named no new object")
-            }
+impl From<ParseError> for OpsError {
+    /// [`OpsError::Parse`], with the same parts and so the same text.
+    fn from(error: ParseError) -> Self {
+        Self::Parse {
+            what: error.what,
+            input: error.input,
+            reason: error.reason,
         }
     }
 }
-
-impl std::error::Error for PagingFault {}
 
 impl From<PagingFault> for OpsError {
     fn from(fault: PagingFault) -> Self {
@@ -635,8 +694,9 @@ pub(crate) fn said(answer: Option<Answer>) -> String {
         Some(Answer::Is(found) | Answer::Has(found)) => format!("it answered as device {found}"),
         Some(Answer::Not) => "it has no such Device object".into(),
         Some(Answer::Unclear) => "it turned the question away".into(),
-        Some(Answer::Failed) => "the question couldn't be sent".into(),
+        Some(Answer::Failed | Answer::Together(_)) => "the question couldn't be sent".into(),
         Some(Answer::Silent) => "it didn't answer".into(),
+        Some(Answer::Announced(found)) => format!("it announced itself as device {found}"),
         None => "no route to it is known".into(),
     }
 }

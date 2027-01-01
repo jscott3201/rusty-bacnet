@@ -5,16 +5,18 @@
 //! scripted device, which keeps AO:1's priority slots, so each test can
 //! say how the slot ends.
 
+use bacnet_ops::OpsError;
 use bacnet_types::MacAddr;
+use bacnet_types::error::TogetherError;
 use bytes::Bytes;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::safety::ledger::FILE;
+use crate::safety::ledger::{FILE, VERSION};
 
 const NULL: &[u8] = &[0x00];
 const FOUR: &[u8] = &[0x44, 0x40, 0x80, 0, 0];
-const FIVE: &[u8] = &[0x44, 0x40, 0xA0, 0, 0];
+pub(super) const FIVE: &[u8] = &[0x44, 0x40, 0xA0, 0, 0];
 const SIX: &[u8] = &[0x44, 0x40, 0xC0, 0, 0];
 
 /// Present_Value `value` at priority 12 on AO:1 of device 7 at A.
@@ -38,7 +40,7 @@ async fn write(desk: &mut Desk, lab: &Lab, value: &str) -> Outcome {
 
 /// The WriteProperty requests sent: where each went, its priority and the
 /// value it carried.
-fn writes(sent: &SendLog) -> Vec<(Vec<u8>, Option<u8>, Vec<u8>)> {
+pub(super) fn writes(sent: &SendLog) -> Vec<(Vec<u8>, Option<u8>, Vec<u8>)> {
     sent.unicasts()
         .iter()
         .filter_map(|frame| match frame.apdu() {
@@ -54,27 +56,27 @@ fn writes(sent: &SendLog) -> Vec<(Vec<u8>, Option<u8>, Vec<u8>)> {
 }
 
 /// Slot 12 of AO:1 on the scripted device at `mac`.
-fn slot12(lab: &Lab, mac: &[u8]) -> Vec<u8> {
+pub(super) fn slot12(lab: &Lab, mac: &[u8]) -> Vec<u8> {
     slots_at(&lab.slots, mac)[11].clone()
 }
 
 /// Slot 12 at `mac` holding `value`, as an earlier write left it.
-fn hold(lab: &Lab, mac: &[u8], value: &[u8]) {
+pub(super) fn hold(lab: &Lab, mac: &[u8], value: &[u8]) {
     let mut slots = slots_at(&lab.slots, mac);
     slots[11] = value.to_vec();
     lab.slots.lock().unwrap().insert(mac.to_vec(), slots);
 }
 
 /// A workspace whose ledger holds `entries`.
-fn workspace(entries: &[Value]) -> tempfile::TempDir {
+pub(super) fn workspace(entries: &[Value]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    let file = json!({ "version": 1, "entries": entries });
+    let file = json!({ "version": VERSION, "entries": entries });
     std::fs::write(dir.path().join(FILE), file.to_string()).unwrap();
     dir
 }
 
 /// [`LEDGER_BEFORE_ADDRESSES`]'s entry (slot 12 was empty, 5 written).
-fn old_entry() -> Value {
+pub(super) fn old_entry() -> Value {
     let file: Value = serde_json::from_str(LEDGER_BEFORE_ADDRESSES).unwrap();
     file["entries"][0].clone()
 }
@@ -115,7 +117,7 @@ async fn learn(lab: &Lab, network: u16) {
 }
 
 /// Revert every entry; true when each was acknowledged.
-async fn revert_all(desk: &mut Desk, lab: &Lab) -> Vec<(Entry, Outcome)> {
+async fn revert_all(desk: &mut Desk, lab: &Lab) -> Vec<Undone> {
     desk.revert(&lab.client, &lab.rate, &Armed, |_| true).await
 }
 
@@ -151,7 +153,7 @@ async fn revert_all_after_an_old_entry_and_a_new_one_restores_the_original() {
 
     lab.sent.clear();
     let done = revert_all(&mut desk, &lab).await;
-    assert!(done.iter().all(|(_, o)| *o == Outcome::Ack), "{done:?}");
+    assert!(done.iter().all(|d| d.outcome == Outcome::Ack), "{done:?}");
     assert_eq!(
         writes(&lab.sent),
         [
@@ -192,7 +194,7 @@ async fn an_entry_in_routed_form_on_this_network_takes_the_write_at_its_station(
 
     lab.sent.clear();
     let done = revert_all(&mut desk, &lab).await;
-    assert!(done.iter().all(|(_, o)| *o == Outcome::Ack), "{done:?}");
+    assert!(done.iter().all(|d| d.outcome == Outcome::Ack), "{done:?}");
     assert_eq!(
         writes(&lab.sent),
         [
@@ -266,7 +268,7 @@ async fn a_row_that_changes_during_the_wait_refuses_the_write() {
         .prepare(&lab.client, &lab.rate, &Armed, &specs, false, false)
         .await
         .unwrap();
-    let held = lab.rate.turn(&at(&A)).await;
+    let held = lab.rate.turn(&at(&A)).await.unwrap();
     let client = &lab.client;
     let release = async move {
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -310,14 +312,83 @@ async fn a_revert_asks_each_address_with_no_row_once() {
         let mut desk = Desk::open(Some(dir.path()), context(), Origin::default());
         let done = revert_all(&mut desk, &lab).await;
         if identity.is_some() {
-            assert!(done.iter().all(|(_, o)| *o == Outcome::Ack), "{done:?}");
-            let sent = [(rp, A.to_vec()), (wp, A.to_vec()), (wp, A.to_vec())];
+            assert!(done.iter().all(|d| d.outcome == Outcome::Ack), "{done:?}");
+            // Asked once; each slot read first (#2968), then written.
+            let (read, write) = ((rp, A.to_vec()), (wp, A.to_vec()));
+            let sent = [read.clone(), read.clone(), write.clone(), read, write];
             assert_eq!(requests(&lab.sent), sent);
         } else {
-            assert!(done.iter().all(|(_, o)| matches!(o, Outcome::NotSent(_))));
+            assert!(
+                done.iter()
+                    .all(|d| matches!(d.outcome, Outcome::NotSent(_)))
+            );
             assert_eq!(requests(&lab.sent), [(rp, A.to_vec())], "asked once");
         }
     }
+}
+
+/// Runs `asking` inside requests kept together at B while others hold A's
+/// gate the same way (#3231), so nothing it asks A goes out.
+async fn with_a_held<F: Future>(lab: &Lab, asking: F) -> F::Output {
+    let long = Duration::from_secs(60);
+    let there = at(&A);
+    let holding = lab.rate.together(&there, long, async {
+        drop(lab.rate.turn(&there).await.unwrap());
+        tokio::time::sleep(Duration::from_secs(20)).await;
+    });
+    let own = at(&B);
+    let asking = lab.rate.together(&own, long, async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        asking.await
+    });
+    tokio::join!(holding, asking).1
+}
+
+/// The question of which device is at an address with no row, held back
+/// from requests kept together there, is reported as that: the device
+/// isn't unidentified. It got no answer, so the next entry of the same
+/// revert asks again.
+#[tokio::test(start_paused = true)]
+async fn a_question_held_back_is_said_and_asked_again() {
+    let lab = lab().await;
+    let mut asked = Asked::default();
+    let there = at(&A);
+    let turn = turn_asking(&lab.client, &lab.rate, &there, DEVICE, &mut asked);
+    let unsent = with_a_held(&lab, turn).await.err().unwrap();
+    let why = TogetherError::GateHeld;
+    assert!(
+        matches!(&unsent, Unsent::Client(Error::Together(held)) if *held == why),
+        "{unsent:?}"
+    );
+    assert_eq!(unsent.to_string(), why.to_string());
+    assert!(lab.sent.is_empty());
+    let turn = turn_asking(&lab.client, &lab.rate, &there, DEVICE, &mut asked);
+    assert!(turn.await.is_ok());
+    let rp = ConfirmedServiceChoice::READ_PROPERTY;
+    assert_eq!(requests(&lab.sent), [(rp, A.to_vec())]);
+}
+
+/// So is the question of whether the one address claiming an old entry's
+/// instance is its device: the device isn't unknown, and once the others
+/// are done the revert goes there.
+#[tokio::test(start_paused = true)]
+async fn an_old_entry_whose_question_was_held_back_is_not_unknown() {
+    let dir = workspace(&[old_entry()]);
+    let lab = lab().await;
+    lab.inbox.send(i_am(&A, DEVICE)).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let desk = Desk::open(Some(dir.path()), context(), Origin::default());
+    let entry = &desk.entries()[0];
+    let place = || revert_address(&lab.client, &lab.rate, entry, false, &|_| None);
+    let unsent = with_a_held(&lab, place()).await.unwrap_err();
+    let why = TogetherError::GateHeld;
+    assert!(
+        matches!(&unsent, Unsent::Unplaced(OpsError::Together(held)) if *held == why),
+        "{unsent:?}"
+    );
+    assert_eq!(unsent.to_string(), why.to_string());
+    assert!(lab.sent.is_empty());
+    assert_eq!(place().await.unwrap().at, at(&A));
 }
 
 /// A caller that refuses where a revert would go.
@@ -350,7 +421,7 @@ async fn a_caller_refuses_a_revert_before_anything_is_sent() {
         .revert(&lab.client, &lab.rate, &Refusing, |_| true)
         .await;
     assert_eq!(
-        done[0].1,
+        done[0].outcome,
         Outcome::NotSent("not device 7 at 10.0.0.2:47808".into())
     );
     assert!(lab.sent.is_empty(), "no identity read, no write");

@@ -188,7 +188,7 @@ async fn start(path: Path, baud: u32) -> (Running, Target) {
 /// Read once through `target` until a read succeeds, for up to 20 seconds:
 /// an MS/TP line forms its token ring first.
 async fn warm_up(target: &Target, oid: ObjectIdentifier) {
-    let mut client = make_stress_client().await.unwrap();
+    let client = make_stress_client().await.unwrap();
     let give_up = Instant::now() + Duration::from_secs(20);
     while Instant::now() < give_up && read(&client, target, oid).await.is_err() {}
     let _ = client.stop().await;
@@ -236,7 +236,7 @@ pub async fn run(
         let deadline = started + Duration::from_secs(duration_secs);
 
         let mut handles = Vec::new();
-        for mut client in pool {
+        for client in pool {
             let target = target.clone();
             handles.push(tokio::spawn(async move {
                 let mut recorder = LatencyRecorder::new();

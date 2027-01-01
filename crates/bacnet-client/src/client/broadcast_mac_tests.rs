@@ -33,11 +33,12 @@ async fn a_confirmed_request_to_the_broadcast_mac_is_refused_before_any_state() 
     transport.set_broadcast_mac(BROADCAST.to_vec());
     let mut frames = peer.start().await.unwrap();
     let config = ClientConfig {
-        apdu_timeout_ms: 20,
-        apdu_retries: 0,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(std::time::Duration::from_millis(20))
+            .with_apdu_retries(0),
         ..ClientConfig::default()
     };
-    let mut client = BACnetClient::start(config, transport).await.unwrap();
+    let client = BACnetClient::start(config, transport).await.unwrap();
 
     let refused = client
         .confirmed_request(&BROADCAST, ConfirmedServiceChoice::READ_PROPERTY, &[0x0C])
@@ -119,11 +120,12 @@ async fn refuses_each_group_form(groups: GroupDestinations, forms: &[Vec<u8>], u
     let (link, mut peer) = LoopbackTransport::pair(CLIENT.to_vec(), PEER.to_vec());
     let mut frames = peer.start().await.unwrap();
     let config = ClientConfig {
-        apdu_timeout_ms: 20,
-        apdu_retries: 0,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(std::time::Duration::from_millis(20))
+            .with_apdu_retries(0),
         ..ClientConfig::default()
     };
-    let mut client = BACnetClient::start(config, group_rule_link(link, groups))
+    let client = BACnetClient::start(config, group_rule_link(link, groups))
         .await
         .unwrap();
     for mac in forms {
@@ -199,11 +201,12 @@ async fn a_confirmed_request_to_an_18_octet_bip6_address_is_refused() {
     ];
     let transport = Bip6Transport::new(Ipv6Addr::LOCALHOST, 0, Some(10));
     let config = ClientConfig {
-        apdu_timeout_ms: 20,
-        apdu_retries: 0,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(std::time::Duration::from_millis(20))
+            .with_apdu_retries(0),
         ..ClientConfig::default()
     };
-    let mut client = BACnetClient::start(config, transport).await.unwrap();
+    let client = BACnetClient::start(config, transport).await.unwrap();
     for mac in &forms {
         assert!(!client.transport().is_group_destination(mac));
         let refused = client
@@ -232,7 +235,7 @@ async fn a_routed_request_to_this_networks_broadcast_mac_is_refused() {
     let (mut transport, mut peer) = LoopbackTransport::pair(CLIENT.to_vec(), PEER.to_vec());
     transport.set_broadcast_mac(BROADCAST.to_vec());
     let mut frames = peer.start().await.unwrap();
-    let mut client = BACnetClient::start(ClientConfig::default(), transport)
+    let client = BACnetClient::start(ClientConfig::default(), transport)
         .await
         .unwrap();
     let number: &LocalNetworkNumber = client.network.local_network_number();

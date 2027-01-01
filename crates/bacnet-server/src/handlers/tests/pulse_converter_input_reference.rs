@@ -8,6 +8,7 @@
 use super::*;
 use bacnet_objects::accumulator::{AccumulatorObject, PulseConverterObject};
 use bacnet_objects::analog::AnalogInputObject;
+use bacnet_objects::host::MembershipChanges;
 use bacnet_services::common::BACnetPropertyValue;
 use bacnet_services::wpm::{WriteAccessSpecification, WritePropertyMultipleRequest};
 use bacnet_types::enums::{EngineeringUnits, Reliability};
@@ -137,13 +138,13 @@ fn deleting_and_recreating_the_named_object_moves_the_fault() {
     let accumulator = ObjectIdentifier::new(ObjectType::ACCUMULATOR, 1).unwrap();
     db.remove(&accumulator).unwrap();
     assert_eq!(state(&db), (Reliability::CONFIGURATION_ERROR, FAULT));
-    assert_eq!(db.take_membership_work_internal().changed, [pc1()]);
+    assert_eq!(db.take_membership_work().changed, [pc1()]);
     db.add(Box::new(
         AccumulatorObject::new(1, "ACC-1", EngineeringUnits::NO_UNITS).unwrap(),
     ))
     .unwrap();
     assert_eq!(state(&db), (Reliability::NO_FAULT_DETECTED, 0));
-    assert_eq!(db.take_membership_work_internal().changed, [pc1()]);
+    assert_eq!(db.take_membership_work().changed, [pc1()]);
 }
 
 /// WriteProperty of `octets` to `property` of `object`, its result.

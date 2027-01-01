@@ -12,6 +12,8 @@ use bacnet_transport::port::{ReceivedNpdu, TransportPort};
 use bacnet_types::enums::{ObjectType, PropertyIdentifier, Segmentation};
 use bacnet_types::primitives::ObjectIdentifier;
 
+mod ways;
+
 const CLIENT: [u8; 1] = [0x01];
 const ROUTER: [u8; 1] = [0x02];
 const NETWORK: u16 = 7;
@@ -171,7 +173,7 @@ async fn a_routed_subscription_renews_through_the_router_and_follows_its_station
                     ai(1),
                     false,
                     60,
-                    ManagedCOVSubscriptionOptions::default()
+                    ManagedCovSubscriptionOptions::default()
                         .with_renewal_margin(Duration::from_secs(10)),
                 )
                 .await
@@ -191,14 +193,14 @@ async fn a_routed_subscription_renews_through_the_router_and_follows_its_station
     relay_notification(&router, Some((NETWORK, &STATION)), 3).await;
     assert_eq!(
         events.recv().await.unwrap(),
-        ManagedCOVSubscriptionEvent::NotificationObserved {
+        ManagedCovSubscriptionEvent::NotificationObserved {
             time_remaining: 3,
             renew_after: Duration::ZERO,
         }
     );
     assert_eq!(
         events.recv().await.unwrap(),
-        ManagedCOVSubscriptionEvent::ImpendingExpiry { time_remaining: 3 }
+        ManagedCovSubscriptionEvent::ImpendingExpiry { time_remaining: 3 }
     );
 
     let (renewal, request) = routed_subscribe(&mut rx).await;
@@ -206,7 +208,7 @@ async fn a_routed_subscription_renews_through_the_router_and_follows_its_station
     ack(&router, renewal).await;
     assert_eq!(
         events.recv().await.unwrap(),
-        ManagedCOVSubscriptionEvent::Renewed {
+        ManagedCovSubscriptionEvent::Renewed {
             requested_lifetime: 60,
             renew_after: Duration::from_secs(50),
         }
@@ -230,15 +232,15 @@ async fn a_routed_subscription_renews_through_the_router_and_follows_its_station
     );
     ack(&router, invoke_id).await;
     cancel.await.unwrap().unwrap();
-    let Ok(mut client) = Arc::try_unwrap(client) else {
+    let Ok(client) = Arc::try_unwrap(client) else {
         panic!("managed subscription kept a client reference after stop");
     };
     client.stop().await.unwrap();
     router.stop().await.unwrap();
 }
 
-fn renew_early() -> ManagedCOVSubscriptionOptions {
-    ManagedCOVSubscriptionOptions::default().with_renewal_margin(Duration::from_secs(10))
+fn renew_early() -> ManagedCovSubscriptionOptions {
+    ManagedCovSubscriptionOptions::default().with_renewal_margin(Duration::from_secs(10))
 }
 
 /// A subscription to a station named by its address takes the router its
@@ -311,7 +313,7 @@ async fn an_address_keeps_the_router_it_started_with_after_its_row_goes() {
     ack(&router, renewal).await;
     assert_eq!(
         events.recv().await.unwrap(),
-        ManagedCOVSubscriptionEvent::Renewed {
+        ManagedCovSubscriptionEvent::Renewed {
             requested_lifetime: 60,
             renew_after: Duration::from_secs(50),
         }
@@ -320,7 +322,7 @@ async fn an_address_keeps_the_router_it_started_with_after_its_row_goes() {
     // The cancel goes to the station the subscription went to, through the
     // same router, with the table still empty; to the bare address it has
     // no route.
-    let station = managed.station().clone();
+    let station = managed.station();
     assert_eq!(station, Station::routed(&ROUTER, NETWORK, &STATION));
     managed.stop().await;
     let refused = client.unsubscribe_cov(&to, 9, ai(1)).await.err();
@@ -341,7 +343,7 @@ async fn an_address_keeps_the_router_it_started_with_after_its_row_goes() {
     ack(&router, invoke_id).await;
     cancel.await.unwrap().unwrap();
 
-    let Ok(mut client) = Arc::try_unwrap(client) else {
+    let Ok(client) = Arc::try_unwrap(client) else {
         panic!("managed subscription kept a client reference after stop");
     };
     client.stop().await.unwrap();

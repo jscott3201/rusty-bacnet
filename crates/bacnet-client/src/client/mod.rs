@@ -132,7 +132,8 @@ pub struct ClientConfig {
     pub broadcast_address: Ipv4Addr,
     /// B/IP only: bind the interface address itself, so transports on other
     /// addresses of this host can share the port (#1538). Off by default.
-    /// Needs an explicit interface and a nonzero port; see
+    /// Needs an explicit interface; with port 0 the system picks a port free
+    /// on that address (#3153). See
     /// `BipTransport::set_share_port_by_address` for what changes. Only the
     /// B/IP builder reads it; a transport passed to `start` has its own.
     pub share_port_by_address: bool,
@@ -144,10 +145,29 @@ pub struct ClientConfig {
     /// the B/IP and B/IPv6 builders read it; a transport passed to `start`
     /// has its own.
     pub share_wildcard_port: bool,
-    /// APDU timeout in milliseconds.
-    pub apdu_timeout_ms: u64,
-    /// Number of APDU retries.
-    pub apdu_retries: u8,
+    /// How this client's requests wait: the APDU timeout (default 6 s),
+    /// the retries (default 3), the segment timeout and the pacing
+    /// interval, checked at build by [`RequestSettings::validate`].
+    ///
+    /// The segment timeout (Clause 5.3) is how long a segmented request
+    /// waits for each Segment-ACK before it sends its window again, and,
+    /// four times over, how long a segmented answer may pause between
+    /// segments. Unset, it is the APDU timeout. An endpoint node's
+    /// client takes its Device's APDU_Segment_Timeout (#2617).
+    ///
+    /// The pacing interval is the least time from the latest confirmed
+    /// request sent to a destination finishing (reply, error or
+    /// cancellation) to the next being sent; while it is still
+    /// outstanding, the next waits that long after it was sent. A waiting
+    /// request checks again when it wakes; requests waiting together go one
+    /// at a time, in no promised order. A request given up before it went
+    /// leaves no trace. Zero (the default) sends at once. A slow device
+    /// then serves its other clients between this client's requests,
+    /// paging a log or polling alike (#1535). Behind a router, whose path
+    /// lease every device on that network shares, the pause after a reply
+    /// holds for requests made one after another only. The endpoint client
+    /// takes the same setting from its session (#1542).
+    pub requests: RequestSettings,
     /// Maximum APDU length this client accepts. Each confirmed request
     /// advertises the largest valid bucket at or below both this and the
     /// transport's limit at that moment, so it follows a limit that changes
@@ -172,7 +192,7 @@ pub struct ClientConfig {
     /// or SEGMENTED_TRANSMIT) it sends a request too long for one APDU as
     /// segments; otherwise such a request fails before anything is sent,
     /// with [`SegmentationError::LocalCannotTransmit`](bacnet_types::error::SegmentationError::LocalCannotTransmit).
-    /// Any other value fails the build. An endpoint session's client takes
+    /// Any other value fails the build. An endpoint node's client takes
     /// its Device's.
     pub segmentation: Segmentation,
     /// Proposed window size for segmented transfers (1-127, default 1).
@@ -181,28 +201,6 @@ pub struct ClientConfig {
     /// for a segment timeout gets the whole first window at once from then
     /// on (#2742).
     pub proposed_window_size: u8,
-    /// The segment timeout in milliseconds (Clause 5.3): how long a
-    /// segmented request waits for each Segment-ACK before it sends its
-    /// window again, and, four times over, how long a segmented answer may
-    /// pause between segments. `None` (the default) takes
-    /// [`apdu_timeout_ms`](Self::apdu_timeout_ms); zero fails the build. An
-    /// endpoint session's client takes its Device's APDU_Segment_Timeout
-    /// (#2617).
-    pub apdu_segment_timeout_ms: Option<u64>,
-    /// Least time, in milliseconds, from the latest confirmed request sent
-    /// to a destination finishing (reply, error or cancellation) to the next
-    /// being sent; while it is still outstanding, the next waits that long
-    /// after it was sent. A waiting request checks again when it wakes;
-    /// requests waiting together go one at a time, in no promised order. A
-    /// request given up before it went leaves no trace. 0 (the default)
-    /// sends at once. A slow
-    /// device then serves its other clients between this client's requests,
-    /// paging a log or polling alike (#1535). Behind a router, whose path
-    /// lease every device on that network shares, the pause after a reply
-    /// holds for requests made one after another only. At most
-    /// [`MAX_MIN_REQUEST_INTERVAL_MS`], an hour; more fails the build. The
-    /// endpoint client takes the same setting from its session (#1542).
-    pub min_request_interval_ms: u64,
     /// Whether a Complex-ACK completes a request whose service is
     /// acknowledged with a Simple-ACK, such as WriteProperty, as a success
     /// (default `false`: it fails the request with
@@ -229,6 +227,10 @@ pub struct ClientOptions {
     confirmed_cov_notification_ack_policy: ConfirmedCOVNotificationAckPolicy,
     /// See [`Self::with_node_dcc_override`].
     node_dcc_override: bool,
+    /// See [`Self::with_request_records`].
+    request_records: Option<Arc<dyn outcome::RequestSink>>,
+    /// See [`Self::with_network_number`].
+    network_number: NetworkNumberSource,
 }
 
 impl Default for ClientConfig {
@@ -239,14 +241,11 @@ impl Default for ClientConfig {
             broadcast_address: Ipv4Addr::BROADCAST,
             share_port_by_address: false,
             share_wildcard_port: false,
-            apdu_timeout_ms: 6000,
-            apdu_retries: 3,
+            requests: RequestSettings::new(),
             max_apdu_length: 1476,
             max_segments: None,
             segmentation: Segmentation::SEGMENTED_BOTH,
             proposed_window_size: 1,
-            apdu_segment_timeout_ms: None,
-            min_request_interval_ms: 0,
             accept_complex_ack_for_simple_services: false,
         }
     }
@@ -260,6 +259,8 @@ impl Default for ClientOptions {
             confirmed_cov_notification_ack_policy:
                 cov_notifications::default_confirmed_cov_notification_ack_policy(),
             node_dcc_override: false,
+            request_records: None,
+            network_number: NetworkNumberSource::default(),
         }
     }
 }
@@ -273,8 +274,9 @@ pub(crate) fn new_coordinated_tsm(
 ) -> Tsm {
     Tsm::new_coordinated(
         TsmConfig {
-            apdu_segment_timeout_ms: config.segment_timeout_ms(),
+            segment_timeout: config.requests.segment_timeout(),
             accept_complex_ack_for_simple_services: config.accept_complex_ack_for_simple_services,
+            dropped_request_hold: config.requests.apdu_timeout(),
         },
         coordinator,
     )
@@ -305,7 +307,10 @@ impl<T: TransportPort + 'static> ClientBuilder<T> {
 
     /// Set APDU timeout in milliseconds.
     pub fn apdu_timeout_ms(mut self, ms: u64) -> Self {
-        self.config.apdu_timeout_ms = ms;
+        self.config.requests = self
+            .config
+            .requests
+            .with_apdu_timeout(std::time::Duration::from_millis(ms));
         self
     }
 
@@ -357,7 +362,7 @@ impl BipClientBuilder {
     /// use std::net::Ipv4Addr;
     /// # async fn example() -> Result<(), bacnet_types::error::Error> {
     /// let group = BipMulticast::new(Ipv4Addr::new(239, 255, 66, 1))?;
-    /// let mut client = BACnetClient::bip_builder()
+    /// let client = BACnetClient::bip_builder()
     ///     .interface(Ipv4Addr::new(192, 0, 2, 20))
     ///     .multicast(Some(group))
     ///     .build()
@@ -382,7 +387,7 @@ impl BipClientBuilder {
     /// use bacnet_transport::bip::{BipMode, ForeignDeviceConfig};
     /// use std::{net::Ipv4Addr, time::Duration};
     /// # async fn example() -> Result<(), bacnet_types::error::Error> {
-    /// let mut client = BACnetClient::bip_builder()
+    /// let client = BACnetClient::bip_builder()
     ///     .port(0)
     ///     .mode(BipMode::Foreign(ForeignDeviceConfig {
     ///         bbmd: (Ipv4Addr::new(192, 0, 2, 10), 47808).into(),
@@ -413,6 +418,10 @@ impl BipClientBuilder {
     }
 
     /// Set the directed broadcast address.
+    ///
+    /// If this is the interface's own address, no broadcast sent to it is
+    /// heard on Windows: see
+    /// [`BipTransport::new`](bacnet_transport::bip::BipTransport::new).
     pub fn broadcast_address(mut self, addr: Ipv4Addr) -> Self {
         self.config.broadcast_address = addr;
         self
@@ -421,7 +430,8 @@ impl BipClientBuilder {
     /// Bind the interface address itself, so transports on other addresses of
     /// this host can share the port, each getting only its own unicast
     /// (#1538). Off by default, which binds `0.0.0.0`. Needs an explicit
-    /// [`interface`](Self::interface) and a nonzero port, or `build` fails.
+    /// [`interface`](Self::interface), or `build` fails; with port 0 the
+    /// system picks a port free on that address (#3153).
     /// See [`BipTransport::set_share_port_by_address`] for what changes.
     pub fn share_port_by_address(mut self, enabled: bool) -> Self {
         self.config.share_port_by_address = enabled;
@@ -440,7 +450,10 @@ impl BipClientBuilder {
 
     /// Set APDU timeout in milliseconds.
     pub fn apdu_timeout_ms(mut self, ms: u64) -> Self {
-        self.config.apdu_timeout_ms = ms;
+        self.config.requests = self
+            .config
+            .requests
+            .with_apdu_timeout(std::time::Duration::from_millis(ms));
         self
     }
 
@@ -567,15 +580,26 @@ struct SegmentedReceiveState {
     reply_network: Option<NpduAddress>,
     /// Next expected sequence number (for gap detection).
     expected_next_seq: u8,
-    /// Last sequence number in the previously completed receive window.
+    /// Last sequence number in the previously completed receive window; the
+    /// first segment is one of its own.
     initial_sequence_number: u8,
     /// Last segment accepted in order.
     last_sequence_number: u8,
     /// Duplicates silently discarded in the current receive window.
     duplicate_count: u8,
-    /// Window position counter for per-window SegmentAck (Clause 5.2.2).
+    /// Segments taken in order since the last positive acknowledgement.
+    ///
+    /// By Clause 5.4.4.4 the window also begins anew after a negative one
+    /// for a gap. This count goes on instead, on purpose (#3257): the client
+    /// acknowledges where the window with the gap was to end, earlier than
+    /// the clause has it. A device that follows the clause then sends a few
+    /// segments twice, and the answer comes whole. A device that sends only
+    /// the rest of its old window after the gap, or repeats that window by
+    /// its timer, waits for an acknowledgement at just that place. Without
+    /// it, the first loses time or the whole answer, and the second the
+    /// whole answer.
     window_position: u8,
-    /// Window size accepted for this receive session.
+    /// Window size this session answers with, 1 to 127 (Clause 5.4.4.3).
     actual_window_size: u8,
     /// How many distinct segments have been stored.
     ///
@@ -603,7 +627,11 @@ type SegKey = (MacAddr, u8, TransportProvenance);
 type SegAckKey = (MacAddr, u8);
 
 struct SegmentAckRoute {
-    owner: TransactionOwner,
+    /// Which transaction the route is for, and no hold on it: the dispatch
+    /// task takes a route out with its request's cleanup, and a request
+    /// that ends after that task has leaves its route here, where it must
+    /// not keep the transaction's owner alive (#3024).
+    owner: crate::tsm::TransactionIdentity,
     sender: mpsc::Sender<SegmentAckPdu>,
 }
 
@@ -614,6 +642,15 @@ struct SegmentAckRoute {
 /// so `BACnetClient` alone names a client over any built-in transport;
 /// `BACnetClient<BipTransport>` and the like name one over a concrete
 /// transport.
+///
+/// # Dropping a request
+///
+/// Every confirmed call, typed or not, is a
+/// [`confirmed_request`](Self::confirmed_request), and dropping its future
+/// keeps the request's invoke ID out of the client's pool for one APDU
+/// timeout (#3037). That pool is shared by every device, so a caller that
+/// drops requests quickly can use it up: see that method's "Dropping the
+/// future".
 //
 // A new field here must be considered in `source_audit::runner` (#2617),
 // which builds from these fields the copy of a client that runs an audited
@@ -639,10 +676,10 @@ pub struct BACnetClient<T: TransportPort = AnyTransport> {
     /// The routing-table query's state (#2612), behind one pointer to keep
     /// the client small.
     routing_query: Arc<routing_table::RoutingQueries>,
-    dispatch_task: Option<JoinHandle<()>>,
-    network_number_task: Option<JoinHandle<()>>,
-    /// Purges devices not heard from; see `lifecycle::spawn_device_purge`.
-    device_purge_task: Option<JoinHandle<()>>,
+    /// The tasks the client owns, which its stop and its drop end; `None`
+    /// in the copy that runs an audited request, which owns none. Behind
+    /// one pointer, as the request path never reads it (#2637).
+    tasks: Option<Box<lifecycle::OwnedTasks>>,
     /// Owner-qualified channels feeding SegmentACKs to in-flight segmented sends.
     ///
     /// Dispatch may hold [`Self::tsm`] while acquiring this lock so phase
@@ -665,6 +702,9 @@ pub struct BACnetClient<T: TransportPort = AnyTransport> {
     /// See [`Self::group_source_request_drops`].
     group_source_request_drops: Arc<std::sync::atomic::AtomicU64>,
     pacer: Arc<pacing::RequestPacer>,
+    /// Where each request's record goes as it ends (#3149); `None`, the
+    /// default, for a client that makes none.
+    outcomes: Option<Arc<dyn outcome::RequestSink>>,
 }
 
 impl BACnetClient<BipTransport> {
@@ -767,7 +807,10 @@ impl ScClientBuilder {
 
     /// Set the APDU timeout in milliseconds.
     pub fn apdu_timeout_ms(mut self, ms: u64) -> Self {
-        self.config.apdu_timeout_ms = ms;
+        self.config.requests = self
+            .config
+            .requests
+            .with_apdu_timeout(std::time::Duration::from_millis(ms));
         self
     }
 
@@ -908,6 +951,7 @@ fn no_apdu_bucket(transport_limit: u16) -> Error {
     Error::InvalidConfig(Refusal::new(label).with_value(u64::from(transport_limit)))
 }
 
+pub(crate) mod attempts;
 mod audit;
 #[cfg(feature = "ipv6")]
 mod builder_bip6;
@@ -935,11 +979,16 @@ pub(crate) mod first_window;
 mod i_have;
 mod lifecycle;
 mod messages;
+mod network_number_source;
+pub use network_number_source::NetworkNumberSource;
 mod network_reports;
 mod object_mgmt;
+pub mod outcome;
 pub(crate) mod pacing;
 mod property;
 mod read_range;
+mod receive_end;
+pub use receive_end::ReceiveEnd;
 pub(crate) mod request_reassembly;
 mod requests;
 mod response_admission;
@@ -957,12 +1006,8 @@ mod segmented_request;
 mod send_checks;
 pub use send_checks::RemoteBroadcast;
 mod service;
-mod source_audit;
-mod source_audit_targets;
-#[doc(hidden)]
-pub use source_audit::{AuditedRequest, SourceAuditor};
-#[doc(hidden)]
-pub use source_audit_targets::{AuditTarget, AuditedOutcome};
+pub(crate) mod source_audit;
+pub(crate) mod source_audit_targets;
 mod station;
 mod summaries;
 mod transaction_cleanup;
@@ -971,19 +1016,19 @@ mod transport_access;
 mod write_group;
 use requests::answered_by_peer;
 pub(crate) use routed_path_limits::check_routed_unicast;
-use routed_path_limits::{
-    RoutedPathLease, RoutedPathLimits, forwarded_npci_len, routed_path_quarantine_horizon,
-};
+use routed_path_limits::{RoutedPathLease, RoutedPathLimits, forwarded_npci_len};
 pub(crate) use transaction_peer::TransactionPeer;
 
 pub use bacnet_network::layer::RoutingTableEntry;
+pub use bacnet_types::request_settings::RequestSettings;
 pub use cov::CovPropertySubscription;
 pub use cov_notifications::{
     ConfirmedCOVNotificationAckPolicy, ConfirmedCOVNotificationResponse, CovEvent,
     CovNotificationDelivery, ReceivedCOVNotification, ReceivedCOVNotificationMultiple,
 };
 pub use cov_renewal::{
-    ManagedCOVSubscription, ManagedCOVSubscriptionEvent, ManagedCOVSubscriptionOptions,
+    DueRenewal, ManagedCovSubscription, ManagedCovSubscriptionEvent, ManagedCovSubscriptionOptions,
+    RenewalTurn, RenewalTurns, RenewalWait,
 };
 pub use event_notifications::{
     DEFAULT_EVENT_CHANNEL_CAPACITY, EventNotificationDelivery, MAX_EVENT_CHANNEL_CAPACITY,
@@ -991,7 +1036,6 @@ pub use event_notifications::{
 };
 pub use i_have::{I_HAVE_CHANNEL_CAPACITY, MAX_I_HAVE_REPLIES, ReceivedIHave, collect_answers};
 pub use network_reports::{DiscoveredRouter, NETWORK_REPORT_CHANNEL_CAPACITY};
-pub use pacing::MAX_MIN_REQUEST_INTERVAL_MS;
 pub use routed_path_limits::DEFAULT_ROUTED_PATH_MAX_NPDU;
 pub use routed_path_listing::{RoutedPathLimit, RoutedPathLimitSource};
 pub use routing_table::{
@@ -1025,8 +1069,6 @@ mod cov_multiple_notification_tests;
 #[cfg(test)]
 mod cov_notification_tests;
 #[cfg(test)]
-mod cov_renewal_gate_tests;
-#[cfg(test)]
 mod cov_renewal_routed_tests;
 #[cfg(test)]
 mod cov_renewal_tests;
@@ -1036,6 +1078,8 @@ mod cov_tests;
 mod device_events_tests;
 #[cfg(test)]
 mod device_identity_tests;
+#[cfg(test)]
+mod discovery_reserve_tests;
 #[cfg(test)]
 mod dispatch_turn_tests;
 #[cfg(test)]
@@ -1076,6 +1120,10 @@ mod routed_path_floor_tests;
 mod routed_path_limit_tests;
 #[cfg(test)]
 mod routed_path_listing_tests;
+#[cfg(test)]
+mod routed_path_no_hold_tests;
+#[cfg(test)]
+mod routed_path_record_tests;
 #[cfg(test)]
 mod routed_reply_tests;
 #[cfg(all(test, feature = "sc-tls"))]
@@ -1135,7 +1183,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     ///     baud_rate: 76_800,
     ///     ..MstpConfig::default()
     /// };
-    /// let mut client = BACnetClient::generic_builder()
+    /// let client = BACnetClient::generic_builder()
     ///     .transport(MstpTransport::new(serial, config))
     ///     .build()
     ///     .await?;

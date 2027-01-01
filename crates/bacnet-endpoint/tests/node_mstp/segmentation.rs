@@ -40,21 +40,14 @@ async fn segmenting_node(mode: MstpExecutionMode, frames: Frames) -> Harness {
     ai1.set_present_value(11.0);
     let ai2 = AnalogInputObject::new(2, long_name(frames), EngineeringUnits::NO_UNITS).unwrap();
     let db = build_database_with_extra(&id, vec![Box::new(ai1), Box::new(ai2)]).unwrap();
-    Box::pin(Harness::with_database(
-        mode,
-        SessionRole::Both,
-        frames,
-        id,
-        db,
-    ))
-    .await
+    Box::pin(Harness::with_database(mode, frames, id, db)).await
 }
 
 /// A data frame from `source` to the node.
 fn from(source: u8, frame_type: FrameType, apdu: &Apdu) -> MstpFrame {
     MstpFrame {
         frame_type,
-        destination: SESSION_MAC,
+        destination: NODE_MAC,
         source,
         data: local_npdu(
             encoded(apdu),
@@ -136,7 +129,7 @@ async fn run_ring(
     let mut ring = Ring::default();
     let mut awaiting_reply = false;
     let mut holds_token = false;
-    h.peer_send(&token_frame(SESSION_MAC, PEER_MAC)).await;
+    h.peer_send(&token_frame(NODE_MAC, PEER_MAC)).await;
     for _ in 0..2_000 {
         if done() && !awaiting_reply && !holds_token {
             return ring;
@@ -150,7 +143,7 @@ async fn run_ring(
                 turn = true;
             }
             FrameType::POLL_FOR_MASTER if peer == PEER_MAC => {
-                h.peer_send(&reply_to_poll(SESSION_MAC, PEER_MAC)).await;
+                h.peer_send(&reply_to_poll(NODE_MAC, PEER_MAC)).await;
             }
             FrameType::REPLY_POSTPONED if peer == PEER_MAC || peer == OTHER_MAC => {
                 ring.postponed[usize::from(peer == OTHER_MAC)] += 1;
@@ -192,7 +185,7 @@ async fn run_ring(
                 None => {
                     holds_token = false;
                     turn = false;
-                    h.peer_send(&token_frame(SESSION_MAC, PEER_MAC)).await;
+                    h.peer_send(&token_frame(NODE_MAC, PEER_MAC)).await;
                 }
             }
         }
@@ -213,7 +206,7 @@ async fn run_ring(
 /// the transfer completes, well inside the segment timeout.
 async fn segmented_answers_impl(mode: MstpExecutionMode, frames: Frames) {
     let mut h = segmenting_node(mode, frames).await;
-    let client = Arc::new(h.session.client().unwrap());
+    let client = Arc::new(h.node.client().unwrap());
     // The raw peer writes standard frames only: its segments fit 480
     // octets whatever the node's link takes.
     let segment = 472;
@@ -303,9 +296,8 @@ async fn segmented_answers_impl(mode: MstpExecutionMode, frames: Frames) {
         client_done.get() && server_done.get()
     })
     .await;
-    let name = tokio::time::timeout(WAIT, read)
+    let name = bounded_for(WAIT, read)
         .await
-        .expect("the client's read ended")
         .unwrap()
         .expect("the client's read");
     assert!(name.property_value.ends_with(name_7.as_bytes()));
@@ -345,7 +337,7 @@ async fn segmented_answers_impl(mode: MstpExecutionMode, frames: Frames) {
 /// answers it and completes.
 async fn segmented_requests_impl(mode: MstpExecutionMode, frames: Frames) {
     let mut h = segmenting_node(mode, frames).await;
-    let client = Arc::new(h.session.client().unwrap());
+    let client = Arc::new(h.node.client().unwrap());
     // Station 7's I-Am: a device that takes 128 octets and segments.
     let mut i_am = BytesMut::new();
     IAmRequest {
@@ -366,13 +358,10 @@ async fn segmented_requests_impl(mode: MstpExecutionMode, frames: Frames) {
         data: local_npdu(encoded(&i_am), false),
     })
     .await;
-    tokio::time::timeout(WAIT, async {
-        while client.discovered_devices().await.is_empty() {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
+    wait_until_for(WAIT, "the peer's I-Am to be taken", async || {
+        !client.discovered_devices().await.is_empty()
     })
-    .await
-    .expect("the node's client heard station 7's I-Am");
+    .await;
 
     let mut description = BytesMut::new();
     encode_app_character_string(&mut description, &"described-".repeat(30)).unwrap();
@@ -486,9 +475,8 @@ async fn segmented_requests_impl(mode: MstpExecutionMode, frames: Frames) {
         write_done.get() && rpm_done.get()
     })
     .await;
-    tokio::time::timeout(WAIT, write)
+    bounded_for(WAIT, write)
         .await
-        .expect("the client's write ended")
         .unwrap()
         .expect("the client's write");
     assert!(write_segments >= 3, "{ring:?}");
@@ -513,7 +501,7 @@ variants!(segmented_requests_impl: segmented_requests_tokio, segmented_requests_
 /// node's next turn, and the client publishes the notification once.
 async fn segmented_notification_impl(mode: MstpExecutionMode, frames: Frames) {
     let mut h = segmenting_node(mode, frames).await;
-    let client = h.session.client().unwrap();
+    let client = h.node.client().unwrap();
     let mut events = client.cov_notifications();
     let mut body = BytesMut::new();
     CovNotificationRequest {
@@ -580,10 +568,7 @@ async fn segmented_notification_impl(mode: MstpExecutionMode, frames: Frames) {
         ring.postponed[0], 0,
         "each Segment-ACK is the reply: {ring:?}"
     );
-    let event = tokio::time::timeout(WAIT, events.recv())
-        .await
-        .expect("the notification is published")
-        .unwrap();
+    let event = bounded_for(WAIT, events.recv()).await.unwrap();
     assert_eq!(event.subscriber_process_identifier(), 61);
     assert!(events.try_recv().is_err(), "published once");
     drop(client);

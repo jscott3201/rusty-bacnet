@@ -138,7 +138,7 @@ class TrendLogMultipleStubContractTests(unittest.TestCase):
 
 class TrendLogMultipleConfigurationTests(unittest.TestCase):
     def test_bad_settings_are_refused_before_start(self) -> None:
-        server = BACnetServer(1_235_000, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(1_235_000, interface="127.0.0.1", port=0)
         with self.assertRaises(BacnetProtocolError) as raised:
             server.add_trend_log_multiple(1, "TLM-1", logging_type="cov")
         assert_protocol_error(
@@ -187,7 +187,7 @@ class TrendLogMultipleMemberFormTests(unittest.TestCase):
 
     async def _member_forms(self) -> None:
         own_device = ObjectIdentifier(ObjectType.DEVICE, 1_235_002)
-        server = BACnetServer(1_235_002, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(1_235_002, interface="127.0.0.1", port=0)
         server.add_trend_log_multiple(
             1,
             "TLM-1",
@@ -236,7 +236,7 @@ class TrendLogMultipleLiveServerTests(unittest.TestCase):
         asyncio.run(self._exercise())
 
     async def _exercise(self) -> None:
-        server = BACnetServer(
+        server = BACnetServer.bip(
             1_235_001,
             interface="127.0.0.1",
             port=0,
@@ -265,7 +265,7 @@ class TrendLogMultipleLiveServerTests(unittest.TestCase):
         await server.start()
         try:
             address = await server.local_address()
-            async with BACnetClient(
+            async with BACnetClient.bip(
                 interface="127.0.0.1", port=0, apdu_timeout_ms=2000
             ) as client:
 

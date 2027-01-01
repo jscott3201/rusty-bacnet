@@ -365,3 +365,20 @@ fn new_editor_keeps_draft_on_save_error_until_explicit_discard() {
     press(&mut app, KeyCode::Char('n'));
     assert_eq!(app.connection.as_ref().unwrap().fields[0], "");
 }
+
+/// A long unbroken word (a deep config path) goes to a row of its own
+/// before it wraps, a row more than a count of its characters gives: the
+/// dialog counts its rows as it wraps them, so its last line stays on
+/// screen at every width (#2996).
+#[test]
+fn a_long_word_leaves_the_last_line_on_screen() {
+    for width in [80, 90, 120] {
+        let mut app = profile_app();
+        let connection = app.connection.as_mut().unwrap();
+        connection.names = (1..=9).map(|n| format!("site-{n}")).collect();
+        connection.root = format!("/{}", "z".repeat(600));
+        connection.error = Some("the last line".into());
+        let text = screen(&mut app, width, 40);
+        assert!(text.contains("the last line"), "{width}: {text}");
+    }
+}

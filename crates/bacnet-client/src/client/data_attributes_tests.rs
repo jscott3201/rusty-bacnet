@@ -93,8 +93,9 @@ async fn client(retries: u8) -> (BACnetClient<TestTransport>, SendLog) {
         .build();
     let sent = transport.sent();
     let config = ClientConfig {
-        apdu_timeout_ms: 20,
-        apdu_retries: retries,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(std::time::Duration::from_millis(20))
+            .with_apdu_retries(retries),
         max_apdu_length: 50,
         proposed_window_size: 1,
         ..ClientConfig::default()
@@ -112,7 +113,7 @@ fn timed_out<T: std::fmt::Debug>(result: &Result<T, Error>) -> bool {
 /// this link, through a router and by local broadcast.
 #[tokio::test(start_paused = true)]
 async fn every_frame_of_a_request_made_with_attributes_carries_them() {
-    let (mut client, sent) = client(1).await;
+    let (client, sent) = client(1).await;
     let secure = client.with_data_attributes(vec![attribute(1)]);
     assert_eq!(secure.attributes(), [attribute(1)]);
 
@@ -151,7 +152,7 @@ async fn every_frame_of_a_request_made_with_attributes_carries_them() {
 /// unconfirmed requests carry none.
 #[tokio::test(start_paused = true)]
 async fn only_the_views_requests_carry_its_attributes() {
-    let (mut client, sent) = client(0).await;
+    let (client, sent) = client(0).await;
     let one = client.with_data_attributes(vec![attribute(1)]);
     let two = client.with_data_attributes(vec![attribute(2), attribute(3)]);
     let object = bacnet_types::primitives::ObjectIdentifier::new(

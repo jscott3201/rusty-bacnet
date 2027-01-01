@@ -16,6 +16,7 @@
 //! devices; the lifetimes bound whatever it couldn't cancel.
 
 pub(crate) mod csv;
+mod restarts;
 pub(crate) mod sample;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -36,8 +37,10 @@ use bacnet_ops::{Client, DeviceAddress};
 use bacnet_transport::port::TransportPort;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
 use self::csv::{CsvLog, field};
+use self::restarts::Restarts;
 use self::sample::{Details, Taken, Writer, Written};
 use super::EventSink;
 use crate::tui::message::{Command, WorkerEvent};
@@ -64,7 +67,7 @@ pub(crate) const DEFAULT_REQUEST_BUDGET: Duration = Duration::from_secs(24);
 pub(crate) struct WatchOptions {
     /// Subscription lifetime in seconds.
     pub(crate) lifetime: u32,
-    /// Least time between two polls of a device.
+    /// The time from the start of one poll of a device to the next.
     pub(crate) poll_every: Duration,
     /// The profile workspace, where CSV logs go.
     pub(crate) workspace: Option<PathBuf>,
@@ -86,9 +89,9 @@ impl Default for WatchOptions {
 
 /// The hub's settings for the watch list: what a row shows (its value
 /// with Status_Flags, named, with its units and state texts), polls down
-/// to a second apart, a silent device polled again after 2 s doubling to a
+/// to a second apart, a silent device probed after 2 s doubling to a
 /// minute, a failed subscription tried again after 30 s doubling to five
-/// minutes, and a row whose device isn't in the table given up.
+/// minutes, and a row whose device was never in the table given up.
 pub(crate) fn hub_options(options: &WatchOptions) -> hub::WatchOptions {
     let lifetime = Lifetime::new(options.lifetime).unwrap_or(Lifetime::DEFAULT);
     hub::WatchOptions {
@@ -144,7 +147,10 @@ pub(crate) fn hub_point(point: &Point) -> WatchPoint {
 /// ends, and while the hub is between the steps of one change.
 fn source_of(snapshot: &Snapshot, lifetime: u32) -> Option<Source> {
     match (&snapshot.why, snapshot.source) {
-        (None, Some(hub::Source::Cov)) => Some(Source::Cov { lifetime }),
+        // Its device silent, a row keeps its subscription.
+        (None | Some(Why::NoAnswer(_) | Why::Unanswered), Some(hub::Source::Cov)) => {
+            Some(Source::Cov { lifetime })
+        }
         (Some(Why::Missing | Why::Moved { .. } | Why::Replaced { .. } | Why::Unconfirmed), _) => {
             snapshot.note.clone().map(Source::Failed)
         }
@@ -154,6 +160,7 @@ fn source_of(snapshot: &Snapshot, lifetime: u32) -> Option<Source> {
                 format!("notifications name device {sender}, which can't be told apart")
             }
             Why::NoAnswer(error) => format!("no answer: {error}"),
+            Why::Unanswered => "the device answers, but not for this point".to_string(),
             Why::Full(error) => format!("COV table full: {error}"),
             Why::Lapsed(Some(error)) => format!("renewal failed: {error}"),
             Why::Lapsed(None) => "renewal stopped".to_string(),
@@ -175,6 +182,9 @@ struct Row {
     started: bool,
     /// The device's latest move the row was told of.
     moved: Option<Moved>,
+    /// The count of the last restart the row was told of, by its point of the
+    /// hub (#3233).
+    restarts: u64,
     /// Writes its values out with the format of its first read.
     writer: Writer,
 }
@@ -194,6 +204,8 @@ struct State<'s, T: TransportPort + 'static> {
     closing: Vec<CsvLog>,
     outbox: VecDeque<WatchEvent>,
     stats: WatchStats,
+    /// The devices that restarted lately.
+    restarts: Restarts,
 }
 
 impl<'s, T: TransportPort + 'static> State<'s, T> {
@@ -211,10 +223,15 @@ impl<'s, T: TransportPort + 'static> State<'s, T> {
 
     /// Drop a row. The hub cancels what the point holds once its last
     /// lease goes; what waited for its first read is lost with it, and
-    /// counted.
+    /// counted. No notice names its device any more if it was the last.
     fn remove(&mut self, id: RowId) {
         if let Some(row) = self.rows.remove(&id) {
             self.sink.add_dropped(row.writer.held());
+            let device = row.point.device_label();
+            let mut others = self.rows.values();
+            if others.all(|row| row.point.device_label() != device) {
+                self.restarts.forget(&device);
+            }
         }
     }
 
@@ -241,6 +258,7 @@ impl<'s, T: TransportPort + 'static> State<'s, T> {
                         dropped: 0,
                         started: false,
                         moved: None,
+                        restarts: 0,
                         writer: Writer::new(point),
                     },
                 );
@@ -268,6 +286,8 @@ impl<'s, T: TransportPort + 'static> State<'s, T> {
                 row.samples = lease.samples();
                 row.dropped = 0;
                 row.started = false;
+                // The new point counts from one again.
+                row.restarts = 0;
                 row.lease = lease;
             }
             Err(error) => {
@@ -317,13 +337,24 @@ impl<'s, T: TransportPort + 'static> State<'s, T> {
         let mut samples = Vec::new();
         let mut gone = Vec::new();
         let mut moves = Vec::new();
+        let mut restarts = BTreeMap::new();
         let mut pinned = Vec::new();
         for (&id, row) in &mut self.rows {
             let snapshot = row.lease.snapshot();
+            if let Some(restarted) = &snapshot.restarted
+                && restarted.count != row.restarts
+            {
+                row.restarts = restarted.count;
+                restarts.insert(row.point.device_label(), restarted.at.clone());
+                self.outbox.push_back(WatchEvent::Restarted {
+                    row: id,
+                    at: Instant::now().into_std(),
+                });
+            }
             if snapshot.why == Some(Why::Unconfirmed) {
-                // Its device refuses the read that names it, so the hub
-                // can't follow it (#2795): the row watches its address, as
-                // the list did before following.
+                // Its device doesn't name itself, so the hub can't follow
+                // it for now (#2795): the row watches its address, as the
+                // list did before following.
                 pinned.push(id);
                 continue;
             }
@@ -395,9 +426,6 @@ impl<'s, T: TransportPort + 'static> State<'s, T> {
                     .push_back(WatchEvent::Source { row: id, source });
             }
         }
-        for id in gone {
-            self.remove(id);
-        }
         for id in pinned {
             self.pin(id);
         }
@@ -405,6 +433,14 @@ impl<'s, T: TransportPort + 'static> State<'s, T> {
             self.outbox.push_back(WatchEvent::Notice(format!(
                 "Device {device} moved from {from} to {to}; its watch rows follow it."
             )));
+        }
+        if let Some(notice) = self.restarts.told(restarts, Instant::now()) {
+            self.outbox.push_back(WatchEvent::Notice(notice));
+        }
+        // After that, so that the next notice names no device whose last row
+        // was told of its restart just now.
+        for id in gone {
+            self.remove(id);
         }
         if !samples.is_empty() {
             samples.sort_by_key(|(_, sample)| sample.at);
@@ -506,6 +542,7 @@ pub(crate) async fn run<T: TransportPort + 'static>(
         closing: Vec::new(),
         outbox: VecDeque::new(),
         stats: WatchStats::default(),
+        restarts: Restarts::default(),
     };
     let mut closing: FuturesUnordered<Closing> = FuturesUnordered::new();
     let mut tick = tokio::time::interval(TICK);

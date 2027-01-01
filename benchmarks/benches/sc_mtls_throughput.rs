@@ -18,7 +18,7 @@ fn bench_sc_mtls_read_property_throughput(c: &mut Criterion) {
     let server_vmac: [u8; 6] = [0xD1; 6];
     let client_vmac: [u8; 6] = [0xD2; 6];
 
-    let (mut hub, mut server, mut client, server_mac) = rt.block_on(async {
+    let (mut hub, mut server, client, server_mac) = rt.block_on(async {
         let (hub, url) = start_sc_hub_mtls(&certs, hub_vmac).await;
 
         let server_transport = make_sc_transport_mtls(&url, &certs, server_vmac)
@@ -92,7 +92,7 @@ fn bench_sc_mtls_write_property_throughput(c: &mut Criterion) {
     let server_vmac: [u8; 6] = [0xE1; 6];
     let client_vmac: [u8; 6] = [0xE2; 6];
 
-    let (mut hub, mut server, mut client, server_mac) = rt.block_on(async {
+    let (mut hub, mut server, client, server_mac) = rt.block_on(async {
         let (hub, url) = start_sc_hub_mtls(&certs, hub_vmac).await;
 
         let server_transport = make_sc_transport_mtls(&url, &certs, server_vmac)

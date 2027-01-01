@@ -7,6 +7,7 @@
 //! that doesn't finish releases what it began
 //! (`ObjectDatabase::release_outputs`), and the application hears `stop`.
 
+use bacnet_objects::host::HostedDatabase;
 use std::sync::Arc;
 
 use bacnet_objects::database::ObjectDatabase;
@@ -71,7 +72,7 @@ impl StartedOutputs {
         let Some(Held::Owned(mut db)) = self.held.take() else {
             unreachable!("a start is refused before it shares the database");
         };
-        db.undo_refused_start_internal();
+        db.undo_refused_start();
         *db
     }
 }

@@ -80,10 +80,27 @@ impl Node {
         Self::timed(store, APDU_TIMEOUT).await
     }
 
+    /// A node that holds no number and doesn't ask on announcements.
+    async fn quiet() -> Self {
+        Self::made(Held::new, APDU_TIMEOUT, |owner| {
+            owner.asking_on_announcements(false)
+        })
+        .await
+    }
+
     /// A node whose APDU timeout is `apdu_timeout`.
     async fn timed<S: NumberStore + 'static>(
         store: impl FnOnce(LocalNetworkNumber) -> S,
         apdu_timeout: Duration,
+    ) -> Self {
+        Self::made(store, apdu_timeout, |owner| owner).await
+    }
+
+    /// The same, with its owner as `set` leaves it.
+    async fn made<S: NumberStore + 'static>(
+        store: impl FnOnce(LocalNetworkNumber) -> S,
+        apdu_timeout: Duration,
+        set: impl FnOnce(NumberOwner<S>) -> NumberOwner<S>,
     ) -> Self {
         let (inbound, rx) = mpsc::channel(64);
         let builder = TestTransport::builder()
@@ -99,12 +116,12 @@ impl Node {
         let network = Arc::new(network);
         let slot = network.local_network_number().clone();
         let reports = RouterReports::new(Some(drops));
-        let mut owner = NumberOwner::new(
+        let mut owner = set(NumberOwner::new(
             store(slot.clone()),
             slot,
             NumberWaits::for_node(apdu_timeout),
             reports.clone(),
-        );
+        ));
         let link = Arc::clone(&network);
         let (queue, mut queued) = mpsc::channel(64);
         let late = queue.clone();
@@ -224,6 +241,41 @@ async fn unasked_announcements_set_nothing_and_their_questions_are_paced() {
     sleep(PAST_THE_WINDOW + CUE_HOLD_MIN).await;
     node.hears(STRANGER, &number_is(8, 1), true).await;
     assert_eq!(node.said(), [WHAT_IS.to_vec()], "the first hold again");
+}
+
+/// An owner told not to ask on announcements passes them over, however long
+/// they go on: nothing is sent, no window opens, nothing is counted. The
+/// rest of the rule stands: a question the host sends opens a window, its
+/// answer is taken after the router check, and the node then answers a
+/// question.
+#[tokio::test(start_paused = true)]
+async fn an_owner_told_not_to_ask_on_announcements_sends_nothing_for_one() {
+    let node = Node::quiet().await;
+    for number in [7, 8, 7] {
+        node.hears(ROUTER, &number_is(number, 1), true).await;
+        node.hears(ROUTER, &number_is(number, 1), true).await;
+        sleep(CUE_HOLD_MAX * 3).await;
+    }
+    assert_eq!(node.said(), NOTHING);
+    assert!(!node.slot().asked());
+    assert_eq!(node.slot().get(), None);
+    assert_eq!(node.slot().disagreements(), 0);
+
+    let ask =
+        node.network
+            .send_network_message(NetworkMessageType::WHAT_IS_NETWORK_NUMBER, &[], None);
+    node.slot().asking(ask).await.unwrap();
+    node.hears(ROUTER, &number_is(7, 1), true).await;
+    sleep(PAST_THE_WINDOW + PAST_THE_CHECK).await;
+    assert_eq!(node.said(), [WHAT_IS.to_vec(), router_query(7)]);
+    assert_eq!(node.slot().get(), Some(7));
+    // Another number, now that it holds one, is passed over the same way.
+    node.hears(STRANGER, &number_is(8, 1), true).await;
+    sleep(CUE_HOLD_MAX).await;
+    assert_eq!(node.said(), NOTHING);
+    assert_eq!(node.slot().get(), Some(7));
+    node.hears(STRANGER, WHAT_IS, false).await;
+    assert_eq!(node.said(), [number_is(7, 0)]);
 }
 
 /// Two numbers in one window decide nothing, whatever their flags, and no

@@ -203,18 +203,17 @@ impl Column {
     }
 }
 
-/// Status_Flags as text badges without brackets, to fit the column:
-/// `ALM FLT OVR OOS`.
-fn flags_text(flags: Option<crate::tui::point::Health>) -> String {
-    flags
-        .map(|f| {
-            f.badges()
-                .iter()
-                .map(|badge| badge.trim_matches(['[', ']']))
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .unwrap_or_default()
+/// `RST` once the row's device restarted (#3233), then its Status_Flags as
+/// text badges without brackets, to fit the column: `ALM FLT OVR OOS`.
+fn flags_text(row: &WatchRow) -> String {
+    let flags = row.flags.map(|flags| flags.badges()).unwrap_or_default();
+    let flags = flags.iter().map(|badge| badge.trim_matches(['[', ']']));
+    let restarted = row.restarted.map(|_| "RST");
+    restarted
+        .into_iter()
+        .chain(flags)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// A row's text in `column`, before fitting.
@@ -231,7 +230,7 @@ fn cell(row: &WatchRow, app: &App, column: Column) -> String {
             None => "-".into(),
         },
         Column::Units => row.units.clone().unwrap_or_default(),
-        Column::Flags => flags_text(row.flags),
+        Column::Flags => flags_text(row),
         Column::Source => source_label(&row.source).to_string(),
         Column::Age => row
             .updated
@@ -338,6 +337,14 @@ fn detail_line(row: &WatchRow, source: String, width: usize, theme: &Theme) -> V
     spans
 }
 
+/// The line below that for a `row` whose device restarted (#3233), `age` after
+/// the list came to know of it. When it was is the device's to say, by its own
+/// clock: the log has that.
+fn restart_line(row: &WatchRow, age: String) -> String {
+    let device = row.point.device_label();
+    format!(" restart of device {device} noticed {age} ago: commands may be lost")
+}
+
 /// The watch screen.
 pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     let mut block = Block::bordered()
@@ -363,8 +370,15 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
         frame.render_widget(Paragraph::new(lines).alignment(Alignment::Center), inner);
         return;
     }
-    let [table_area, detail] =
-        Layout::vertical([Constraint::Min(2), Constraint::Length(1)]).areas(inner);
+    // One line more once a device of the list restarted, whichever row is
+    // selected: the table keeps its height as the selection moves.
+    let noted = u16::from(rows.iter().any(|row| row.restarted.is_some()));
+    let [table_area, detail, note] = Layout::vertical([
+        Constraint::Min(2),
+        Constraint::Length(1),
+        Constraint::Length(noted),
+    ])
+    .areas(inner);
     let texts: Vec<Vec<String>> = rows
         .iter()
         .map(|row| COLUMNS.iter().map(|c| cell(row, app, *c)).collect())
@@ -418,6 +432,10 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
         };
         let line = Line::from(detail_line(row, text, usize::from(detail.width), theme));
         frame.render_widget(Paragraph::new(line), detail);
+        if let Some(at) = row.restarted {
+            let line = Line::styled(restart_line(row, age_label(app.now, at)), theme.warn());
+            frame.render_widget(Paragraph::new(line), note);
+        }
     }
 }
 
@@ -432,6 +450,16 @@ mod tests {
         let flat: VecDeque<f64> = [5.0; 4].into();
         assert_eq!(sparkline(&flat, 10), "▄▄▄▄");
         assert_eq!(sparkline(&VecDeque::new(), 5), "");
+    }
+
+    /// A control character counts as one column. Only a build with debug
+    /// assertions can tell the count of its own for one octet apart from
+    /// ratatui's, which gives the same width after asserting that the
+    /// octet is no control character.
+    #[test]
+    fn a_control_character_is_counted_not_refused() {
+        assert_eq!(fit("a\u{1}b\tc", 5), "a\u{1}b\tc");
+        assert_eq!(fit("a\u{1}b\tc", 4), "a\u{1}b…");
     }
 
     #[test]

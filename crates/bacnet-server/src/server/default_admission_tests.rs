@@ -77,7 +77,10 @@ async fn default_policy_answers_60_and_aborts_the_61st_confirmed_request() {
     assert_eq!(counters.confirmed_peer_overloaded_total, 0);
     assert_eq!(counters.abort_admitted_total, 1);
     assert_eq!(counters.confirmed_fallback_dropped_total, 0);
-    assert_eq!(server.request_admission_confirmed_peak(), 60);
+    assert_eq!(
+        server.request_admission_counters().confirmed_peak_active,
+        60
+    );
 
     // 60 replies and the Abort reach the transport and wait there.
     let mut parked = Vec::new();
@@ -124,6 +127,9 @@ async fn default_policy_answers_60_and_aborts_the_61st_confirmed_request() {
     })
     .await
     .expect("all 60 handlers released their slots");
-    assert_eq!(server.request_admission_confirmed_peak(), 60);
+    assert_eq!(
+        server.request_admission_counters().confirmed_peak_active,
+        60
+    );
     server.stop().await.unwrap();
 }

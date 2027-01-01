@@ -2,7 +2,7 @@
 //! a device's points watched as an async iterator of `WatchUpdate`s, over
 //! the high-level client's watch hubs ([`bacnet_ops::Client::watch_with`]).
 //!
-//! A watch takes its settings (`lifetime`, `poll_interval`, `subscribe`)
+//! A watch takes its settings (`lifetime_ms`, `poll_interval_ms`, `subscribe`)
 //! from its client's `watch_*` keywords unless `Device.watch` names
 //! others, and watches with equal settings share one hub, so a point two
 //! of them hold is one subscription. The hubs hold the high-level client
@@ -43,10 +43,11 @@ use bacnet_ops::watch::{
 use bacnet_ops::{OpsError, PropertyRef};
 use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::error::Lifecycle;
+use bacnet_types::primitives::ObjectIdentifier;
 use bacnet_types::sync::MutexExt;
 use pyo3::exceptions::{PyRuntimeError, PyStopAsyncIteration, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyFloat, PyInt, PyTuple};
+use pyo3::types::{PyBool, PyInt, PyTuple};
 use tokio::sync::broadcast::error::RecvError;
 
 use super::device::Core;
@@ -187,20 +188,20 @@ pub(super) struct Overrides {
 }
 
 impl Overrides {
-    /// `lifetime`: an int of seconds, 1 to 28800; `poll_interval`: an int
-    /// or float of seconds, 1 to 3600; `subscribe`: a bool. None, or a
+    /// `lifetime_ms` and `poll_interval_ms`: ints of milliseconds, checked
+    /// as the client's `watch_*_ms` are; `subscribe`: a bool. None, or a
     /// keyword not given, takes the client's.
     pub(super) fn new(
-        lifetime: Option<&Bound<'_, PyAny>>,
-        poll_interval: Option<&Bound<'_, PyAny>>,
+        lifetime_ms: Option<&Bound<'_, PyAny>>,
+        poll_interval_ms: Option<&Bound<'_, PyAny>>,
         subscribe: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         Ok(Self {
-            lifetime: given(lifetime)
-                .map(|value| lifetime_arg("lifetime", value))
+            lifetime: given(lifetime_ms)
+                .map(|value| lifetime_ms_arg("lifetime_ms", value))
                 .transpose()?,
-            poll_every: given(poll_interval)
-                .map(|value| poll_arg("poll_interval", value))
+            poll_every: given(poll_interval_ms)
+                .map(|value| poll_ms_arg("poll_interval_ms", value))
                 .transpose()?,
             subscribe: given(subscribe)
                 .map(|value| subscribe_arg("subscribe", value))
@@ -224,16 +225,17 @@ impl Overrides {
     }
 }
 
-/// `BACnetClient`'s `watch_lifetime` keyword (300 when not given): an int
-/// of seconds, 1 to 28800.
-pub(crate) fn watch_lifetime_arg(value: &Bound<'_, PyAny>) -> PyResult<u32> {
-    lifetime_arg("watch_lifetime", value).map(Lifetime::secs)
+/// `BACnetClient`'s `watch_lifetime_ms` keyword (300000 when not given),
+/// checked as [`lifetime_ms_arg`] checks it.
+pub(crate) fn watch_lifetime_ms_arg(value: &Bound<'_, PyAny>) -> PyResult<u64> {
+    lifetime_ms_arg("watch_lifetime_ms", value).map(|lifetime| u64::from(lifetime.secs()) * 1000)
 }
 
-/// `BACnetClient`'s `watch_poll_interval` keyword (10.0 when not given): an
-/// int or float of seconds, 1 to 3600.
-pub(crate) fn watch_poll_arg(value: &Bound<'_, PyAny>) -> PyResult<f64> {
-    poll_arg("watch_poll_interval", value).map(|every| every.as_secs_f64())
+/// `BACnetClient`'s `watch_poll_interval_ms` keyword (10000 when not
+/// given), checked as [`poll_ms_arg`] checks it.
+pub(crate) fn watch_poll_ms_arg(value: &Bound<'_, PyAny>) -> PyResult<u64> {
+    poll_ms_arg("watch_poll_interval_ms", value)
+        .map(|every| u64::try_from(every.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// `BACnetClient`'s `watch_subscribe` keyword (True when not given): a
@@ -245,15 +247,15 @@ pub(crate) fn watch_subscribe_arg(value: &Bound<'_, PyAny>) -> PyResult<bool> {
 /// A client's watch settings from its `watch_*` keywords, each checked as
 /// it was taken.
 pub(crate) fn client_settings(
-    lifetime: u32,
-    poll_interval: f64,
+    lifetime_ms: u64,
+    poll_interval_ms: u64,
     subscribe: bool,
 ) -> PyResult<WatchSettings> {
-    let lifetime =
-        Lifetime::new(lifetime).map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let secs = u32::try_from(lifetime_ms / 1000).unwrap_or(u32::MAX);
+    let lifetime = Lifetime::new(secs).map_err(|error| PyValueError::new_err(error.to_string()))?;
     Ok(WatchSettings::default()
         .with_lifetime(lifetime)
-        .with_poll_every(Duration::from_secs_f64(poll_interval))
+        .with_poll_every(Duration::from_millis(poll_interval_ms))
         .with_subscribe(subscribe))
 }
 
@@ -262,44 +264,51 @@ fn given<'a, 'py>(value: Option<&'a Bound<'py, PyAny>>) -> Option<&'a Bound<'py,
     value.filter(|value| !value.is_none())
 }
 
-/// A lifetime argument `name`: an int of seconds, 1 to 28800.
-fn lifetime_arg(name: &str, lifetime: &Bound<'_, PyAny>) -> PyResult<Lifetime> {
-    if !lifetime.is_instance_of::<PyInt>() || lifetime.is_instance_of::<PyBool>() {
-        return Err(PyTypeError::new_err(format!(
-            "{name} is an int of seconds, not {}",
-            lifetime.get_type().name()?
-        )));
-    }
-    lifetime
-        .extract::<u32>()
-        .ok()
-        .and_then(|secs| Lifetime::new(secs).ok())
-        .ok_or_else(|| {
-            PyValueError::new_err(format!(
-                "{name} is 1 to {} seconds, not {lifetime}: a watch's subscriptions always lapse, \
-                 and no device need take one longer than 8 hours",
-                Lifetime::MAX.secs()
-            ))
-        })
+/// A lifetime argument `name`: an int of milliseconds in whole seconds,
+/// 1000 to 28800000. A lifetime goes on the wire in seconds, so a part
+/// second, which would be dropped, is refused (#2886), and so is 0: no
+/// lifetime means one that never lapses.
+fn lifetime_ms_arg(name: &str, value: &Bound<'_, PyAny>) -> PyResult<Lifetime> {
+    let ms = ms_arg(name, value)?;
+    let max = u64::from(Lifetime::MAX.secs()) * 1000;
+    let lifetime = (ms % 1000 == 0)
+        .then(|| u32::try_from(ms / 1000).ok())
+        .flatten()
+        .and_then(|secs| Lifetime::new(secs).ok());
+    lifetime.ok_or_else(|| {
+        PyValueError::new_err(format!(
+            "{name} is 1000 to {max} ms in whole seconds, not {value}: a COV lifetime is a \
+             count of seconds, a watch's subscriptions always lapse, and no device need take \
+             one longer than 8 hours"
+        ))
+    })
 }
 
-/// A poll interval argument `name`: an int or float of seconds, 1 to 3600.
-fn poll_arg(name: &str, interval: &Bound<'_, PyAny>) -> PyResult<Duration> {
-    let number = interval.is_instance_of::<PyInt>() || interval.is_instance_of::<PyFloat>();
-    if !number || interval.is_instance_of::<PyBool>() {
-        return Err(PyTypeError::new_err(format!(
-            "{name} is a number of seconds, not {}",
-            interval.get_type().name()?
-        )));
-    }
-    let secs: f64 = interval.extract()?;
-    let (floor, ceiling) = (POLL_FLOOR.as_secs_f64(), MAX_POLL.as_secs_f64());
-    if !(floor..=ceiling).contains(&secs) {
+/// A poll interval argument `name`: an int of milliseconds, 1000 to
+/// 3600000. 0 is refused like any interval under the 1 s floor: it would
+/// poll the device without a pause.
+fn poll_ms_arg(name: &str, value: &Bound<'_, PyAny>) -> PyResult<Duration> {
+    let every = Duration::from_millis(ms_arg(name, value)?);
+    if !(POLL_FLOOR..=MAX_POLL).contains(&every) {
         return Err(PyValueError::new_err(format!(
-            "{name} is {floor} to {ceiling} seconds, not {secs}"
+            "{name} is {} to {} ms, not {value}",
+            POLL_FLOOR.as_millis(),
+            MAX_POLL.as_millis()
         )));
     }
-    Ok(Duration::from_secs_f64(secs))
+    Ok(every)
+}
+
+/// An int argument `name` of milliseconds; a negative or oversized one is
+/// left to the caller's range check as `u64::MAX`.
+fn ms_arg(name: &str, value: &Bound<'_, PyAny>) -> PyResult<u64> {
+    if !value.is_instance_of::<PyInt>() || value.is_instance_of::<PyBool>() {
+        return Err(PyTypeError::new_err(format!(
+            "{name} is an int of milliseconds, not {}",
+            value.get_type().name()?
+        )));
+    }
+    Ok(value.extract::<u64>().unwrap_or(u64::MAX))
 }
 
 /// A subscribe argument `name`: a bool.
@@ -339,8 +348,44 @@ pub(super) fn points_arg(points: &Bound<'_, PyAny>) -> PyResult<Vec<PropertyRef>
     Ok(wanted)
 }
 
+/// An `instance` argument, of a handle that `follows` its own or not: the
+/// device that has to be at a pinned handle's address (#3234), an int from 0
+/// to 4194302. Every device answers for 4194303.
+pub(super) fn instance_arg(
+    instance: Option<&Bound<'_, PyAny>>,
+    follows: bool,
+) -> PyResult<Option<u32>> {
+    let Some(value) = given(instance) else {
+        return Ok(None);
+    };
+    if !value.is_instance_of::<PyInt>() || value.is_instance_of::<PyBool>() {
+        return Err(PyTypeError::new_err(format!(
+            "instance is an int, not {}",
+            value.get_type().name()?
+        )));
+    }
+    if follows {
+        return Err(PyValueError::new_err(
+            "instance is for a handle made from an address: this one follows its instance \
+             already, wherever it answers",
+        ));
+    }
+    let highest = ObjectIdentifier::MAX_ADDRESSABLE_INSTANCE;
+    let named = value
+        .extract::<u32>()
+        .ok()
+        .filter(|named| *named <= highest);
+    let refusal = || {
+        PyValueError::new_err(format!(
+            "instance is 0 to {highest}, not {value}: every device answers for {}",
+            ObjectIdentifier::WILDCARD_INSTANCE
+        ))
+    };
+    named.map(Some).ok_or_else(refusal)
+}
+
 /// `wanted` as the point the hub watches of the device `target` names (its
-/// address, or its instance followed): Present_Value by its object, as
+/// address, its instance followed, or both): Present_Value by its object, as
 /// `Device::point` names it.
 fn point_of(target: &Binding, wanted: &PropertyRef) -> Point {
     let watched = match (wanted.property, wanted.index) {
@@ -354,21 +399,27 @@ fn point_of(target: &Binding, wanted: &PropertyRef) -> Point {
     }
 }
 
-/// Watch `wanted` on the device `core` names, under the client's settings
-/// with `overrides` in their place: the handle, held with the client's
+/// Watch `wanted` on the device `core` names, only from device `instance` at
+/// its address if there is one, under the client's settings with `overrides`
+/// in their place: the handle, held with the client's
 /// lease while the watch is made and the client keeps it.
 pub(super) async fn open(
     core: Arc<Core>,
     wanted: Vec<PropertyRef>,
+    instance: Option<u32>,
     overrides: Overrides,
 ) -> PyResult<PyWatch> {
     let keeper = Arc::clone(&core);
     core.run(move |device, style| async move {
-        let points = wanted
-            .iter()
-            .map(|point| device.point(point))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| ops_err(error, style))?;
+        let target = match instance {
+            Some(instance) => Binding::Exactly {
+                address: device.address(),
+                instance,
+            },
+            None => device.binding(),
+        };
+        let points = wanted.iter().map(|point| point_of(&target, point));
+        let points: Vec<Point> = points.collect();
         let settings = overrides.over(device.client().watch_settings());
         // Inside the runtime, as the hub's tasks need; nothing awaited
         // from here until the client keeps the watch.
@@ -382,7 +433,7 @@ pub(super) async fn open(
             shared,
             tie,
             address: device.address().styled(style),
-            target: device.binding(),
+            target,
             points: Arc::new(Mutex::new(wanted)),
             settings,
             style,
@@ -495,8 +546,8 @@ pub(crate) struct PyWatch {
     shared: Arc<WatchShared>,
     tie: WatchTie,
     address: String,
-    /// What the points are bound to: the handle's address, or the instance
-    /// it follows (#2795).
+    /// What the points are bound to: the handle's address, alone or with an
+    /// instance (#3234), or the instance it follows (#2795).
     target: Binding,
     /// The points watched, in the order named, added ones last. Held
     /// across each change of the hub's, so the two agree.
@@ -539,6 +590,14 @@ impl PyWatch {
         matches!(self.target, Binding::Follows { .. })
     }
 
+    /// The instance the watch takes values of only: the one it was given
+    /// for its address, or the one it follows. None for a watch of an
+    /// address alone.
+    #[getter]
+    fn instance(&self) -> Option<u32> {
+        self.target.instance()
+    }
+
     /// The points watched, in the order named, added ones last, each once,
     /// as `(ObjectIdentifier, PropertyIdentifier, array_index)` tuples:
     /// Present_Value for a point named by its object alone.
@@ -559,16 +618,17 @@ impl PyWatch {
         PyTuple::new(py, points)
     }
 
-    /// Each subscription's lifetime, in seconds.
+    /// Each subscription's lifetime, in milliseconds (whole seconds).
     #[getter]
-    fn lifetime(&self) -> u32 {
-        self.settings.lifetime.secs()
+    fn lifetime_ms(&self) -> u64 {
+        u64::from(self.settings.lifetime.secs()) * 1000
     }
 
-    /// The least time between two polls of the device, in seconds.
+    /// The time from the start of one poll of the device to the start of
+    /// the next, in milliseconds.
     #[getter]
-    fn poll_interval(&self) -> f64 {
-        self.settings.poll_every.as_secs_f64()
+    fn poll_interval_ms(&self) -> u64 {
+        u64::try_from(self.settings.poll_every.as_millis()).unwrap_or(u64::MAX)
     }
 
     /// Whether points are subscribed for COV where the device takes it;
@@ -670,6 +730,52 @@ impl PyWatch {
             list.retain(|point| !wanted.contains(point));
             count
         };
+        future_into_py(py, async move { Ok(count) })
+    }
+
+    /// Read `points` (every point when None) again now, each in what
+    /// `read_many` takes; one the watch doesn't hold is passed over. Asked
+    /// for before this returns. Awaitable: the count of points to be read,
+    /// without waiting for the reads. Each has an update when its read is
+    /// answered, its value changed or not, a subscribed one with `via`
+    /// `"check"` and its subscription kept. The reads go as the watch's own
+    /// do, in the device's turn and at the client's request rate, and calls
+    /// before a read goes share it. A silent device is probed at most every
+    /// 10 s for calls, and its points are read once it answers. While another
+    /// device answers for the watch's `instance`, a call has it asked at most
+    /// as often whether the right one is back; the points start again if it
+    /// is, and have no update if not. Nothing is sent for a point that is
+    /// `"gone"`. Whether the device restarted is asked too: if so, its points
+    /// are told (`WatchUpdate.restarted`) and subscribed again, also where
+    /// another watch with other settings found it and this one, which only
+    /// subscribes, didn't. A device that doesn't give its restart time in the
+    /// same request is asked for it alone, once the wait since the last such
+    /// read is over: 60 s at first, and longer while the time stays the same,
+    /// up to the lifetime. But a device is asked once an hour, and no call has
+    /// it asked sooner, if it answered the time of its own Device object with
+    /// an error, if it fails a request that has the time in it or finds it too
+    /// large, but answers the same without it, or if it left two requests for
+    /// the time in a row unanswered, whether they had other values in them or
+    /// not. One poll that no call asked for is enough if the device never gave
+    /// the time with other values, unless it refuses to say which device it is
+    /// and the watch has no `instance`. Raised when the call is made: TypeError or
+    /// ValueError for a bad argument, RuntimeError once the watch has ended.
+    #[pyo3(signature = (points=None))]
+    fn read_again<'py>(
+        &self,
+        py: Python<'py>,
+        points: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let control = &self.shared.control;
+        let count = match given(points) {
+            None => control.read_again(),
+            Some(points) => {
+                let wanted = points_arg(points)?;
+                let named: Vec<Point> = wanted.iter().map(|p| point_of(&self.target, p)).collect();
+                control.read_again_of(&named)
+            }
+        }
+        .map_err(|error| Self::changed_err(self.shared.ended_why(), error, self.style))?;
         future_into_py(py, async move { Ok(count) })
     }
 

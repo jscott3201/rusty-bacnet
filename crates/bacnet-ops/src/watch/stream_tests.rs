@@ -40,7 +40,7 @@ pub(super) async fn latest(watch: &mut Watch) -> Option<Update> {
 
 /// Updates until `done` holds for one, within ten minutes of the paused
 /// clock.
-pub(super) async fn until(watch: &mut Watch, done: impl Fn(&Update) -> bool) -> Update {
+pub(crate) async fn until(watch: &mut Watch, done: impl Fn(&Update) -> bool) -> Update {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(600);
     loop {
         let update = tokio::time::timeout_at(deadline, watch.next())
@@ -219,7 +219,10 @@ async fn a_watch_past_the_cap_takes_nothing() {
     assert!(lab.services().is_empty(), "{:?}", lab.services());
     assert!(!own_hub(&lab), "nothing holds the client's hub");
     let held = lab.hub.watch(device.point("ai:1").unwrap()).unwrap();
-    let more = vec![device.point("ai:2").unwrap(), device.point("ai:3").unwrap()];
+    let more = vec![
+        (device.point("ai:2").unwrap(), PointOptions::default()),
+        (device.point("ai:3").unwrap(), PointOptions::default()),
+    ];
     assert_eq!(
         lab.hub.watch_all(more).unwrap_err(),
         WatchError::Full { max: 2 }

@@ -13,6 +13,7 @@ use bacnet_objects::{
 };
 use bacnet_server::server::{BACnetServer, DiscoveryPolicy, ServerConfig};
 use bacnet_services::who_is::IAmRequest;
+use bacnet_test_support::bounded;
 use bacnet_transport::{
     bbmd::BdtEntry,
     bip::BipTransport,
@@ -28,15 +29,12 @@ use bacnet_types::{
     error::Error,
     primitives::{ObjectIdentifier, PropertyValue},
 };
-use std::{net::Ipv4Addr, time::Duration};
+use std::net::Ipv4Addr;
 use tokio::net::UdpSocket;
 
 async fn receive_iam(socket: &UdpSocket) -> IAmRequest {
     let mut bytes = [0; 2048];
-    let (len, _) = tokio::time::timeout(Duration::from_secs(3), socket.recv_from(&mut bytes))
-        .await
-        .unwrap()
-        .unwrap();
+    let (len, _) = bounded(socket.recv_from(&mut bytes)).await.unwrap();
     let frame = decode_bvll(&bytes[..len]).unwrap();
     assert!(matches!(
         frame.function,
@@ -206,7 +204,7 @@ async fn bip_identity_matches_discovery_reads_and_preserves_supplied_device_stat
         )
         .await
         .unwrap();
-        let mut client = BACnetClient::bip_builder()
+        let client = BACnetClient::bip_builder()
             .interface(Ipv4Addr::LOCALHOST)
             .port(0)
             .broadcast_address(Ipv4Addr::LOCALHOST)

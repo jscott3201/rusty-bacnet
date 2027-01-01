@@ -35,8 +35,9 @@ use super::shared::{Registry, Shared};
 use super::{Point, Watched};
 use bacnet_client::client::{DeviceEvent, DeviceEventKind};
 
+use crate::client::batch::is_element;
 use crate::device::{ClientEvent, DeviceAddress};
-use crate::format::{RawRow, decode_all};
+use crate::format::RawRow;
 
 /// What the receiver hears besides the notifications: the client's own
 /// events and the discovery table's.
@@ -98,7 +99,10 @@ pub(super) async fn run(
             change = devices.recv(), if announcing => match change {
                 Ok(change) => note_change(&registry, &change, own()),
                 // Announcements missed: each scheduler reads the table.
-                Err(RecvError::Lagged(_)) => registry.missed(),
+                Err(RecvError::Lagged(_)) => {
+                    registry.missed_routers();
+                    registry.missed();
+                }
                 Err(RecvError::Closed) => announcing = false,
             },
             () = tokio::time::sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {
@@ -117,8 +121,9 @@ pub(super) async fn run(
 }
 
 /// Tell the scheduler at a watched address that a device announced itself
-/// there; a loss (a row aged out, or replaced, which an announcement
-/// follows) says nothing of who answers there now.
+/// there, and those on its network which router that came through; a loss (a
+/// row aged out, or replaced, which an announcement follows) says nothing of
+/// who answers there now.
 fn note_change(registry: &Registry, change: &DeviceEvent, own: Option<u16>) {
     if change.kind == DeviceEventKind::Lost {
         return;
@@ -126,7 +131,11 @@ fn note_change(registry: &Registry, change: &DeviceEvent, own: Option<u16>) {
     if let Some(at) = DeviceAddress::of(&change.device) {
         let instance = change.device.object_identifier.instance_number();
         let when = change.device.last_announced;
-        registry.announced(&at.localized(own), instance, when);
+        let at = at.localized(own);
+        if !at.is_local() {
+            registry.announced_through(&at, &change.device.mac_address);
+        }
+        registry.announced(&at, instance, when);
     }
 }
 
@@ -184,9 +193,10 @@ pub(super) fn belongs(
 /// Whether `value` is one a point keeps: for an object watch, any value
 /// (what is kept is limited in [`merge`]); for a property watch, its
 /// property, at its element when it watches one. A value that names no
-/// element is taken as that element only when it decodes to a single
-/// value, as some devices send it; a whole array without an index is
-/// dropped, keeping the previous value.
+/// element is taken as that element only when it can be that element alone
+/// ([`is_element`]), as some devices send it: a single value, which for an
+/// array's size (index 0) must be an Unsigned. Any other value without an
+/// index, such as a whole array, is dropped, keeping the previous value.
 fn watched_value(point: &Point, value: &BACnetPropertyValue) -> bool {
     match point.watched {
         Watched::Object => true,
@@ -196,7 +206,7 @@ fn watched_value(point: &Point, value: &BACnetPropertyValue) -> bool {
                     None => value.property_array_index.is_none(),
                     Some(index) => match value.property_array_index {
                         Some(i) => i == index,
-                        None => decode_all(&value.value).is_some_and(|v| v.len() == 1),
+                        None => is_element(index, &value.value),
                     },
                 }
         }

@@ -366,12 +366,21 @@ async fn one_station_named_two_ways_is_one_point() {
         device: Binding::At(crate::DeviceAddress::new(1, &mac(2)).unwrap()),
         ..local.clone()
     };
-    assert_ne!(local, routed, "two ways of writing it");
-    let mut watch = client.watch([local.clone(), routed]).unwrap();
-    assert_eq!(watch.points(), std::slice::from_ref(&local));
-    until(&mut watch, |u| u.state == State::Subscribed).await;
-    assert_eq!(servers[0].cov_counters().subscriptions_active, 1);
-    drop((watch, device));
+    let exactly = |point: &Point| point.clone().exactly(N).unwrap();
+    for (local, routed) in [
+        (local.clone(), routed.clone()),
+        // Named with the instance too, one point again, and another (#3234).
+        (exactly(&local), exactly(&routed)),
+    ] {
+        assert_ne!(local, routed, "two ways of writing it");
+        let mut watch = client.watch([local.clone(), routed]).unwrap();
+        assert_eq!(watch.points(), std::slice::from_ref(&local));
+        until(&mut watch, |u| u.state == State::Subscribed).await;
+        assert_eq!(servers[0].cov_counters().subscriptions_active, 1);
+        drop(watch);
+        settle().await;
+    }
+    drop(device);
     settle().await;
     stop(servers).await;
     router.stop().await.unwrap();

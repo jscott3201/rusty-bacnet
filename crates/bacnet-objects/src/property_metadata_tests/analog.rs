@@ -134,10 +134,9 @@ fn property_metadata_analog_exact_required_and_instance_projections() {
                 P::RELINQUISH_DEFAULT,
                 P::CURRENT_COMMAND_PRIORITY,
             ];
+            // A commandable Value requires them as an Output does (#2959).
             if kind != ObjectType::ANALOG_INPUT {
                 expected.splice(10..10, commandable);
-            }
-            if kind == ObjectType::ANALOG_OUTPUT {
                 requires.extend(commandable);
             }
             // Tables 12-2 and 12-4 footnote 2, Table 12-3 footnote 1: an
@@ -150,6 +149,7 @@ fn property_metadata_analog_exact_required_and_instance_projections() {
             }
             // The rows an instance adds follow the table's, audit rows
             // first and profile rows last.
+            let table_rows = expected.len();
             if configuration & 16 != 0 && kind == ObjectType::ANALOG_VALUE {
                 expected.extend([
                     P::AUDIT_LEVEL,
@@ -157,8 +157,10 @@ fn property_metadata_analog_exact_required_and_instance_projections() {
                     P::AUDIT_PRIORITY_FILTER,
                 ]);
             }
+            // FAULT_OUT_OF_RANGE requires the limits it applies (#2959).
             if configuration & 1 != 0 && kind != ObjectType::ANALOG_OUTPUT {
                 expected.extend([P::FAULT_HIGH_LIMIT, P::FAULT_LOW_LIMIT]);
+                requires.extend([P::FAULT_HIGH_LIMIT, P::FAULT_LOW_LIMIT]);
             }
             if configuration & 2 != 0 {
                 expected.push(P::MIN_PRES_VALUE);
@@ -169,13 +171,18 @@ fn property_metadata_analog_exact_required_and_instance_projections() {
             if configuration & 8 != 0 {
                 expected.extend([P::TAGS, P::PROFILE_LOCATION, P::PROFILE_NAME]);
             }
-            // Metadata order is the list's.
+            // Metadata order is the list's, Property_List closing the
+            // table's rows.
             let mut required: Vec<_> = expected
                 .iter()
                 .copied()
                 .filter(|p| requires.contains(p))
                 .collect();
-            required.push(P::PROPERTY_LIST);
+            let before_instance = expected[..table_rows]
+                .iter()
+                .filter(|p| requires.contains(p))
+                .count();
+            required.insert(before_instance, P::PROPERTY_LIST);
             assert_unique_and_canonical(object.as_ref());
             assert_eq!(
                 crate::test_rows::required(&object.property_metadata()),

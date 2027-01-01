@@ -567,8 +567,8 @@ pub fn peer_sessions<'a>(
     all.sort_by_key(|(vmac, ..)| **vmac);
     all.into_iter()
         .map(|(vmac, uuid, peer_address, tls)| ScPeerSessionReport {
-            vmac: crate::octets::hex_sep(vmac, ":"),
-            device_uuid: crate::octets::hex(uuid),
+            vmac: crate::format::sc_port::vmac_text(vmac),
+            device_uuid: bacnet_types::hex::encode(uuid),
             peer_address: peer_address.to_string(),
             tls: ScTlsReport::of(tls),
         })

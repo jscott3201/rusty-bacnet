@@ -131,7 +131,7 @@ fn request_enrollment_filter_uses_standard_recipient_process_framing() {
         notification_class_filter: None,
     };
     let mut encoded = BytesMut::new();
-    request.encode(&mut encoded);
+    request.encode(&mut encoded).unwrap();
     assert_eq!(
         GetEnrollmentSummaryRequest::decode(&encoded).unwrap(),
         request
@@ -174,7 +174,7 @@ fn request_enrollment_filter_address_choice_golden_and_round_trip() {
         notification_class_filter: None,
     };
     let mut encoded = BytesMut::new();
-    request.encode(&mut encoded);
+    request.encode(&mut encoded).unwrap();
 
     assert_eq!(
         encoded.as_ref(),
@@ -220,7 +220,7 @@ fn request_rejects_malformed_nested_and_trailing_fields() {
 }
 
 #[test]
-fn request_try_encode_rejects_unrepresentable_filters_without_writing() {
+fn request_encode_rejects_unrepresentable_filters_without_writing() {
     let request = GetEnrollmentSummaryRequest {
         acknowledgment_filter: AcknowledgmentFilter::from_raw(3),
         enrollment_filter: None,
@@ -230,7 +230,7 @@ fn request_try_encode_rejects_unrepresentable_filters_without_writing() {
         notification_class_filter: None,
     };
     let mut encoded = BytesMut::new();
-    assert!(request.try_encode(&mut encoded).is_err());
+    assert!(request.encode(&mut encoded).is_err());
     assert!(encoded.is_empty());
 
     let request = GetEnrollmentSummaryRequest {
@@ -241,7 +241,7 @@ fn request_try_encode_rejects_unrepresentable_filters_without_writing() {
         }),
         ..request
     };
-    assert!(request.try_encode(&mut encoded).is_err());
+    assert!(request.encode(&mut encoded).is_err());
     assert!(encoded.is_empty());
 }
 
@@ -261,7 +261,7 @@ fn request_acknowledgment_filter_constants_encode_their_production_values() {
             notification_class_filter: None,
         };
         let mut encoded = BytesMut::new();
-        request.try_encode(&mut encoded).unwrap();
+        request.encode(&mut encoded).unwrap();
         assert_eq!(&encoded[..], &[0x09, raw]);
         assert_eq!(
             GetEnrollmentSummaryRequest::decode(&encoded).unwrap(),
@@ -486,14 +486,14 @@ fn request_rejects_undefined_event_state_filter() {
         notification_class_filter: None,
     };
     let mut output = BytesMut::new();
-    assert!(request.try_encode(&mut output).is_err());
+    assert!(request.encode(&mut output).is_err());
     assert!(output.is_empty());
 
     let request = GetEnrollmentSummaryRequest {
         event_state_filter: Some(EnrollmentSummaryEventStateFilter::from_raw(u32::MAX)),
         ..request
     };
-    assert!(request.try_encode(&mut output).is_err());
+    assert!(request.encode(&mut output).is_err());
     assert!(output.is_empty());
 }
 
@@ -546,7 +546,7 @@ fn enrollment_filter_recipient_mac_holds_to_the_bacnet_address_bound() {
     };
     let longest = BACnetAddress::MAX_MAC_LEN;
     let mut encoded = BytesMut::new();
-    request(longest).try_encode(&mut encoded).unwrap();
+    request(longest).encode(&mut encoded).unwrap();
     assert_eq!(
         GetEnrollmentSummaryRequest::decode(&encoded).unwrap(),
         request(longest)
@@ -562,7 +562,7 @@ fn enrollment_filter_recipient_mac_holds_to_the_bacnet_address_bound() {
 
     let mut output = BytesMut::new();
     assert!(matches!(
-        request(longest + 1).try_encode(&mut output),
+        request(longest + 1).encode(&mut output),
         Err(Error::Encode(_))
     ));
     assert!(output.is_empty());

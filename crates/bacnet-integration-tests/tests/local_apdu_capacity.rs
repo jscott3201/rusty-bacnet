@@ -9,8 +9,8 @@ use bacnet_objects::{
 };
 use bacnet_server::server::{BACnetServer, ServerConfig};
 use bacnet_services::who_is::IAmRequest;
+use bacnet_test_support::bounded;
 use bacnet_transport::{loopback::LoopbackTransport, port::TransportPort};
-use std::time::Duration;
 
 #[tokio::test]
 async fn raw_1474_device_and_server_declaration_emit_iam_1474() {
@@ -42,10 +42,7 @@ async fn raw_1474_device_and_server_declaration_emit_iam_1474() {
     .await
     .expect("raw Device/I-Am1474 is a valid local declaration");
     server.broadcast_i_am().await.unwrap();
-    let received = tokio::time::timeout(Duration::from_secs(2), incoming.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let received = bounded(incoming.recv()).await.unwrap();
     let npdu = decode_npdu(received.npdu).unwrap();
     let Apdu::UnconfirmedRequest(apdu) = decode_apdu(npdu.payload).unwrap() else {
         panic!("expected I-Am")
@@ -104,10 +101,7 @@ fn port(local: u16) -> (TestTransport, LoopbackTransport) {
     (capacity_port(inner, local), peer)
 }
 async fn iam(incoming: &mut mpsc::Receiver<ReceivedNpdu>) -> IAmRequest {
-    let bytes = tokio::time::timeout(Duration::from_secs(2), incoming.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let bytes = bounded(incoming.recv()).await.unwrap();
     let Apdu::UnconfirmedRequest(req) =
         decode_apdu(decode_npdu(bytes.npdu).unwrap().payload).unwrap()
     else {

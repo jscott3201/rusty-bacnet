@@ -6,15 +6,15 @@ allowlist that names nobody, lists neither TimeSynchronization nor
 UTCTimeSynchronization, and one whose policy is on lists both, limited or
 not, while it accepts some source (Clause 12.11.14 names what the device
 executes; Clauses 16.7 and 16.8 define the services). A Python
-endpoint's policy is off unless it is given. The reads are raw
+node's policy is on unless it is turned off, as a server's. The reads are raw
 ReadProperty and ReadPropertyMultiple exchanges over a B/IP socket, and the
 reply octets are compared. The policy is fixed when the server starts:
 nothing sets it afterwards, so a read has no change to follow.
 """
 import unittest
 
-from rusty_bacnet import BACnetServer, BipEndpoint
-from test_endpoint_cov import Subscriber
+from rusty_bacnet import BACnetNode, BACnetServer
+from test_node_cov import Subscriber
 
 INSTANCE = 2617
 READ_PROPERTY, READ_PROPERTY_MULTIPLE = 12, 14
@@ -59,8 +59,8 @@ class TimeSyncServicesTests(unittest.IsolatedAsyncioTestCase):
 
     async def server_services(self, policy):
         keywords = {} if policy is Ellipsis else {"time_sync_policy": policy}
-        server = BACnetServer(INSTANCE, interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1", **keywords)
+        server = BACnetServer.bip(INSTANCE, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1", **keywords)
         await server.start()
 
         async def stop():
@@ -70,8 +70,8 @@ class TimeSyncServicesTests(unittest.IsolatedAsyncioTestCase):
         return await self.services(await server.local_address())
 
     async def endpoint_services(self, **keywords):
-        async with BipEndpoint(INSTANCE, interface="127.0.0.1", port=0,
-                               broadcast_address="127.0.0.1", **keywords) as owner:
+        async with BACnetNode.bip(INSTANCE, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1", **keywords) as owner:
             return await self.services(await owner.local_address())
 
     def assertBits(self, data, listed):
@@ -108,15 +108,15 @@ class TimeSyncServicesTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.without_time_sync(data), self.without_time_sync(default),
                                  "no other bit moves")
 
-    async def test_an_endpoint_lists_the_bits_only_when_given_a_policy(self):
+    async def test_a_node_lists_the_bits_unless_its_policy_turns_it_off(self):
         on = await self.endpoint_services(time_sync_policy={})
         self.assertBits(on, True)
         for name, keywords, listed in (
-            ("none given", {}, False),
-            ("None", {"time_sync_policy": None}, False),
+            ("none given", {}, True),
+            ("None", {"time_sync_policy": None}, True),
             ("off", {"time_sync_policy": {"enabled": False}}, False),
             ("empty", {"time_sync_policy": {}}, True),
-            ("mutation policy, no time sync", {"mutation_policy": "permissive"}, False),
+            ("mutation policy, no time sync", {"mutation_policy": "read_only"}, True),
             ("allowlist of nobody", {"time_sync_policy": {"source_restriction": []}}, False),
             ("allowlist of one",
              {"time_sync_policy": {"source_restriction": [(None, bytes(6))]}}, True),

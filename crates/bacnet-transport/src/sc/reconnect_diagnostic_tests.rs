@@ -40,7 +40,7 @@ async fn accept(hub: &LoopbackWebSocket) {
     assert_eq!(request[0], 6);
     let mut response = valid_connect(7, [0x10; 6]);
     response[2..4].copy_from_slice(&request[2..4]);
-    hub.send(&response).await.unwrap();
+    hub.send(Bytes::copy_from_slice(&response)).await.unwrap();
 }
 
 async fn wait_connected(transport: &ScTransport<LoopbackWebSocket>) {
@@ -315,6 +315,7 @@ async fn skipped_retries_are_gated_but_disconnect_and_exhaustion_always_emit() {
                 connect_timeout_ms: 10,
                 hub_limits: &limits,
                 observer: &super::super::ScObserver::new(),
+                stop_gate: &crate::stopping::StopGate::default(),
             };
             assert!(
                 recovery

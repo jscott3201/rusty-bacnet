@@ -80,7 +80,13 @@ test('every CLI sample on the server page is defined by the CLI', async () => {
   const lines = cliLines(body);
   assert.equal(lines.length, 4, 'two reads and two writes');
   for (const line of lines) checkCliLine(line, cli, 'integrate/server');
-  assert.equal(lines.filter(line => line.includes(' write ')).every(line => line.includes('--allow-write')), true);
+  const writes = lines.filter(line => line.includes(' write '));
+  assert.equal(writes.length, 2);
+  // A write runs on a profile, whose transport sends it (#2979).
+  for (const line of writes) {
+    assert.ok(line.includes('--allow-write') && line.includes('--profile local'), line);
+    assert.ok(!line.includes('--interface') && !line.includes('--port'), line);
+  }
 });
 
 // The limits the server page states come from the source; a changed default
@@ -124,7 +130,16 @@ test('router page shows the exact programs, says they follow dev, and the Python
   splitDevSection(body, 'integrate/router');
   assert.deepEqual(fences(body, 'rust'), [program]);
   assert.deepEqual(fences(body, 'toml'), [manifest]);
-  assert.deepEqual(fences(body, 'python'), [python]);
+  // The downloadable program comes first; the browser test reads that one.
+  const [first, onRouter, ...others] = fences(body, 'python');
+  assert.equal(first, python);
+  assert.deepEqual(others, []);
+  // A node on the router's one application port, with a Network Port for each
+  // router port added to its server (#3191). Each object's instance is the
+  // port's Port ID, not its network number (Clause 12.56.1).
+  for (const line of ['application=True', 'BACnetNode.router(router, ', 'enumerate(NETWORKS, start=1)', 'node.server.add_bip_network_port(port_id, ', 'network_number=number', 'async with router, node:']) {
+    assert.ok(onRouter.includes(line), line);
+  }
   // The manifest shown takes the BACnet crates from dev (or pins the release),
   // and the page says so for each program (#2648).
   assertManifestSource(manifest, 'bip-router');
@@ -146,10 +161,11 @@ test('router page shows the exact programs, says they follow dev, and the Python
     assert.ok(rustTest.includes(line) && pythonTest.includes(`"${line}"`), line);
   }
   // Names that came with the router changes are in the page body.
-  for (const name of ['BipRouterPort', 'RouterStopError', 'router.ports()', 'originate', 'into_application_ports()', 'application="client_and_server"', 'file-read', 'alarm-summary', 'enrollment-summary']) {
+  for (const name of ['BipRouterPort', 'RouterStopError', 'router.ports()', 'originate', 'into_application_port()', '`BACnetClient.router(router)`', 'file-read', 'alarm-summary', 'enrollment-summary']) {
     assert.ok(body.includes(name), name);
   }
-  for (const heading of ['A router in Python', 'Stop the router', 'Example: two B/IP networks on one host', 'Read the contracts']) {
+  assert.doesNotMatch(body, /into_application_ports|client_and_server/, 'the two-port form is gone');
+  for (const heading of ['A router in Python', 'Run a device on the router in Python', 'Stop the router', 'Example: two B/IP networks on one host', 'Read the contracts']) {
     assert.ok(body.includes(`\n## ${heading}\n`), heading);
   }
   for (const path of ['docs/rust-api.md#bacnet-network', 'docs/rust-api.md#who-may-change-routes-518', 'docs/CLI.md', 'docs/python-api.md#bip-router']) {

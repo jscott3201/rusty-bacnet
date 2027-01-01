@@ -42,9 +42,9 @@ pub(super) fn from_data_options(msg: &ScMessage) -> Vec<DataAttribute> {
     msg.data_options
         .iter()
         .map(|option| DataAttribute {
-            option_type: option.option_type,
-            must_understand: option.must_understand,
-            data: option.data.clone(),
+            option_type: option.option_type(),
+            must_understand: option.must_understand(),
+            data: option.data().to_vec(),
         })
         .collect()
 }
@@ -56,7 +56,7 @@ pub(super) fn unsupported_must_understand_destination_option(msg: &ScMessage) ->
 
     msg.dest_options
         .iter()
-        .find(|option| option.must_understand)
+        .find(|option| option.must_understand())
 }
 
 pub(super) async fn reject_unsupported_must_understand_destination_option<W: WebSocketPort>(
@@ -70,7 +70,7 @@ pub(super) async fn reject_unsupported_must_understand_destination_option<W: Web
     };
 
     let Some(marker) = error_header_marker else {
-        let option_type = option.option_type;
+        let option_type = option.option_type();
         emit_mu_diagnostic(|suppressed| {
             if suppressed > 0 {
                 warn!(
@@ -87,7 +87,7 @@ pub(super) async fn reject_unsupported_must_understand_destination_option<W: Web
         return Ok(true);
     };
     {
-        let option_type = option.option_type;
+        let option_type = option.option_type();
         emit_mu_diagnostic(|suppressed| {
             if suppressed > 0 {
                 warn!(
@@ -115,7 +115,7 @@ pub(super) async fn reject_unsupported_must_understand_destination_option<W: Web
         );
         let mut nak_buf = BytesMut::new();
         encode_sc_message(&mut nak_buf, &nak);
-        if let Err(e) = budget.send(ws, &nak_buf).await? {
+        if let Err(e) = budget.send(ws, nak_buf.freeze()).await? {
             warn!("BACnet/SC destination option NAK send error: {}", e);
         }
     }
@@ -185,12 +185,16 @@ pub(super) fn to_data_options(data_attributes: &[DataAttribute]) -> Result<Vec<S
         }
     }
 
-    Ok(data_attributes
+    // The checks above name the attribute and its numbers; the constructor
+    // is what keeps an option the wire cannot carry from existing.
+    data_attributes
         .iter()
-        .map(|attribute| ScOption {
-            option_type: attribute.option_type,
-            must_understand: attribute.must_understand,
-            data: attribute.data.clone(),
+        .map(|attribute| {
+            ScOption::new(
+                attribute.option_type,
+                attribute.must_understand,
+                attribute.data.clone(),
+            )
         })
-        .collect())
+        .collect()
 }

@@ -40,7 +40,7 @@ pub(super) async fn sc_hub_accept_with_limits(
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &accept);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 }
 
 #[tokio::test]
@@ -197,22 +197,14 @@ async fn sc_to_sc_forwarding_preserves_data_attributes_as_data_options() {
         destination_vmac: None,
         dest_options: Vec::new(),
         data_options: vec![
-            ScOption {
-                option_type: 1,
-                must_understand: true,
-                data: Vec::new(),
-            },
-            ScOption {
-                option_type: 31,
-                must_understand: false,
-                data: vec![0x12, 0x34, 0x56],
-            },
+            ScOption::new(1, true, Vec::new()).unwrap(),
+            ScOption::new(31, false, vec![0x12, 0x34, 0x56]).unwrap(),
         ],
         payload: npdu_buf.freeze(),
     };
     let mut sc_buf = BytesMut::new();
     encode_sc_message(&mut sc_buf, &inbound);
-    ws_hub_a.send(&sc_buf).await.unwrap();
+    ws_hub_a.send(sc_buf.freeze()).await.unwrap();
 
     let forwarded = async {
         for _ in 0..5 {
@@ -234,12 +226,12 @@ async fn sc_to_sc_forwarding_preserves_data_attributes_as_data_options() {
 
     assert_eq!(msg.destination_vmac, Some(dest_vmac));
     assert_eq!(msg.data_options.len(), 2);
-    assert_eq!(msg.data_options[0].option_type, 1);
-    assert!(msg.data_options[0].must_understand);
-    assert!(msg.data_options[0].data.is_empty());
-    assert_eq!(msg.data_options[1].option_type, 31);
-    assert!(!msg.data_options[1].must_understand);
-    assert_eq!(msg.data_options[1].data, vec![0x12, 0x34, 0x56]);
+    assert_eq!(msg.data_options[0].option_type(), 1);
+    assert!(msg.data_options[0].must_understand());
+    assert!(msg.data_options[0].data().is_empty());
+    assert_eq!(msg.data_options[1].option_type(), 31);
+    assert!(!msg.data_options[1].must_understand());
+    assert_eq!(msg.data_options[1].data(), vec![0x12, 0x34, 0x56]);
 
     router.stop().await.unwrap();
 }
@@ -278,7 +270,7 @@ async fn isolated_sc_links_only_deliver_the_local_application_marker() {
                 payload: encoded.freeze(),
             },
         );
-        a.send(&frame).await.unwrap();
+        a.send(frame.freeze()).await.unwrap();
     }
     assert_eq!(apdus.recv().await.unwrap().apdu.as_ref(), [0x10, 0x05]);
     // The blocked sender is told the router doesn't reach network 2000:

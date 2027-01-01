@@ -59,7 +59,7 @@ fn valid_acks() -> Vec<Vec<u8>> {
     out
 }
 
-async fn recv(hub: &LoopbackWebSocket) -> Vec<u8> {
+async fn recv(hub: &LoopbackWebSocket) -> Bytes {
     timeout(Duration::from_secs(1), hub.recv())
         .await
         .unwrap()
@@ -252,7 +252,7 @@ async fn absent_listener_refuses_regardless_of_configured_uris() {
     ] {
         let (transport, mut rx, hub) = start_with_uris(&uris).await;
         for source in [None, Some([0x22; 6])] {
-            hub.send(&wire(2, 0x2234, source, None, 0, &[]))
+            hub.send(wire(2, 0x2234, source, None, 0, &[]).into())
                 .await
                 .unwrap();
             assert_eq!(recv(&hub).await, nak(2, 0x2234, source, 45, 0));
@@ -267,13 +267,13 @@ async fn absent_listener_refuses_regardless_of_configured_uris() {
 async fn no_answer_once_disconnected() {
     let (transport, mut rx, hub) = start_with_uris(&["wss://one.example/sc"]).await;
     // A valid request is refused while connected without a direct listener.
-    hub.send(&wire(2, 0x2234, None, None, 0, &[]))
+    hub.send(wire(2, 0x2234, None, None, 0, &[]).into())
         .await
         .unwrap();
     assert_eq!(recv(&hub).await, nak(2, 0x2234, None, 45, 0));
     // Peer-initiated disconnect retires the connection; the transport
     // acknowledges the disconnect itself.
-    hub.send(&wire(8, 0x2236, None, None, 0, &[]))
+    hub.send(wire(8, 0x2236, None, None, 0, &[]).into())
         .await
         .unwrap();
     let ack = recv_ack(&hub).await;
@@ -283,7 +283,7 @@ async fn no_answer_once_disconnected() {
         ScConnectionState::Disconnected
     );
     // The same valid request is now silent: no answers when not connected.
-    hub.send(&wire(2, 0x2237, None, None, 0, &[]))
+    hub.send(wire(2, 0x2237, None, None, 0, &[]).into())
         .await
         .unwrap();
     barrier(&hub).await;
@@ -309,13 +309,15 @@ async fn capability_denial_preserves_pending_heartbeat_and_npdu_interop() {
     assert_eq!(probe[0], 0x0A);
     // Capability denial does not clear the outstanding probe. Its matching
     // ACK remains usable, followed by an independent NPDU control.
-    hub.send(&wire(2, 0x2234, Some([0x22; 6]), None, 0, &[]))
+    hub.send(wire(2, 0x2234, Some([0x22; 6]), None, 0, &[]).into())
         .await
         .unwrap();
     assert_eq!(recv(&hub).await, nak(2, 0x2234, Some([0x22; 6]), 45, 0));
     assert!(rx.try_recv().is_err());
-    hub.send(&[0x0B, 0, probe[2], probe[3]]).await.unwrap();
-    hub.send(&wire(1, 0, Some([0x22; 6]), None, 0, &[1, 0, 0x30]))
+    hub.send(Bytes::copy_from_slice(&[0x0B, 0, probe[2], probe[3]]))
+        .await
+        .unwrap();
+    hub.send(wire(1, 0, Some([0x22; 6]), None, 0, &[1, 0, 0x30]).into())
         .await
         .unwrap();
     let npdu = timeout(Duration::from_secs(1), rx.recv())
@@ -329,8 +331,13 @@ async fn capability_denial_preserves_pending_heartbeat_and_npdu_interop() {
 async fn barrier(hub: &LoopbackWebSocket) {
     // An invalid known control is an ordered, non-activity barrier, not a valid
     // sentinel that could conceal unintended activity from resolution traffic.
-    hub.send(&[0x0A, 0, 0x44, 0x55, 0x42]).await.unwrap();
-    assert_eq!(recv(hub).await, [0, 0, 0x44, 0x55, 0x0A, 1, 0, 0, 7, 0, 7]);
+    hub.send(Bytes::copy_from_slice(&[0x0A, 0, 0x44, 0x55, 0x42]))
+        .await
+        .unwrap();
+    assert_eq!(
+        recv(hub).await[..],
+        [0, 0, 0x44, 0x55, 0x0A, 1, 0, 0, 7, 0, 7]
+    );
 }
 
 #[tokio::test]
@@ -340,7 +347,7 @@ async fn address_resolution_valid_shapes_answered_or_silent_without_npdu() {
     // has no listener, so each answer carries a capability NAK with the
     // request ID copied and the destination mirrored to the origin.
     for source in [None, Some([0x22; 6])] {
-        hub.send(&wire(2, 0x2233, source, None, 0, &[]))
+        hub.send(wire(2, 0x2233, source, None, 0, &[]).into())
             .await
             .unwrap();
         assert_eq!(recv(&hub).await, nak(2, 0x2233, source, 45, 0));
@@ -350,7 +357,7 @@ async fn address_resolution_valid_shapes_answered_or_silent_without_npdu() {
     // Empty and well-formed URI lists are valid responses.
     for payload in valid_acks() {
         for source in [None, Some([0x22; 6])] {
-            hub.send(&wire(3, 0x2233, source, None, 0, &payload))
+            hub.send(wire(3, 0x2233, source, None, 0, &payload).into())
                 .await
                 .unwrap();
             barrier(&hub).await;
@@ -362,7 +369,7 @@ async fn address_resolution_valid_shapes_answered_or_silent_without_npdu() {
     for (function, payload) in [(2, vec![]), (3, b"wss://one.example/sc".to_vec())] {
         let mut optioned = vec![0x1F];
         optioned.extend_from_slice(&payload);
-        hub.send(&wire(function, 0x2235, None, None, 2, &optioned))
+        hub.send(wire(function, 0x2235, None, None, 2, &optioned).into())
             .await
             .unwrap();
         if function == 2 {
@@ -387,7 +394,7 @@ async fn address_resolution_request_negative_matrix_nak_vs_silence() {
     for (body, code) in faults {
         for source in [None, Some([0x22; 6])] {
             let bytes = wire(2, 0x2233, source, None, 0, &body);
-            hub.send(&bytes).await.unwrap();
+            hub.send(Bytes::copy_from_slice(&bytes)).await.unwrap();
             assert_eq!(
                 recv(&hub).await,
                 nak(2, 0x2233, source, code, 0),
@@ -399,7 +406,7 @@ async fn address_resolution_request_negative_matrix_nak_vs_silence() {
     }
     // Data Options are out of range even around an empty request.
     for source in [None, Some([0x22; 6])] {
-        hub.send(&wire(2, 0x2233, source, None, 1, &[0x01]))
+        hub.send(wire(2, 0x2233, source, None, 1, &[0x01]).into())
             .await
             .unwrap();
         assert_eq!(recv(&hub).await, nak(2, 0x2233, source, 80, 0));
@@ -409,7 +416,7 @@ async fn address_resolution_request_negative_matrix_nak_vs_silence() {
     // Must-Understand destination option faults carry the wire marker.
     let mut mu_body = vec![0x42];
     for source in [None, Some([0x22; 6])] {
-        hub.send(&wire(2, 0x2234, source, None, 2, &mu_body))
+        hub.send(wire(2, 0x2234, source, None, 2, &mu_body).into())
             .await
             .unwrap();
         assert_eq!(recv(&hub).await, nak(2, 0x2234, source, 146, 0x42));
@@ -430,7 +437,7 @@ async fn address_resolution_request_negative_matrix_nak_vs_silence() {
             (Some(BROADCAST_VMAC), None),
             (Some([0; 6]), Some([0x44; 6])),
         ] {
-            hub.send(&wire(2, 0x2235, source, dest, 0, &body))
+            hub.send(wire(2, 0x2235, source, dest, 0, &body).into())
                 .await
                 .unwrap();
             barrier(&hub).await;
@@ -478,7 +485,7 @@ async fn address_resolution_ack_malformed_is_always_silent() {
             0
         };
         for source in [None, Some([0x22; 6])] {
-            hub.send(&wire(3, 0x2233, source, None, flags, &body))
+            hub.send(wire(3, 0x2233, source, None, flags, &body).into())
                 .await
                 .unwrap();
             // No NAK may precede the barrier; the barrier proves silence.
@@ -495,7 +502,7 @@ async fn address_resolution_ack_malformed_is_always_silent() {
             (Some([0; 6]), None),
             (Some(BROADCAST_VMAC), None),
         ] {
-            hub.send(&wire(3, 0x2235, source, dest, 0, &payload))
+            hub.send(wire(3, 0x2235, source, dest, 0, &payload).into())
                 .await
                 .unwrap();
             barrier(&hub).await;
@@ -510,10 +517,10 @@ async fn address_resolution_silence_and_codes_never_consult_expired_budget() {
     use super::rejection::{RejectionBudget, RejectionExpired, reject};
     struct NoIo;
     impl WebSocketPort for NoIo {
-        async fn send(&self, _: &[u8]) -> Result<(), Error> {
+        async fn send(&self, _: Bytes) -> Result<(), Error> {
             panic!("unexpected send")
         }
-        async fn recv(&self) -> Result<Vec<u8>, Error> {
+        async fn recv(&self) -> Result<Bytes, Error> {
             panic!("unexpected receive")
         }
     }
@@ -522,7 +529,7 @@ async fn address_resolution_silence_and_codes_never_consult_expired_budget() {
     for body in [vec![0x00], vec![0x01, 0x02], b"wss://a.example/".to_vec()] {
         for source in [None, Some([0x22; 6])] {
             let bytes = wire(2, 0, source, None, 0, &body);
-            let msg = decode_sc_message(&bytes).unwrap();
+            let msg = decode_sc_message(&Bytes::copy_from_slice(&bytes)).unwrap();
             assert_eq!(
                 reject(&msg, &bytes, &NoIo, expired).await,
                 Err(RejectionExpired),
@@ -532,7 +539,7 @@ async fn address_resolution_silence_and_codes_never_consult_expired_budget() {
     }
     // Request MU faults also consult the budget when recoverable.
     let bytes = wire(2, 0, None, None, 2, &[0x42]);
-    let msg = decode_sc_message(&bytes).unwrap();
+    let msg = decode_sc_message(&Bytes::copy_from_slice(&bytes)).unwrap();
     assert_eq!(
         reject(&msg, &bytes, &NoIo, expired).await,
         Err(RejectionExpired)
@@ -545,7 +552,7 @@ async fn address_resolution_silence_and_codes_never_consult_expired_budget() {
     ] {
         for source in [None, Some([0x22; 6])] {
             let bytes = wire(3, 0, source, None, 0, &body);
-            let msg = decode_sc_message(&bytes).unwrap();
+            let msg = decode_sc_message(&Bytes::copy_from_slice(&bytes)).unwrap();
             assert_eq!(
                 reject(&msg, &bytes, &NoIo, expired).await,
                 Ok(true),
@@ -562,7 +569,7 @@ async fn address_resolution_silence_and_codes_never_consult_expired_budget() {
             (Some(BROADCAST_VMAC), None),
         ] {
             let bytes = wire(function, 0, source, dest, 0, &body);
-            let msg = decode_sc_message(&bytes).unwrap();
+            let msg = decode_sc_message(&Bytes::copy_from_slice(&bytes)).unwrap();
             assert_eq!(
                 reject(&msg, &bytes, &NoIo, expired).await,
                 Ok(true),
@@ -571,7 +578,7 @@ async fn address_resolution_silence_and_codes_never_consult_expired_budget() {
         }
         for source in [None, Some([0x22; 6])] {
             let bytes = wire(function, 0, source, None, 0, &body);
-            let msg = decode_sc_message(&bytes).unwrap();
+            let msg = decode_sc_message(&Bytes::copy_from_slice(&bytes)).unwrap();
             assert_eq!(
                 reject(&msg, &bytes, &NoIo, expired).await,
                 Ok(false),
@@ -600,7 +607,7 @@ fn address_resolution_direct_connection_is_pure_in_all_states_and_codec_is_permi
             for dest in [None, Some(BROADCAST_VMAC), Some([1; 6])] {
                 for body in [&[][..], &[0x00][..], b"wss://a.example/".as_slice()] {
                     let bytes = wire(function, u16::MAX, Some([0x22; 6]), dest, 0, body);
-                    let msg = decode_sc_message(&bytes).unwrap();
+                    let msg = decode_sc_message(&Bytes::copy_from_slice(&bytes)).unwrap();
                     let mut encoded = BytesMut::new();
                     encode_sc_message(&mut encoded, &msg);
                     assert_eq!(encoded.as_ref(), bytes);
@@ -638,8 +645,8 @@ async fn address_resolution_malformed_generic_wire_is_still_silent() {
         vec![0x02, 2, 0, 1, 0],
         vec![0x03, 1, 0, 1, 0x7E, 0, 1],
     ] {
-        assert!(decode_sc_message(&bytes).is_err());
-        hub.send(&bytes).await.unwrap();
+        assert!(decode_sc_message(&Bytes::copy_from_slice(&bytes)).is_err());
+        hub.send(Bytes::copy_from_slice(&bytes)).await.unwrap();
         barrier(&hub).await;
         assert!(rx.try_recv().is_err());
     }
@@ -656,9 +663,9 @@ async fn address_resolution_result_for_keeps_existing_parse_and_fatal_policy() {
         ] {
             let (transport, mut rx, hub) = super::data_attribute_tests::start_transport().await;
             let bytes = wire(0, 0x2233, None, None, 0, &body);
-            let msg = decode_sc_message(&bytes).unwrap();
+            let msg = decode_sc_message(&Bytes::copy_from_slice(&bytes)).unwrap();
             assert_eq!(msg.function, ScFunction::Result);
-            hub.send(&bytes).await.unwrap();
+            hub.send(Bytes::copy_from_slice(&bytes)).await.unwrap();
             let mut states = transport.connection_state_changes();
             let finished = if fatal {
                 timeout(Duration::from_secs(1), async {
@@ -699,18 +706,13 @@ async fn address_resolution_valid_traffic_keeps_heartbeat_and_npdu_interop() {
     // Valid requests are refused without a listener; valid responses stay
     // silent and still count as accepted resolution traffic.
     for _ in 0..4 {
-        hub.send(&wire(2, 0, None, None, 0, &[])).await.unwrap();
+        hub.send(wire(2, 0, None, None, 0, &[]).into())
+            .await
+            .unwrap();
         assert_eq!(recv(&hub).await, nak(2, 0, None, 45, 0));
-        hub.send(&wire(
-            3,
-            1,
-            Some([0x22; 6]),
-            None,
-            0,
-            b"wss://one.example/sc",
-        ))
-        .await
-        .unwrap();
+        hub.send(wire(3, 1, Some([0x22; 6]), None, 0, b"wss://one.example/sc").into())
+            .await
+            .unwrap();
     }
     // No rejection reply may precede the next liveness probe; accepted
     // resolution traffic keeps the heartbeat budget alive like NPDUs.
@@ -722,8 +724,10 @@ async fn address_resolution_valid_traffic_keeps_heartbeat_and_npdu_interop() {
     assert_ne!(&next[2..4], &probe[2..4]);
     assert!(rx.try_recv().is_err());
     // Positive controls only AFTER the resolution window.
-    hub.send(&[0x0B, 0, next[2], next[3]]).await.unwrap();
-    hub.send(&wire(1, 0, Some([0x22; 6]), None, 0, &[1, 0, 0x30]))
+    hub.send(Bytes::copy_from_slice(&[0x0B, 0, next[2], next[3]]))
+        .await
+        .unwrap();
+    hub.send(wire(1, 0, Some([0x22; 6]), None, 0, &[1, 0, 0x30]).into())
         .await
         .unwrap();
     let npdu = timeout(Duration::from_secs(1), rx.recv())

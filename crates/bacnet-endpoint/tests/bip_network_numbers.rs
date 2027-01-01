@@ -7,7 +7,7 @@ mod composed;
 mod port_retry;
 #[path = "bip_network_numbers/support.rs"]
 mod support;
-use bacnet_endpoint::session::SessionRole;
+use bacnet_test_support::bounded_for;
 use bacnet_transport::bip::{BipMode, ForeignDeviceConfig};
 use port_retry::rerun_on_lost_port;
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -16,18 +16,16 @@ use tokio::net::UdpSocket;
 
 async fn foreign() -> (Endpoint, SocketAddrV4, UdpSocket) {
     let bbmd = udp().await;
-    let (endpoint, local) = start(
-        builder()
-            .role(SessionRole::ClientOnly)
-            .mode(BipMode::Foreign(ForeignDeviceConfig {
-                bbmd: (Ipv4Addr::LOCALHOST, address(&bbmd).port()).into(),
-                renewal_interval: None,
-                ttl: 60,
-            })),
-    )
+    // Before #2617 PR 5b a client-only node; a node with a Device
+    // serves too, which the Number exchanges below do not touch.
+    let (endpoint, local) = start(builder().mode(BipMode::Foreign(ForeignDeviceConfig {
+        bbmd: (Ipv4Addr::LOCALHOST, address(&bbmd).port()).into(),
+        renewal_interval: None,
+        ttl: 60,
+    })))
     .await
     .unwrap(); // port 0: nothing to lose
-    assert!(endpoint.server().is_none());
+    assert!(endpoint.server().is_some());
     let (registration, source) = receive(&bbmd).await;
     assert_eq!(source, local);
     assert_eq!(registration, frame(5, &60u16.to_be_bytes()));
@@ -114,7 +112,7 @@ async fn endpoint_number_foreign_client_wire_and_alternate_sender() {
         forward(&alternate, local, QUERY).await;
         fence(&alternate, local).await;
         // The BBMD's forwards teach, as a router's do (#2839): the first has
-        // the session ask, and the answer to its question is what counts.
+        // the node ask, and the answer to its question is what counts.
         let forwards = async |npdu: Vec<u8>| forward(&bbmd, local, &npdu).await;
         teach(&bbmd, local, 9, 77, async || forwards(number(77, 0)).await).await;
         ask(&alternate, local).await;
@@ -171,21 +169,21 @@ async fn endpoint_number_foreign_client_wire_and_alternate_sender() {
     .await;
 }
 
-/// A session stopped, or only dropped, while its client lives lets go of
+/// A node stopped, or only dropped, while its client lives lets go of
 /// its port (#2617): the client then sends nothing, through its seat or
 /// through its link.
 #[tokio::test]
-async fn a_session_stopped_or_dropped_under_a_live_client_releases_its_port() {
+async fn a_node_stopped_or_dropped_under_a_live_client_releases_its_port() {
     use bacnet_client::client::Broadcast;
     use bacnet_transport::port::TransportPort;
     for bare_drop in [false, true] {
         // The release probe can lose the port to another process (#1070).
         rerun_on_lost_port(async || {
             // Port 0: nothing to lose at the start.
-            let (mut endpoint, local) = start(builder().role(SessionRole::Both)).await.unwrap();
+            let (mut endpoint, local) = start(builder()).await.unwrap();
             let client = endpoint.client().unwrap();
             if !bare_drop {
-                bounded(endpoint.stop()).await.unwrap();
+                bounded_for(STEP, endpoint.stop()).await.unwrap();
             }
             drop(endpoint);
             // A drop's aborted tasks let go of the socket in the background.
@@ -194,11 +192,11 @@ async fn a_session_stopped_or_dropped_under_a_live_client_releases_its_port() {
                 .await
                 .map(drop)?;
             assert!(
-                bounded(client.who_is(Broadcast::Global, None))
+                bounded_for(STEP, client.who_is(Broadcast::Global, None))
                     .await
                     .is_err()
             );
-            let sent = bounded(client.transport().send_broadcast(&[1, 0])).await;
+            let sent = bounded_for(STEP, client.transport().send_broadcast(&[1, 0])).await;
             // The B/IP link's stopped state: it starts again (#1833).
             assert!(
                 matches!(
@@ -230,7 +228,6 @@ async fn endpoint_number_bbmd_server_wire_admission() {
         let (observer, port) = observer();
         let configured = builder_on(port)
             .share_wildcard_port(true)
-            .role(SessionRole::ServerOnly)
             .mode(BipMode::Bbmd(BbmdOptions {
                 bdt: vec![BdtEntry {
                     ip: Ipv4Addr::LOCALHOST.octets(),

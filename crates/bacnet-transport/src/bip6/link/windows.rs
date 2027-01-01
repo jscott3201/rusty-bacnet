@@ -15,6 +15,7 @@ pub(super) fn enumerate() -> io::Result<Vec<Candidate>> {
                     address: ip,
                     index: address.ipv6_index,
                 },
+                prefix_length: Some(address.prefix_length),
                 up: address.up,
                 multicast: address.multicast,
                 loopback: address.loopback,

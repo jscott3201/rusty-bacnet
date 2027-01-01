@@ -142,7 +142,7 @@ async fn another_station_announcing_the_device_does_not_carry_its_writes() {
         .unicast(SendMode::Forward)
         .broadcast(SendMode::Forward);
     let (sent, link) = (builder.sent(), builder.handle());
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(builder.build())
         .build()
         .await

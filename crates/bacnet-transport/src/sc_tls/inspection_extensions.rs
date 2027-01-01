@@ -5,14 +5,15 @@ use std::{
     net::{Ipv4Addr, Ipv6Addr},
 };
 use x509_parser::{
-    extensions::{ExtendedKeyUsage, GeneralName, KeyUsage, SubjectAlternativeName},
+    extensions::{
+        BasicConstraints, ExtendedKeyUsage, GeneralName, KeyUsage, SubjectAlternativeName,
+    },
     prelude::*,
 };
 
-use super::super::peer_info::escaped_bounded;
 use super::{
-    ScExtensionInspection, ScFindingArea as Area, ScFindingKind as Kind, ScInspectedCertificate,
-    ScInspectionFinding,
+    ScBasicConstraints, ScExtensionInspection, ScFindingArea as Area, ScFindingKind as Kind,
+    ScInspectedCertificate, ScInspectionFinding,
 };
 
 const MAX_EXTENSIONS: usize = 64;
@@ -21,9 +22,11 @@ const MAX_VALUES: usize = 16;
 
 pub(super) fn inspect(cert: &X509Certificate<'_>, entry: &mut ScInspectedCertificate) {
     if cert.extensions().len() > MAX_EXTENSIONS {
+        entry.ca = ScBasicConstraints::TooManyExtensions;
         finding(&mut entry.findings, Area::Certificate, Kind::Truncated);
         return;
     }
+    entry.ca = ca(cert);
     let mut remaining = MAX_EXTENSION_BYTES;
     for (oid, area, output) in [
         (&[0x55, 0x1d, 0x11][..], Area::San, &mut entry.san),
@@ -65,6 +68,22 @@ pub(super) fn inspect(cert: &X509Certificate<'_>, entry: &mut ScInspectedCertifi
         }
     }
 }
+/// What `cert`'s basic constraints say of it being a CA's.
+fn ca(cert: &X509Certificate<'_>) -> ScBasicConstraints {
+    let mut matching = (cert.extensions().iter())
+        .filter(|extension| extension.oid.as_bytes() == [0x55, 0x1d, 0x13]);
+    let Some(extension) = matching.next() else {
+        return ScBasicConstraints::Absent;
+    };
+    if matching.next().is_some() {
+        return ScBasicConstraints::Unreadable;
+    }
+    match BasicConstraints::from_der(extension.value) {
+        Ok(([], constraints)) if constraints.ca => ScBasicConstraints::Ca,
+        Ok(([], _)) => ScBasicConstraints::NotCa,
+        _ => ScBasicConstraints::Unreadable,
+    }
+}
 fn finding(findings: &mut Vec<ScInspectionFinding>, area: Area, kind: Kind) {
     let item = ScInspectionFinding { area, kind };
     if !findings.contains(&item) {
@@ -81,11 +100,9 @@ fn value(
         finding(findings, area, Kind::Truncated);
         return;
     }
-    let mut truncated = false;
-    output
-        .values
-        .push(escaped_bounded(text, &mut truncated, 256));
-    if truncated {
+    let kept = crate::peer_text::escaped(text, 256);
+    output.values.push(kept.text);
+    if kept.more > 0 {
         finding(findings, area, Kind::Truncated);
     }
 }

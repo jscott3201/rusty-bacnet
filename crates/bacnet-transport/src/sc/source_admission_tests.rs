@@ -11,11 +11,7 @@ fn npdu(source: Option<Vmac>, destination: Option<Vmac>, must_understand: bool) 
         originating_vmac: source,
         destination_vmac: destination,
         dest_options: if must_understand {
-            vec![ScOption {
-                option_type: 2,
-                must_understand: true,
-                data: Vec::new(),
-            }]
+            vec![ScOption::new(2, true, Vec::new()).unwrap()]
         } else {
             Vec::new()
         },
@@ -27,10 +23,10 @@ fn npdu(source: Option<Vmac>, destination: Option<Vmac>, must_understand: bool) 
 async fn send(ws: &LoopbackWebSocket, msg: &ScMessage) {
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, msg);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
 }
 
-async fn recv(ws: &LoopbackWebSocket) -> Vec<u8> {
+async fn recv(ws: &LoopbackWebSocket) -> Bytes {
     timeout(Duration::from_secs(1), ws.recv())
         .await
         .expect("timed out waiting for SC response")
@@ -44,11 +40,7 @@ async fn assert_valid_sentinel(
 ) {
     let mut sentinel = npdu(Some([0x22; 6]), destination, false);
     sentinel.payload = Bytes::from_static(&[0x01, 0x00, 0x99]);
-    sentinel.data_options = vec![ScOption {
-        option_type: 31,
-        must_understand: true,
-        data: vec![0xAA],
-    }];
+    sentinel.data_options = vec![ScOption::new(31, true, vec![0xAA]).unwrap()];
     send(ws, &sentinel).await;
     let received = timeout(Duration::from_secs(1), rx.recv())
         .await
@@ -81,7 +73,7 @@ async fn assert_missing_source_unicast_rejected(must_understand: bool) {
     // Connection-local Result, echoed ID, no VMACs/options, marker zero,
     // COMMUNICATION / PARAMETER_OUT_OF_RANGE, and empty error detail.
     assert_eq!(
-        recv(&ws_hub).await,
+        recv(&ws_hub).await[..],
         [
             0x00, 0x00, 0x22, 0x33, 0x01, 0x01, 0x00, 0x00, 0x07, 0x00, 0x50
         ]
@@ -192,7 +184,7 @@ fn generic_npdu_codec_preserves_omitted_source_for_direct_connections() {
     let msg = npdu(None, None, false);
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &msg);
-    let decoded = decode_sc_message(&buf).unwrap();
+    let decoded = decode_sc_message(&buf.freeze()).unwrap();
     assert_eq!(decoded.function, ScFunction::EncapsulatedNpdu);
     assert_eq!(decoded.originating_vmac, None);
     assert_eq!(decoded.destination_vmac, None);

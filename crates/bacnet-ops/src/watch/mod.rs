@@ -30,8 +30,29 @@
 //! SubscribeCOVProperty for one property) through the client's managed
 //! subscriptions, which renew it before it lapses. Points the device won't
 //! subscribe are polled instead, all of a device's together in batched
-//! ReadPropertyMultiple requests, and a device that stops answering is
-//! polled after a backoff.
+//! ReadPropertyMultiple requests. The first reads of points that are only
+//! polled go in such batches too (#3254).
+//!
+//! A request a device leaves unanswered is followed by a probe, one small
+//! read of something else (#3188). Unanswered too, the device is silent:
+//! all its points are unreachable, though the subscribed ones keep their
+//! subscriptions, and it is probed after a wait that grows to a minute until
+//! it answers. Answered, the device is there and
+//! one object, or the request's size, is at fault. The points of that
+//! request are read one at a time: one that answers neither way is
+//! unreachable alone ([`Why::Unanswered`]) and asked for alone until it
+//! answers. When every one answers, twice in a row, the client asks that
+//! device for less at a time; or, if it answered a request as large before
+//! that one, the watch asks for those points in two. The points of a first
+//! read left unanswered are read one at a time as well, behind the others
+//! that wait, and none is unreachable alone before it was asked twice.
+//!
+//! One request at a time goes to a network behind a router. So the hub sends
+//! one attempt a turn there, and its requests that may go unanswered leave the
+//! path to all others for three times as long as each took: however many
+//! devices are silent, those that answer are read on time. The client forgets
+//! a device behind a router, and the way to it, ten minutes after its last
+//! word; the hub goes on by the way it last knew.
 //!
 //! A device that refuses the COV service itself is remembered by its
 //! address ([`CovSupport`]), as an RPM refusal is: its later points are
@@ -40,10 +61,11 @@
 //! no refusal: the point is polled and asked again after a backoff
 //! ([`Why::Full`]). A subscription a device lost (it restarted, say) is
 //! made again by its next renewal, which goes before each lifetime ends,
-//! or sooner when the device announces itself or sends a restart
-//! notification and its Time_Of_Device_Restart (read once when it is first
-//! subscribed) moved (#2603). After
-//! an outage, the points' new subscriptions and polls take the device's
+//! or sooner when its Time_Of_Device_Restart, which the hub reads after an
+//! announcement and with its polls by ReadPropertyMultiple, isn't the one
+//! read before (#2603). Each of the device's points is told of that
+//! ([`Update::restarted`], #3233).
+//! After an outage, the points' new subscriptions and polls take the device's
 //! gate and the client's rate like every other request, so they come back
 //! no faster than the limits allow.
 //!
@@ -79,13 +101,12 @@
 //! address: unless that address is failing already, its device is asked
 //! once more, and one still answering as the device there is a second
 //! claimant, which changes nothing. Another instance, no answer, or a
-//! device refusing that read changes nothing. A row merely gone from the
+//! device that doesn't name itself changes nothing. A row merely gone from the
 //! discovery table (aged out of a quiet device) is no move, nor are
 //! announcement times: a duplicate starting up while the device misses a
-//! request looks the same. The point stays unreachable, polled after its
-//! backoff. A move doesn't
-//! stick: a point started there later starts as any other, and the
-//! given-up points start again once the address announces itself for the
+//! request looks the same. The point stays unreachable, its device
+//! probed after each wait. A move doesn't stick: a point started there later
+//! starts as any other, and the given-up points start again once the address announces itself for the
 //! instance, or answers a start while the discovery table names it there.
 //! A pinned point stays given up; watch it at the new address, or follow
 //! the instance.
@@ -105,6 +126,18 @@
 //! meanwhile start where it follows the device then, and a move it took
 //! takes them all.
 //!
+//! A point may name an address and the instance that has to be there
+//! ([`Binding::Exactly`], #3234). Then no value counts without a proof from
+//! the same device: that it answers for that instance's Device object, by its
+//! own Object_Identifier. The proof goes in front of the rows of each
+//! ReadPropertyMultiple, or before and after the reads of a poll by
+//! ReadProperty, and nothing else says who is there: no announcement, no row
+//! of the discovery table, no answer to the wildcard instance. Another device
+//! at the address makes all points of that instance unreachable at once
+//! ([`Why::Replaced`]), until the proof holds again. The hub runs one
+//! scheduler for each instance named at an address, beside the one for the
+//! points that name the address alone.
+//!
 //! Lifetimes are finite by construction ([`hub::Lifetime`] can't be zero)
 //! and at most eight hours, the longest every device must take: a
 //! subscription that never lapses is a write in the `bacnet` tool's
@@ -112,11 +145,14 @@
 
 pub mod hub;
 
+mod asks;
 mod control;
 mod device;
 mod dispatch;
 mod jobs;
+mod notes;
 mod options;
+mod place;
 mod point;
 mod pooled;
 mod sample;
@@ -125,9 +161,10 @@ mod shared;
 mod slot;
 mod stream;
 mod support;
+mod ways;
 
 pub use self::control::WatchControl;
-pub use self::point::{Binding, Moved, Point, Watched, Why};
+pub use self::point::{Binding, Moved, Point, PointOptions, Restarted, ToldBy, Watched, Why};
 pub use self::sample::Via;
 pub(crate) use self::settings::Pool;
 pub use self::settings::WatchSettings;
@@ -155,8 +192,10 @@ pub enum WatchError {
     NoRuntime,
     /// Settings a hub doesn't take, which
     /// [`WatchOptions::validate`](hub::WatchOptions::validate) (or
-    /// [`Lifetime::new`](hub::Lifetime::new)) refuses: the text says which
-    /// and why. It is for a person; the limits a caller acts on are
+    /// [`Lifetime::new`](hub::Lifetime::new)) refuses, or a point's (its
+    /// increment, or an instance no device can prove to be,
+    /// [`Point::exactly`]): the text says which and why. It is for a person;
+    /// the limits a caller acts on are
     /// constants ([`Lifetime::MAX`](hub::Lifetime::MAX),
     /// [`hub::MAX_POLL`], [`hub::POLL_FLOOR`]).
     Settings(Refusal),
@@ -238,11 +277,23 @@ impl std::error::Error for WatchError {}
 #[cfg(test)]
 mod ack_slices_tests;
 #[cfg(test)]
+mod again_tests;
+#[cfg(test)]
+mod altered_answer_tests;
+#[cfg(test)]
 mod asked_tests;
+#[cfg(test)]
+mod busy_tests;
+#[cfg(test)]
+mod cap_tests;
+#[cfg(test)]
+mod check_tests;
 #[cfg(test)]
 mod claimants_tests;
 #[cfg(test)]
 mod control_tests;
+#[cfg(test)]
+mod exact_tests;
 #[cfg(test)]
 mod follow_race_tests;
 #[cfg(test)]
@@ -250,30 +301,66 @@ mod follow_tests;
 #[cfg(test)]
 mod identity_tests;
 #[cfg(test)]
+mod late_check_tests;
+#[cfg(test)]
 mod lifecycle_tests;
+#[cfg(test)]
+mod linger_tests;
+#[cfg(test)]
+mod many_tests;
 #[cfg(test)]
 mod move_cue_tests;
 #[cfg(test)]
 mod moves_tests;
 #[cfg(test)]
+mod name_refusal_tests;
+#[cfg(test)]
+mod name_start_tests;
+#[cfg(test)]
+mod name_turn_tests;
+#[cfg(test)]
+mod name_waits_tests;
+#[cfg(test)]
 mod naming_tests;
+#[cfg(test)]
+mod origin_tests;
+#[cfg(test)]
+mod own_row_tests;
 #[cfg(test)]
 mod race_tests;
 #[cfg(test)]
 mod ranges_tests;
 #[cfg(test)]
+mod renewal_tests;
+#[cfg(test)]
 mod restart_tests;
+#[cfg(test)]
+mod schedule_tests;
 #[cfg(test)]
 mod scheduler_tests;
 #[cfg(test)]
 mod settings_tests;
 #[cfg(test)]
+mod silence_tests;
+#[cfg(test)]
 mod state_tests;
 #[cfg(test)]
-mod stream_tests;
+pub(crate) mod stream_tests;
+#[cfg(test)]
+mod suspect_tests;
 #[cfg(test)]
 mod takeover_tests;
 #[cfg(test)]
+pub(crate) mod test_cases;
+#[cfg(test)]
 mod test_lab;
 #[cfg(test)]
+mod test_site;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod together_tests;
+#[cfg(test)]
+mod turn_tests;
+#[cfg(test)]
+mod way_tests;

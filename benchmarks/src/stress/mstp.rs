@@ -293,7 +293,7 @@ pub async fn run(
             .build()
             .await
             .unwrap();
-        let mut client = BACnetClient::<MstpTransport<SimWire>>::generic_builder()
+        let client = BACnetClient::<MstpTransport<SimWire>>::generic_builder()
             .transport(MstpTransport::new(client_end, station(0, baud, extended)))
             .apdu_timeout_ms(10_000)
             .build()

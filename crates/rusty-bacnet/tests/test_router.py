@@ -11,7 +11,7 @@ import unittest
 import rusty_bacnet as rb
 from test_bip_modes import accepted_registration
 from test_transport_errno import assert_addr_in_use
-from test_endpoint_stub_parity import installed_stub, runtime_arg_kinds, stub_arg_kinds, stub_classes, stub_method
+from test_node_stub_parity import installed_stub, runtime_arg_kinds, stub_arg_kinds, stub_classes, stub_method
 
 
 def port(network, **kw):
@@ -59,11 +59,11 @@ class RouterSurfaceTests(unittest.TestCase):
 
     def test_installed_signatures_and_snapshot_types(self):
         classes = stub_classes(installed_stub())
-        for cls, methods in ((rb.BipRouterPort, ["__init__"]),
-                             (rb.BACnetRouter, ["__init__", "start", "close", "ports", "routes", "counters",
+        for cls, methods in ((rb.BipRouterPort, ["__new__"]),
+                             (rb.BACnetRouter, ["__new__", "start", "close", "ports", "routes", "counters",
                                                "__aenter__", "__aexit__"])):
             for method in methods:
-                runtime = cls if method == "__init__" else getattr(cls, method)
+                runtime = cls if method == "__new__" else getattr(cls, method)
                 node = stub_method(classes[cls.__name__], method)
                 self.assertEqual(runtime_arg_kinds(runtime), stub_arg_kinds(node))
                 positional = node.args.posonlyargs + node.args.args
@@ -75,7 +75,7 @@ class RouterSurfaceTests(unittest.TestCase):
                 runtime_defaults = {name: value.default for name, value in inspect.signature(runtime).parameters.items()
                                     if name != "self" and value.default is not inspect.Parameter.empty}
                 self.assertEqual(runtime_defaults, defaults)
-                if method != "__init__":
+                if method != "__new__":
                     self.assertIsInstance(node, ast.FunctionDef)
                     self.assertTrue(ast.unparse(node.returns).startswith("Awaitable["))
         for cls in (rb.RouterPortInfo, rb.RouterRoute, rb.RouterCleanupFailure, rb.BacnetRouterCloseError):
@@ -181,13 +181,13 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         clients=[]; servers=[]
         oid=rb.ObjectIdentifier(rb.ObjectType.ANALOG_INPUT,0)
         for n,p in zip((1,5,7),ports):
-            server=rb.BACnetServer(185800+n,interface="127.0.0.1",port=0,
-                                  foreign_device=rb.ForeignDevice(p.address,ttl=60))
+            server=rb.BACnetServer.bip(185800+n,interface="127.0.0.1",port=0,
+                                       foreign_device=rb.ForeignDevice(p.address,ttl=60))
             server.add_analog_input(0,f"Network {n} temperature",62,10.25+n)
             await server.start();self.addAsyncCleanup(self.cleanup, server.stop)
             await accepted_registration(server);servers.append(server)
-            client=rb.BACnetClient(interface="127.0.0.1",port=0,
-                                  foreign_device=rb.ForeignDevice(p.address,ttl=60))
+            client=rb.BACnetClient.bip(interface="127.0.0.1",port=0,
+                                       foreign_device=rb.ForeignDevice(p.address,ttl=60))
             await client.__aenter__();self.addAsyncCleanup(self.cleanup, client.stop)
             await accepted_registration(client);clients.append(client)
         [all_routes]=await clients[0].discover_routers(wait=1.5)

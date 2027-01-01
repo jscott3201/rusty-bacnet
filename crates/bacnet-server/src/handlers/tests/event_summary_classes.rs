@@ -428,7 +428,8 @@ fn enrollments(db: &ObjectDatabase) -> Result<Vec<EnrollmentSummaryEntry>, Error
         priority_filter: None,
         notification_class_filter: None,
     }
-    .encode(&mut request);
+    .encode(&mut request)
+    .unwrap();
     let mut plain = BytesMut::new();
     let plain_result = handle_get_enrollment_summary(db, &request, &mut plain);
     let mut budgeted = BytesMut::new();

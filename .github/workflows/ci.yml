@@ -9,12 +9,16 @@ name: CI
 #
 #   Lean  — every PR to dev/main, push to dev/main, v* tags, weekly, manual:
 #           lint (fmt, file-size cap, no-secret scan, script regressions,
-#           changelog fragments, the pins, the fuzz crates' lockfiles),
+#           changelog fragments, the pins, the fuzz crates' lockfiles,
+#           unused dependencies),
 #           clippy and rustdoc with warnings denied (every feature, the PyO3
 #           crate, and each published crate alone with default features, for
 #           Linux, Windows and macOS; the every-feature and PyO3 rustdoc runs
 #           include private items), the no_std crates on bare-metal targets
-#           and their alloc tests on the host, and the firmware images
+#           and on wasm32 (with the std builds of the codec, object and
+#           device-core crates there too, and those crates' tests run there)
+#           and their alloc tests on the host,
+#           and the firmware images
 #           (MS/TP and B/IP without an allocator, the APDU stack with one)
 #           linked and checked against their size budgets,
 #           every-feature Linux tests plus bacnet-cli's feature-off tests
@@ -185,8 +189,34 @@ jobs:
       # lock` fails here, not in a scheduled fuzz run (docs/ci.md, "Fuzzing").
       - name: Fuzz crate lockfiles
         run: bash scripts/ci/fuzz.sh lock --check
+      # The counts harness (benchmarks/counts) is its own workspace with its own
+      # lockfile, and perf-counts.yml builds it with --locked. A dependency
+      # added to a crate it uses must reach that lockfile in the same PR
+      # (`cargo update --manifest-path benchmarks/counts/Cargo.toml --workspace`),
+      # or the next perf-counts run cannot resolve (#3078 left it stale).
+      - name: Counts harness lockfile
+        run: cargo metadata --manifest-path benchmarks/counts/Cargo.toml --locked --format-version 1 > /dev/null
+      # A [dependencies] entry no source file of its package names, in every
+      # package under the root, the fuzz crates included (#2925). Without
+      # --with-metadata, which can rewrite lock files, it reads the manifests
+      # alone: dev- and target-only dependencies aren't checked. A crate named
+      # only for its features goes in the package's
+      # [package.metadata.cargo-machete] ignored list (docs/ci.md, "Unused
+      # dependencies").
+      - name: Install cargo-machete
+        run: bash scripts/ci/install-tools.sh cargo-machete
+      - name: Unused dependencies
+        run: cargo machete
       - name: Rustfmt
         run: cargo fmt --all --check
+      # A test file missing from its crate's tests/all.rs would never run
+      # (docs/ci.md, "Test binaries").
+      - name: Every integration test file is in its binary
+        run: python3 scripts/ci/check-test-modules.py
+      # native-tests.yml splits its tests over two jobs per platform; this
+      # checks that the split loses no package and no feature.
+      - name: Native test groups cover the workspace
+        run: bash scripts/ci/test-native-test-group.sh
       - name: File-size cap (700 LOC)
         run: bash scripts/ci/check-file-size.sh
       # std locks are taken poisoned or not, through bacnet_types::sync (#2559).
@@ -200,8 +230,16 @@ jobs:
           bash scripts/ci/check-no-secrets.sh
       - name: Plan script regressions
         run: bash scripts/ci/test-plan-skip.sh
+      # The script the Prune caches jobs run, here and in native-tests.yml,
+      # against a stub gh: no network and no real waits.
+      - name: Prune-caches script regressions
+        run: bash scripts/ci/test-prune-caches.sh
       - name: MSRV script regressions
         run: python3 scripts/ci/test-check-msrv.py
+      - name: Python test runner regressions
+        run: python3 scripts/ci/test-run-python-tests.py
+      - name: Flake hunt script regressions
+        run: python3 scripts/ci/test-flake-hunt.py
       - name: Firmware size script regressions
         run: python3 scripts/ci/test-firmware-size.py
       # The three private copies of named_codes! (docs/ci.md, "Local checks").
@@ -223,15 +261,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      # The per-crate default-features check runs for these targets (#981):
-      # Windows and macOS compile different code behind their platform cfgs.
-      # In the cache key, so a change restarts the cache with their dependencies.
-      DEFAULT_FEATURES_TARGETS: x86_64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-apple-darwin
-      # Bare-metal targets for the no_std check (#1604), in the cache key too.
-      NO_STD_TARGETS: thumbv6m-none-eabi thumbv7em-none-eabihf riscv32imac-unknown-none-elf
-      # Targets the firmware link test builds its images for (#1626), each with
-      # budgets in firmware/link/size-budget.toml; in the cache key too.
-      FIRMWARE_TARGETS: thumbv7m-none-eabi thumbv6m-none-eabi riscv32imc-unknown-none-elf thumbv7em-none-eabihf riscv32imac-unknown-none-elf
       # pcap for bacnet-cli, whose build script loads libpcap.
       APT_PACKAGES: libpcap-dev
     steps:
@@ -254,15 +283,10 @@ jobs:
             sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${missing[@]}"
           fi
       - *toolchain
-      # Only their standard libraries: neither clippy nor rustdoc links.
-      - name: Add the default-features check's targets
-        run: |
-          # shellcheck disable=SC2086 # one argument per target
-          rustup target add $DEFAULT_FEATURES_TARGETS
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           cache-bin: false
-          env-vars: LINUX_FEATURES DEFAULT_FEATURES_TARGETS NO_STD_TARGETS FIRMWARE_TARGETS
+          env-vars: LINUX_FEATURES
           save-if: ${{ github.ref == 'refs/heads/dev' }}
       # Warnings are errors for workspace code only; dependencies are unaffected.
       # The workspace includes the samples in examples/rust/samples (#1450).
@@ -276,25 +300,6 @@ jobs:
       - name: Clippy (bacnet-cli, no default features)
         if: ${{ !cancelled() }}
         run: cargo clippy -p bacnet-cli --no-default-features --all-targets --locked -- -D warnings
-      # One cargo run per crate checks the targets side by side, which costs a
-      # few seconds more than Linux alone did.
-      - name: Clippy and rustdoc (each published crate, default features; no_std types, encoding and services; Linux, Windows, macOS)
-        if: ${{ !cancelled() }}
-        run: |
-          # shellcheck disable=SC2086 # one argument per target
-          bash scripts/ci/check-default-features.sh $DEFAULT_FEATURES_TARGETS
-      # The no_std crates with each feature set, on targets with no std and no
-      # allocator unless a crate asks for alloc. Only their core and alloc
-      # libraries are needed: clippy doesn't link. On thumbv6m, the builds
-      # with bytes bring in firmware/nostd-harness for portable-atomic's
-      # backend (#1613).
-      - name: Clippy (no_std crates, bare-metal targets)
-        if: ${{ !cancelled() }}
-        run: |
-          # shellcheck disable=SC2086 # one argument per target
-          rustup target add $NO_STD_TARGETS
-          # shellcheck disable=SC2086
-          bash scripts/ci/check-no-std.sh $NO_STD_TARGETS
       # bacnet-types, bacnet-encoding, bacnet-services, bacnet-objects and
       # bacnet-device-core with alloc and without std, tests included: Test
       # runs those tests, and no run above lints them (#1613, #1615, #2178).
@@ -310,24 +315,6 @@ jobs:
       - name: Clippy (no_std crates without alloc, all targets)
         if: ${{ !cancelled() }}
         run: cargo clippy -p bacnet-types -p bacnet-encoding -p bacnet-services --no-default-features --all-targets --locked -- -D warnings
-      # Clippy doesn't link, so this builds the stacks into bare-metal images
-      # (firmware/link), one per stack, for each target, and checks their
-      # sizes against the budget: MS/TP (extended frames off and on), the
-      # B/IP codec, node and BBMD, and a router between B/IP and MS/TP with
-      # no allocator (#1664, #1667, #1679), and
-      # bacnet-encoding and bacnet-services with one, its critical section
-      # and, without compare-and-swap, portable-atomic (#1635), and
-      # bacnet-device-core over bacnet-objects with one, on the targets with
-      # compare-and-swap (riscv32imac for that image alone, #2178). It links with
-      # the rust-lld that rustc ships, so the targets' core libraries are all
-      # it needs. Nothing runs the images; the scenarios they link run in Test.
-      - name: Firmware link test (bare-metal images, size budgets)
-        if: ${{ !cancelled() }}
-        run: |
-          # shellcheck disable=SC2086 # one argument per target
-          rustup target add $FIRMWARE_TARGETS
-          # shellcheck disable=SC2086
-          bash scripts/ci/check-firmware-link.sh $FIRMWARE_TARGETS
       # Private and pub(crate) items too, so their intra-doc links can't rot
       # (#1164). This run still flags public docs that link to private items
       # (rustdoc::private_intra_doc_links), so it replaces the public-only run.
@@ -352,6 +339,113 @@ jobs:
           df -h /
           du -sh target "${CARGO_HOME:-$HOME/.cargo}" "${RUSTUP_HOME:-$HOME/.rustup}" 2>/dev/null || true
           echo "user $(id -un), $(nproc) CPUs, open files: soft $(ulimit -Sn), hard $(ulimit -Hn)"
+
+  # Clippy's slowest check, in a job of its own so it runs beside the rest.
+  # This job, portable and test-features keep no Rust cache: the repository's
+  # 10 GB is nearly full, and from cold each still ends before Test does
+  # (docs/ci.md, "Caches").
+  clippy-crates:
+    name: Clippy (each published crate)
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.skip != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # The per-crate default-features check runs for these targets (#981):
+      # Windows and macOS compile different code behind their platform cfgs.
+      DEFAULT_FEATURES_TARGETS: x86_64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-apple-darwin
+    steps:
+      - *checkout
+      - *toolchain
+      # Only their standard libraries: neither clippy nor rustdoc links.
+      - name: Add the default-features check's targets
+        run: |
+          # shellcheck disable=SC2086 # one argument per target
+          rustup target add $DEFAULT_FEATURES_TARGETS
+      # One cargo run per crate checks the targets side by side, which costs a
+      # few seconds more than Linux alone did.
+      - name: Clippy and rustdoc (each published crate, default features; no_std types, encoding and services; Linux, Windows, macOS)
+        if: ${{ !cancelled() }}
+        run: |
+          # shellcheck disable=SC2086 # one argument per target
+          bash scripts/ci/check-default-features.sh $DEFAULT_FEATURES_TARGETS
+      - *disk
+
+  # The targets without std: bare metal and wasm32, and the firmware images.
+  portable:
+    name: Portable crates and firmware
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.skip != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # Bare-metal targets for the no_std check (#1604).
+      NO_STD_TARGETS: thumbv6m-none-eabi thumbv7em-none-eabihf riscv32imac-unknown-none-elf
+      # WebAssembly targets for the portable crates' check (#2995).
+      WASM_TARGETS: wasm32-unknown-unknown
+      # Targets the firmware link test builds its images for (#1626), each with
+      # budgets in firmware/link/size-budget.toml.
+      FIRMWARE_TARGETS: thumbv7m-none-eabi thumbv6m-none-eabi riscv32imc-unknown-none-elf thumbv7em-none-eabihf riscv32imac-unknown-none-elf
+    steps:
+      - *checkout
+      - *toolchain
+      # The no_std crates with each feature set, on targets with no std and no
+      # allocator unless a crate asks for alloc. Only their core and alloc
+      # libraries are needed: clippy doesn't link. On thumbv6m, the builds
+      # with bytes bring in firmware/nostd-harness for portable-atomic's
+      # backend (#1613).
+      - name: Clippy (no_std crates, bare-metal targets)
+        if: ${{ !cancelled() }}
+        run: |
+          # shellcheck disable=SC2086 # one argument per target
+          rustup target add $NO_STD_TARGETS
+          # shellcheck disable=SC2086
+          bash scripts/ci/check-no-std.sh $NO_STD_TARGETS
+      # The same crates and feature sets on WebAssembly, then the std builds
+      # of bacnet-time, bacnet-types, bacnet-encoding, bacnet-services,
+      # bacnet-objects and bacnet-device-core, which bare metal never
+      # compiles (#2995). Only the target's standard library is needed:
+      # clippy doesn't link.
+      - name: Clippy (portable crates, wasm32)
+        if: ${{ !cancelled() }}
+        run: |
+          # shellcheck disable=SC2086 # one argument per target
+          rustup target add $WASM_TARGETS
+          # shellcheck disable=SC2086
+          bash scripts/ci/check-wasm.sh $WASM_TARGETS
+      # Clippy runs nothing, so this runs those crates' tests on 32-bit
+      # WebAssembly, under Node's WASI (#2995). About two minutes.
+      - name: Install cargo-nextest
+        if: ${{ !cancelled() }}
+        run: bash scripts/ci/install-tools.sh cargo-nextest
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: ${{ !cancelled() }}
+        with:
+          node-version: '24'
+      - name: Tests (portable crates, wasm32-wasip1)
+        if: ${{ !cancelled() }}
+        run: |
+          rustup target add wasm32-wasip1
+          bash scripts/ci/test-wasm.sh
+      # Clippy doesn't link, so this builds the stacks into bare-metal images
+      # (firmware/link), one per stack, for each target, and checks their
+      # sizes against the budget: MS/TP (extended frames off and on), the
+      # B/IP codec, node and BBMD, and a router between B/IP and MS/TP with
+      # no allocator (#1664, #1667, #1679), and
+      # bacnet-encoding and bacnet-services with one, its critical section
+      # and, without compare-and-swap, portable-atomic (#1635), and
+      # bacnet-device-core over bacnet-objects with one, on the targets with
+      # compare-and-swap (riscv32imac for that image alone, #2178). It links with
+      # the rust-lld that rustc ships, so the targets' core libraries are all
+      # it needs. Nothing runs the images; the scenarios they link run in Test.
+      - name: Firmware link test (bare-metal images, size budgets)
+        if: ${{ !cancelled() }}
+        run: |
+          # shellcheck disable=SC2086 # one argument per target
+          rustup target add $FIRMWARE_TARGETS
+          # shellcheck disable=SC2086
+          bash scripts/ci/check-firmware-link.sh $FIRMWARE_TARGETS
+      - *disk
 
   test:
     name: Test (Linux, full features)
@@ -382,9 +476,29 @@ jobs:
       # it does not run doctests, so cargo test --doc covers those.
       - run: cargo nextest run --workspace --exclude rusty-bacnet --locked --features "$LINUX_FEATURES" --profile ci
       - run: cargo test --doc --workspace --exclude rusty-bacnet --locked --features "$LINUX_FEATURES"
+      - *disk
+
+  # The tests' other feature sets, whose builds the every-feature one can't
+  # share, beside it rather than after it.
+  test-features:
+    name: Test (Linux, other feature sets)
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.skip != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *toolchain
+      - name: Install cargo-nextest
+        run: bash scripts/ci/install-tools.sh cargo-nextest
+      # A server without sc-tls refuses certificate File writes (#2852); LINUX_FEATURES compiles those tests out.
+      - name: bacnet-server certificate File tests (without sc-tls)
+        if: ${{ !cancelled() }}
+        run: cargo nextest run -p bacnet-server --lib --locked --profile ci -E 'test(/files_unjudged/)'
       # Tests that exist only with a feature off (the CLI's rebuild advice for
       # sc-tls and pcap); LINUX_FEATURES compiles them out.
       - name: bacnet-cli tests (default features)
+        if: ${{ !cancelled() }}
         run: cargo nextest run -p bacnet-cli --locked --profile ci
       # And with no default features at all: the lean CLI without the TUI,
       # whose plain `bacnet` prints the usage and `bacnet tui` the rebuild
@@ -466,7 +580,18 @@ jobs:
         run: |
           . "$RUNNER_TEMP/venv/bin/activate"
           openssl version
-          python -m unittest discover -s crates/rusty-bacnet/tests
+          python scripts/ci/run-python-tests.py crates/rusty-bacnet/tests
+      # The hand-written stub against the extension just built (#2930).
+      # stubtest-allowlist.txt holds what may still differ, each group with
+      # its reason; an entry that no longer matches fails the step too.
+      # mypy and its dependencies are pinned by sha256.
+      - name: Check the stub (mypy.stubtest)
+        if: ${{ !cancelled() }}
+        run: |
+          . "$RUNNER_TEMP/venv/bin/activate"
+          python -m pip install -q --disable-pip-version-check --require-hashes --only-binary :all: \
+            -r crates/rusty-bacnet/stubtest-requirements.txt
+          python -m mypy.stubtest rusty_bacnet --allowlist crates/rusty-bacnet/stubtest-allowlist.txt
       # The website's samples (#1989): the loopback lab's tests, and the CLI
       # samples its pages show, run against that lab on 127.0.0.1. This is
       # the only job with the extension installed, and its maturin build
@@ -551,7 +676,7 @@ jobs:
   ci-ok:
     name: CI OK
     if: ${{ always() }}
-    needs: [plan, lint, clippy, test, python, msrv, audit-deny]
+    needs: [plan, lint, clippy, clippy-crates, portable, test, test-features, python, msrv, audit-deny]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

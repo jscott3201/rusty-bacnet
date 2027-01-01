@@ -13,9 +13,20 @@ use super::*;
 use crate::tui::app::Overlay;
 use crate::tui::app::safety::Modal;
 use crate::tui::safety::Outcome;
+use bacnet_tool::safety::desk::Sent;
 
-fn refusals() -> Vec<(String, Outcome)> {
-    let label = "device 100 analog-output 1 present-value @8";
+/// One write's result, with no ledger entry; `audit` is why its record is
+/// missing.
+fn ended(outcome: Outcome, audit: Option<&str>) -> Sent {
+    Sent {
+        label: "device 100 analog-output 1 present-value @8".into(),
+        outcome,
+        entry: None,
+        audit: audit.map(str::to_string),
+    }
+}
+
+fn refusals() -> Vec<Sent> {
     [
         RemoteError::Error {
             class: ErrorClass::PROPERTY,
@@ -33,7 +44,7 @@ fn refusals() -> Vec<(String, Outcome)> {
         },
     ]
     .into_iter()
-    .map(|remote| (label.to_owned(), Outcome::Refused(remote)))
+    .map(|remote| ended(Outcome::Refused(remote), None))
     .collect()
 }
 
@@ -46,7 +57,7 @@ fn the_result_view_names_refusals_and_numbers_the_unnamed() {
 
 #[test]
 fn the_audit_log_names_refusals_and_numbers_the_unnamed() {
-    let records: Vec<_> = refusals().iter().map(|(_, o)| o.json()).collect();
+    let records: Vec<_> = refusals().iter().map(|s| s.outcome.json()).collect();
     assert_eq!(
         records,
         [
@@ -56,7 +67,11 @@ fn the_audit_log_names_refusals_and_numbers_the_unnamed() {
             json!({ "result": "abort", "reason": "200" }),
         ]
     );
-    assert!(refusals().iter().all(|(_, o)| o.applied() == Some(false)));
+    assert!(
+        refusals()
+            .iter()
+            .all(|s| s.outcome.applied() == Some(false))
+    );
 }
 
 #[test]

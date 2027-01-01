@@ -24,18 +24,16 @@ from pathlib import Path
 
 from rusty_bacnet import (
     BACnetClient,
+    BACnetNode,
     BacnetError,
     BacnetProtocolError,
     BACnetServer,
-    BipEndpoint,
     ErrorClass,
     ErrorCode,
-    MstpEndpoint,
     ObjectIdentifier,
     ObjectType,
     PropertyIdentifier,
     PropertyValue,
-    ScEndpoint,
 )
 
 INSTANCE = 2730
@@ -53,7 +51,7 @@ class DeviceStorageTests(unittest.IsolatedAsyncioTestCase):
         self.path = Path(directory.name) / "state" / "device.tags"
 
     def server(self, stored: bool = True, writable: bool = True) -> BACnetServer:
-        return BACnetServer(
+        return BACnetServer.bip(
             INSTANCE, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
             utc_offset_minutes=300, clock_zone_writable=writable,
             device_storage_path=str(self.path) if stored else None,
@@ -67,7 +65,7 @@ class DeviceStorageTests(unittest.IsolatedAsyncioTestCase):
     async def peer_writes(self, server: BACnetServer, *writes) -> None:
         """Write each ``(property, value)`` to the Device as a peer does."""
         address = await server.local_address()
-        async with BACnetClient(interface="127.0.0.1", port=0) as client:
+        async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
             for prop, value in writes:
                 await client.write_property(address, DEVICE, prop, value)
 
@@ -138,8 +136,8 @@ class DeviceStorageTests(unittest.IsolatedAsyncioTestCase):
             await self.peer_writes(server, (P.DESCRIPTION, LOBBY))
         finally:
             await server.stop()
-        renumbered = BACnetServer(INSTANCE + 1, interface="127.0.0.1", port=0,
-                                  device_storage_path=str(self.path))
+        renumbered = BACnetServer.bip(INSTANCE + 1, interface="127.0.0.1", port=0,
+                                      device_storage_path=str(self.path))
         with self.assertRaises(BacnetError) as raised:
             await renumbered.start()
         message = str(raised.exception)
@@ -151,9 +149,9 @@ class DeviceStorageTests(unittest.IsolatedAsyncioTestCase):
         home = os.getcwd()
         self.addCleanup(os.chdir, home)
         os.chdir(self.path.parent.parent)
-        server = BACnetServer(INSTANCE, interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1",
-                              device_storage_path=os.path.join("state", "device.tags"))
+        server = BACnetServer.bip(INSTANCE, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1",
+                                  device_storage_path=os.path.join("state", "device.tags"))
         elsewhere = tempfile.TemporaryDirectory()
         self.addCleanup(elsewhere.cleanup)
         os.chdir(elsewhere.name)
@@ -172,11 +170,26 @@ class DeviceStorageTests(unittest.IsolatedAsyncioTestCase):
         server = await self.started()
         try:
             await self.peer_writes(server, (P.DESCRIPTION, LOBBY))
-            # A directory where the save writes its temporary file.
-            os.mkdir(f"{self.path}.tmp")
-            with self.assertRaises(BacnetProtocolError) as raised:
-                await self.peer_writes(
-                    server, (P.DESCRIPTION, PropertyValue.character_string("Atrium")))
+            before = self.path.read_bytes()
+            # A directory with something in it where the file was, the file
+            # moved aside, makes the save's rename fail once its temporary
+            # file is written; that file goes, and the saved file comes back
+            # after.
+            directory = self.path.parent
+            aside = directory.parent / f"{self.path.name}.aside"
+            self.path.rename(aside)
+            self.path.mkdir()
+            (self.path / "inside").write_bytes(b"kept")
+            try:
+                with self.assertRaises(BacnetProtocolError) as raised:
+                    await self.peer_writes(
+                        server, (P.DESCRIPTION, PropertyValue.character_string("Atrium")))
+                self.assertEqual(os.listdir(directory), [self.path.name])
+            finally:
+                (self.path / "inside").unlink()
+                self.path.rmdir()
+                aside.rename(self.path)
+            self.assertEqual(self.path.read_bytes(), before)
             self.assertEqual(raised.exception.error_class, ErrorClass.DEVICE.to_raw())
             self.assertEqual(raised.exception.error_code,
                              ErrorCode.OPERATIONAL_PROBLEM.to_raw())
@@ -184,29 +197,29 @@ class DeviceStorageTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await server.stop()
 
-    async def test_an_endpoint_started_again_on_the_path_serves_the_description(self) -> None:
-        def endpoint() -> BipEndpoint:
-            return BipEndpoint(INSTANCE, interface="127.0.0.1", port=0,
-                               broadcast_address="127.0.0.1", mutation_policy="permissive",
-                               device_storage_path=str(self.path))
+    async def test_a_node_started_again_on_the_path_serves_the_description(self) -> None:
+        def endpoint() -> BACnetNode:
+            return BACnetNode.bip(INSTANCE, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1", mutation_policy="permissive",
+                                  device_storage_path=str(self.path))
 
         async with endpoint() as owner:
             address = await owner.local_address()
-            async with BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 await client.write_property(address, DEVICE, P.DESCRIPTION, LOBBY)
         async with endpoint() as owner:
-            server = await owner.server()
+            server = owner.server
             self.assertEqual(await server.read_property(DEVICE, P.DESCRIPTION), LOBBY)
 
     def test_the_keyword(self) -> None:
         # As an object's storage_path= refuses one.
         with self.assertRaisesRegex(BacnetError, "path must not be empty"):
-            BACnetServer(INSTANCE, device_storage_path="")
+            BACnetServer.bip(INSTANCE, device_storage_path="")
         with self.assertRaisesRegex(BacnetError, "path must not be empty"):
-            BipEndpoint(INSTANCE, device_storage_path="")
+            BACnetNode.bip(INSTANCE, device_storage_path="")
         with self.assertRaises(TypeError):
-            BACnetServer(INSTANCE, device_storage_path=7)
-        for owner in (BACnetServer, BipEndpoint):
+            BACnetServer.bip(INSTANCE, device_storage_path=7)
+        for owner in (BACnetServer.bip, BACnetNode.bip):
             parameter = inspect.signature(owner).parameters["device_storage_path"]
             self.assertIs(parameter.kind, inspect.Parameter.KEYWORD_ONLY)
             self.assertIsNone(parameter.default)
@@ -219,10 +232,13 @@ class DeviceStorageTests(unittest.IsolatedAsyncioTestCase):
         stub = next(path for path in candidates if path.exists())
         classes = {node.name: node for node in ast.parse(stub.read_text()).body
                    if isinstance(node, ast.ClassDef)}
-        for owner in (BACnetServer, BipEndpoint, ScEndpoint, MstpEndpoint):
-            with self.subTest(owner=owner.__name__):
-                init = next(node for node in classes[owner.__name__].body
-                            if isinstance(node, ast.FunctionDef) and node.name == "__init__")
+        for owner, name, method in (*((getattr(BACnetServer, link), "BACnetServer", link)
+                                      for link in ("bip", "ipv6", "sc", "mstp")),
+                                    *((getattr(BACnetNode, link), "BACnetNode", link)
+                                      for link in ("bip", "ipv6", "sc", "mstp", "router"))):
+            with self.subTest(owner=name, method=method):
+                init = next(node for node in classes[name].body
+                            if isinstance(node, ast.FunctionDef) and node.name == method)
                 keywords = {arg.arg: (ast.unparse(arg.annotation), ast.unparse(default))
                             for arg, default in zip(init.args.kwonlyargs, init.args.kw_defaults)
                             if default is not None}

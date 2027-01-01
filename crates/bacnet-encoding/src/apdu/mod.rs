@@ -537,11 +537,11 @@ fn encode_abort(buf: &mut BytesMut, pdu: &AbortPdu) {
 /// Decode an APDU from raw bytes.
 #[cfg(feature = "alloc")]
 pub fn decode_apdu(data: Bytes) -> Result<Apdu, Error> {
-    if data.is_empty() {
+    let Some(&first) = data.first() else {
         return Err(Error::decoding(0, "APDU data is empty"));
-    }
+    };
 
-    let pdu_type_raw = (data[0] >> 4) & 0x0F;
+    let pdu_type_raw = (first >> 4) & 0x0F;
     let pdu_type = PduType::from_raw(pdu_type_raw);
 
     if pdu_type == PduType::CONFIRMED_REQUEST {
@@ -573,44 +573,39 @@ pub fn decode_apdu(data: Bytes) -> Result<Apdu, Error> {
 
 #[cfg(feature = "alloc")]
 fn decode_confirmed_request(data: Bytes) -> Result<ConfirmedRequest, Error> {
-    if data.len() < 4 {
+    let &[byte0, byte1, invoke_id, _, ..] = &*data else {
         return Err(Error::buffer_too_short(4, data.len()));
-    }
+    };
 
-    let byte0 = data[0];
     let segmented = byte0 & 0x08 != 0;
     let more_follows = byte0 & 0x04 != 0;
     let segmented_response_accepted = byte0 & 0x02 != 0;
 
-    let byte1 = data[1];
     let max_segments = decode_max_segments((byte1 >> 4) & 0x07);
     let max_apdu_length = decode_max_apdu(byte1 & 0x0F)?;
 
-    let invoke_id = data[2];
     let mut offset = 3;
 
     let (sequence_number, proposed_window_size) = if segmented {
-        if data.len() < 6 {
+        let &[_, _, _, seq, win, _, ..] = &*data else {
             return Err(Error::decoding(
                 offset,
                 "segmented ConfirmedRequest too short for sequence/window fields",
             ));
-        }
-        let seq = data[offset];
-        let win = data[offset + 1];
+        };
         offset += 2;
         (Some(seq), Some(win))
     } else {
         (None, None)
     };
 
-    if offset >= data.len() {
+    let Some(&service) = data.get(offset) else {
         return Err(Error::decoding(
             offset,
             "ConfirmedRequest missing service choice",
         ));
-    }
-    let service_choice = ConfirmedServiceChoice::from_raw(data[offset]);
+    };
+    let service_choice = ConfirmedServiceChoice::from_raw(service);
     offset += 1;
 
     let service_request = data.slice(offset..);
@@ -631,11 +626,11 @@ fn decode_confirmed_request(data: Bytes) -> Result<ConfirmedRequest, Error> {
 
 #[cfg(feature = "alloc")]
 fn decode_unconfirmed_request(data: Bytes) -> Result<UnconfirmedRequest, Error> {
-    if data.len() < 2 {
+    let &[_, service, ..] = &*data else {
         return Err(Error::buffer_too_short(2, data.len()));
-    }
+    };
 
-    let service_choice = UnconfirmedServiceChoice::from_raw(data[1]);
+    let service_choice = UnconfirmedServiceChoice::from_raw(service);
     let service_request = data.slice(2..);
 
     Ok(UnconfirmedRequest {
@@ -646,48 +641,44 @@ fn decode_unconfirmed_request(data: Bytes) -> Result<UnconfirmedRequest, Error> 
 
 #[cfg(feature = "alloc")]
 fn decode_simple_ack(data: Bytes) -> Result<SimpleAck, Error> {
-    if data.len() < 3 {
+    let &[_, invoke_id, service, ..] = &*data else {
         return Err(Error::buffer_too_short(3, data.len()));
-    }
+    };
 
     Ok(SimpleAck {
-        invoke_id: data[1],
-        service_choice: ConfirmedServiceChoice::from_raw(data[2]),
+        invoke_id,
+        service_choice: ConfirmedServiceChoice::from_raw(service),
     })
 }
 
 #[cfg(feature = "alloc")]
 fn decode_complex_ack(data: Bytes) -> Result<ComplexAck, Error> {
-    if data.len() < 3 {
+    let &[byte0, invoke_id, _, ..] = &*data else {
         return Err(Error::buffer_too_short(3, data.len()));
-    }
+    };
 
-    let byte0 = data[0];
     let segmented = byte0 & 0x08 != 0;
     let more_follows = byte0 & 0x04 != 0;
 
-    let invoke_id = data[1];
     let mut offset = 2;
 
     let (sequence_number, proposed_window_size) = if segmented {
-        if data.len() < 5 {
+        let &[_, _, seq, win, _, ..] = &*data else {
             return Err(Error::decoding(
                 offset,
                 "segmented ComplexAck too short for sequence/window fields",
             ));
-        }
-        let seq = data[offset];
-        let win = data[offset + 1];
+        };
         offset += 2;
         (Some(seq), Some(win))
     } else {
         (None, None)
     };
 
-    if offset >= data.len() {
+    let Some(&service) = data.get(offset) else {
         return Err(Error::decoding(offset, "ComplexAck missing service choice"));
-    }
-    let service_choice = ConfirmedServiceChoice::from_raw(data[offset]);
+    };
+    let service_choice = ConfirmedServiceChoice::from_raw(service);
     offset += 1;
 
     let service_ack = data.slice(offset..);
@@ -705,12 +696,9 @@ fn decode_complex_ack(data: Bytes) -> Result<ComplexAck, Error> {
 
 #[cfg(feature = "alloc")]
 fn decode_segment_ack(data: Bytes) -> Result<SegmentAck, Error> {
-    if data.len() < 4 {
+    let &[byte0, invoke_id, sequence_number, raw_window, ..] = &*data else {
         return Err(Error::buffer_too_short(4, data.len()));
-    }
-
-    let byte0 = data[0];
-    let raw_window = data[3];
+    };
     if raw_window == 0 || raw_window > 127 {
         return Err(DecodeError::new(
             DecodingKind::InvalidEncoding,
@@ -723,23 +711,24 @@ fn decode_segment_ack(data: Bytes) -> Result<SegmentAck, Error> {
     Ok(SegmentAck {
         negative_ack: byte0 & 0x02 != 0,
         sent_by_server: byte0 & 0x01 != 0,
-        invoke_id: data[1],
-        sequence_number: data[2],
+        invoke_id,
+        sequence_number,
         actual_window_size: raw_window,
     })
 }
 
 #[cfg(feature = "alloc")]
 fn decode_error(data: Bytes) -> Result<ErrorPdu, Error> {
-    if data.len() < 5 {
+    // Five octets: the header and the two tags of the shortest error.
+    let &[_, invoke_id, service, ref body @ ..] = &*data else {
+        return Err(Error::buffer_too_short(5, data.len()));
+    };
+    if body.len() < 2 {
         return Err(Error::buffer_too_short(5, data.len()));
     }
+    let service_choice = ConfirmedServiceChoice::from_raw(service);
 
-    let invoke_id = data[1];
-    let service_choice = ConfirmedServiceChoice::from_raw(data[2]);
-
-    if let Some((error_class, error_code)) =
-        formal_error::decode_formal_body(service_choice, &data[3..])?
+    if let Some((error_class, error_code)) = formal_error::decode_formal_body(service_choice, body)?
     {
         return Ok(ErrorPdu {
             invoke_id,
@@ -761,10 +750,10 @@ fn decode_error(data: Bytes) -> Result<ErrorPdu, Error> {
     let class_end = tag_end
         .checked_add(tag.length as usize)
         .ok_or_else(|| Error::decoding(tag_end, "ErrorPDU error class length overflow"))?;
-    if class_end > data.len() {
+    let Some(class_octets) = data.get(tag_end..class_end) else {
         return Err(Error::buffer_too_short(class_end, data.len()));
-    }
-    let error_class_raw = primitives::decode_unsigned(&data[tag_end..class_end])?;
+    };
+    let error_class_raw = primitives::decode_unsigned(class_octets)?;
     let error_class_raw = u16::try_from(error_class_raw).map_err(|_| {
         DecodeError::new(
             DecodingKind::OutOfRange,
@@ -785,10 +774,10 @@ fn decode_error(data: Bytes) -> Result<ErrorPdu, Error> {
     let code_end = tag_end
         .checked_add(tag.length as usize)
         .ok_or_else(|| Error::decoding(tag_end, "ErrorPDU error code length overflow"))?;
-    if code_end > data.len() {
+    let Some(code_octets) = data.get(tag_end..code_end) else {
         return Err(Error::buffer_too_short(code_end, data.len()));
-    }
-    let error_code_raw = primitives::decode_unsigned(&data[tag_end..code_end])?;
+    };
+    let error_code_raw = primitives::decode_unsigned(code_octets)?;
     let error_code_raw = u16::try_from(error_code_raw).map_err(|_| {
         DecodeError::new(
             DecodingKind::OutOfRange,
@@ -816,27 +805,26 @@ fn decode_error(data: Bytes) -> Result<ErrorPdu, Error> {
 
 #[cfg(feature = "alloc")]
 fn decode_reject(data: Bytes) -> Result<RejectPdu, Error> {
-    if data.len() < 3 {
+    let &[_, invoke_id, reason, ..] = &*data else {
         return Err(Error::buffer_too_short(3, data.len()));
-    }
+    };
 
     Ok(RejectPdu {
-        invoke_id: data[1],
-        reject_reason: RejectReason::from_raw(data[2]),
+        invoke_id,
+        reject_reason: RejectReason::from_raw(reason),
     })
 }
 
 #[cfg(feature = "alloc")]
 fn decode_abort(data: Bytes) -> Result<AbortPdu, Error> {
-    if data.len() < 3 {
+    let &[byte0, invoke_id, reason, ..] = &*data else {
         return Err(Error::buffer_too_short(3, data.len()));
-    }
+    };
 
-    let byte0 = data[0];
     Ok(AbortPdu {
         sent_by_server: byte0 & 0x01 != 0,
-        invoke_id: data[1],
-        abort_reason: AbortReason::from_raw(data[2]),
+        invoke_id,
+        abort_reason: AbortReason::from_raw(reason),
     })
 }
 

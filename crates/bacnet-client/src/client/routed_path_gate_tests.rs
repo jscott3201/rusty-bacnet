@@ -44,6 +44,7 @@ async fn a_waiter_whose_caller_stopped_polling_holds_the_path_for_nobody() {
     let limits = Arc::new(RoutedPathLimits::with_capacity(
         4,
         Duration::from_millis(10),
+        1,
     ));
     let held = limits.acquire(&ROUTER, DNET).await.unwrap();
     let mut parked = Box::pin(limits.acquire(&ROUTER, DNET));

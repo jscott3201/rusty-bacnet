@@ -175,12 +175,12 @@
 //! final data stop, independently of physical driver release. With
 //! `echo_grace` configured, a content-matching filter
 //! suppresses a complete copy of the outgoing frame and preserves differing
-//! peer bytes, including a shared preamble. Its Grace, Residual and Probe
-//! phases model the production policy; paired fixtures through the public
-//! `MstpTransport` check payloads and counters. This simulator-owned filter is
-//! not the production filter. Physical echo generation remains separately
-//! controlled by [`AdapterSpec::echo`]. A missing echo can postpone completion
-//! notification and expose an overdue core deadline; its completion stamp
+//! peer bytes, including a shared preamble. It is the production filter,
+//! `bacnet-mstp-core`'s `EchoFilter` with its Grace, Residual and Probe
+//! phases, which the Tokio `MstpTransport` runs too. Physical echo
+//! generation remains separately controlled by [`AdapterSpec::echo`]. A
+//! missing echo can postpone completion notification and expose an overdue
+//! core deadline; its completion stamp
 //! still denotes the later of drain and final data stop. [`Sim::host_stats`]
 //! reports this adapter work. As in the production host, core deadlines are
 //! not polled during write/drain/echo. [`Report::host_transmits`] records

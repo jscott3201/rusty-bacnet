@@ -23,10 +23,10 @@ pub fn encode_timestamp_choice_to_sink<S: EncodeSink + ?Sized>(
     sink: &mut S,
     timestamp: &BACnetTimeStamp,
 ) -> Result<usize, SinkFull> {
+    // Each timestamp choice fits twelve octets, so staging isn't refused.
     let mut encoded = [0; 12];
-    let used = stage_choice(&mut &mut encoded[..], timestamp)
-        .expect("each timestamp choice fits twelve bytes");
-    write_timestamp(sink, &encoded[..used])
+    let used = stage_choice(&mut &mut encoded[..], timestamp)?;
+    write_timestamp(sink, crate::sink::staged(&encoded, used)?)
 }
 
 /// Append an outer context frame and its complete timestamp in one sink write.
@@ -56,14 +56,13 @@ pub fn encode_timestamp_to_sink<S: EncodeSink + ?Sized>(
 ) -> Result<usize, SinkFull> {
     let mut encoded = [0; 16];
     let mut tail = &mut encoded[..];
-    let opening = tags::encode_opening_tag_to_sink(&mut tail, tag_number)
-        .expect("an opening marker fits the timestamp staging buffer");
-    let inner = stage_choice(&mut tail, timestamp)
-        .expect("the timestamp choice fits after its opening marker");
-    let closing = tags::encode_closing_tag_to_sink(&mut tail, tag_number)
-        .expect("the closing marker fits after the timestamp choice");
+    // Two markers of two octets and a choice of twelve fit the sixteen
+    // staged, so none of these writes is refused.
+    let opening = tags::encode_opening_tag_to_sink(&mut tail, tag_number)?;
+    let inner = stage_choice(&mut tail, timestamp)?;
+    let closing = tags::encode_closing_tag_to_sink(&mut tail, tag_number)?;
     let used = opening + inner + closing;
-    write_timestamp(sink, &encoded[..used])
+    write_timestamp(sink, crate::sink::staged(&encoded, used)?)
 }
 
 // These writes target only private staging storage, never the caller sink.

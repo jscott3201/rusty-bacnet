@@ -18,6 +18,7 @@ import inspect
 import pickle
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import rusty_bacnet
 from rusty_bacnet import (
@@ -151,9 +152,9 @@ def write_request(data: bytes) -> tuple[int, bytes, int | None]:
 
 
 def lab() -> BACnetServer:
-    server = BACnetServer(
+    server = BACnetServer.bip(
         DEVICE,
-        "Plant Controller",
+        device_name="Plant Controller",
         interface="127.0.0.1",
         port=0,
         broadcast_address="127.0.0.1",
@@ -172,7 +173,7 @@ def client(**keywords) -> BACnetClient:
     runner), where a local Who-Is then fails with EHOSTUNREACH."""
     defaults = {"interface": "127.0.0.1", "port": 0, "broadcast_address": "127.0.0.1",
                 "apdu_timeout_ms": 2000}
-    return BACnetClient(**{**defaults, **keywords})
+    return BACnetClient.bip(**{**defaults, **keywords})
 
 
 class Lab(unittest.IsolatedAsyncioTestCase):
@@ -313,7 +314,7 @@ class RelinquishTests(Lab):
                     await c.device((0, mac))
             # An MS/TP station is spelled "mstp:5" (a bare "5" is device
             # instance 5); this B/IP link refuses it, naming the keyword.
-            with self.assertRaisesRegex(ValueError, r"MS/TP.*transport='mstp'"):
+            with self.assertRaisesRegex(ValueError, r"MS/TP.*BACnetClient\.mstp"):
                 await c.device("mstp:5")
         self.assertEqual(self.relay.requests, [])
 
@@ -433,10 +434,12 @@ class PolicyTests(Lab):
         self.assertNotEqual(policy, GUARDED)
         with self.assertRaises(AttributeError):
             policy.refused = ()  # type: ignore[misc]
-        # The class is immutable too: its GUARDED can't be swapped out.
-        with self.assertRaises(TypeError):
-            WritePolicy.GUARDED = ()  # type: ignore[misc]
-        self.assertEqual(WritePolicy.GUARDED, GUARDED)
+        # GUARDED only shows the default. Python code can swap it, since the
+        # wheel for every CPython can't lock the class before 3.14, and that
+        # opens no priority.
+        with mock.patch.object(WritePolicy, "GUARDED", ()):
+            self.assertEqual(WritePolicy().refused, GUARDED)
+            self.assertFalse(WritePolicy().allows(1))
         # A copy is the same policy, never the default (test_value_copy_pickle
         # covers every protocol).
         for copied in (copy.copy(opened), copy.deepcopy(opened), pickle.loads(pickle.dumps(opened))):
@@ -450,9 +453,9 @@ class PolicyTests(Lab):
         with self.assertRaisesRegex(ValueError, "1 to 16"):
             policy.allows(17)
         with self.assertRaises(TypeError):
-            BACnetClient(write_policy=[1, 2])  # type: ignore[arg-type]
-        self.assertEqual(BACnetClient().write_policy, WritePolicy())
-        self.assertEqual(BACnetClient(write_policy=opened).write_policy, opened)
+            BACnetClient.bip(write_policy=[1, 2])  # type: ignore[arg-type]
+        self.assertEqual(BACnetClient.bip().write_policy, WritePolicy())
+        self.assertEqual(BACnetClient.bip(write_policy=opened).write_policy, opened)
 
 
 class ReadBackTests(Lab):
@@ -550,12 +553,12 @@ class RouterTransportTests(unittest.IsolatedAsyncioTestCase):
         # a local address names no one station: the priority calls refuse
         # it on await with nothing sent, where read_property sends and the
         # router refuses it.
-        router = BACnetRouter([bbmd_port(1)], application="client")
+        router = BACnetRouter([bbmd_port(1)], application=True)
         await router.start()
         self.addAsyncCleanup(cleanup, router.close)
         address = (await router.ports())[0].address
-        async with BACnetClient(transport="router", router=router, apdu_timeout_ms=2000) as c:
-            with self.assertRaisesRegex(ValueError, "transport='router' is on each"):
+        async with BACnetClient.router(router, apdu_timeout_ms=2000) as c:
+            with self.assertRaisesRegex(ValueError, "a client on a router is on each"):
                 await asyncio.wait_for(c.device(address), 10)
             with self.assertRaisesRegex(BacnetError, "names no one station"):
                 await asyncio.wait_for(c.read_property(address, AO, PV), 10)
@@ -570,18 +573,18 @@ class ScAddressTests(mtls.MtlsFixture):
         self.addAsyncCleanup(self.stop_hub, hub)
         await asyncio.wait_for(hub.start(), 3)
         url = await hub.url()
-        sc = dict(transport="sc", sc_hub=url, sc_ca_cert=self.path("site.pem"))
-        server = BACnetServer(
-            3000, sc_vmac=b"\x02\0\0\0\0\x04", sc_device_uuid=mtls.SERVER_UUID,
-            sc_client_cert=self.path("server.pem"), sc_client_key=self.path("server.key"),
+        sc = dict(hub=url, ca_cert=self.path("site.pem"))
+        server = BACnetServer.sc(
+            3000, vmac=b"\x02\0\0\0\0\x04", device_uuid=mtls.SERVER_UUID,
+            client_cert=self.path("server.pem"), client_key=self.path("server.key"),
             **sc,
         )
         server.add_analog_value(3, "Setpoint", present_value_access="writable")
         await asyncio.wait_for(server.start(), 5)
         self.addAsyncCleanup(self.stop_server, server)
-        c = BACnetClient(
-            sc_vmac=b"\x02\0\0\0\0\x02", sc_device_uuid=mtls.CLIENT_UUID,
-            sc_client_cert=self.path("client.pem"), sc_client_key=self.path("client.key"),
+        c = BACnetClient.sc(
+            vmac=b"\x02\0\0\0\0\x02", device_uuid=mtls.CLIENT_UUID,
+            client_cert=self.path("client.pem"), client_key=self.path("client.key"),
             **sc,
         )
         await asyncio.wait_for(c.__aenter__(), 5)
@@ -612,7 +615,7 @@ def stub_parameters(method: ast.FunctionDef) -> list[tuple[str, inspect._Paramet
         *[(arg.arg, inspect.Parameter.POSITIONAL_OR_KEYWORD) for arg in method.args.args],
         *[(arg.arg, inspect.Parameter.KEYWORD_ONLY) for arg in method.args.kwonlyargs],
     ]
-    return [(name, kind) for name, kind in kinds if name != "self"]
+    return [(name, kind) for name, kind in kinds if name not in ("self", "cls")]
 
 
 def runtime_parameters(callable_: object) -> list[tuple[str, inspect._ParameterKind]]:
@@ -640,12 +643,12 @@ class StubParityTests(unittest.TestCase):
                     self.assertIs(parameter.default, inspect.Parameter.empty)
 
     def test_the_write_policy_keyword_matches_the_stub(self) -> None:
-        runtime = runtime_parameters(BACnetClient)
+        runtime = runtime_parameters(BACnetClient.bip)
         self.assertEqual(runtime[-6], ("write_policy", inspect.Parameter.KEYWORD_ONLY))
-        self.assertIsNone(inspect.signature(BACnetClient).parameters["write_policy"].default)
-        self.assertEqual(runtime, stub_parameters(stub_method("BACnetClient", "__init__")))
+        self.assertIsNone(inspect.signature(BACnetClient.bip).parameters["write_policy"].default)
+        self.assertEqual(runtime, stub_parameters(stub_method("BACnetClient", "bip")))
         self.assertEqual(runtime_parameters(WritePolicy), [])
-        self.assertEqual(stub_parameters(stub_method("WritePolicy", "__init__")), [])
+        self.assertEqual(stub_parameters(stub_method("WritePolicy", "__new__")), [])
         self.assertEqual(
             runtime_parameters(WritePolicy.allow_priorities),
             stub_parameters(stub_method("WritePolicy", "allow_priorities")),

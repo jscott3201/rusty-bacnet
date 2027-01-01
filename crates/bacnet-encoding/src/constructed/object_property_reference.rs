@@ -49,14 +49,14 @@ const SETPOINT: &str = "BACnetSetpointReference";
 /// Encode the bare `BACnetObjectPropertyReference` member sequence:
 /// context-tagged \[0\]/\[1\] plus \[2\] when the reference is indexed.
 pub fn encode_object_property_reference(buf: &mut BytesMut, r: &BACnetObjectPropertyReference) {
-    encode_object_property_reference_to_sink(buf, r).expect("BytesMut accepts each reference");
+    crate::sink::grown(encode_object_property_reference_to_sink(buf, r));
 }
 
 /// Encode the `BACnetSetpointReference` form: the reference inside an
 /// opening/closing context tag 0 frame (the production's
 /// `setpoint-reference [0]` member).
 pub fn encode_setpoint_reference(buf: &mut BytesMut, r: &BACnetObjectPropertyReference) {
-    encode_setpoint_reference_to_sink(buf, r).expect("BytesMut accepts each reference");
+    crate::sink::grown(encode_setpoint_reference_to_sink(buf, r));
 }
 
 /// Decode the bare `BACnetObjectPropertyReference` members starting at

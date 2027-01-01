@@ -4,6 +4,7 @@ use super::connector::dial_reconnect_ws;
 use super::observability::ScObserver;
 use super::*;
 use crate::sc_frame::Vmac;
+use crate::stopping::StopGate;
 use bacnet_types::sync::MutexExt;
 
 async fn connect_probe_from(conn: &Arc<Mutex<ScConnection>>) -> Arc<Mutex<ScConnection>> {
@@ -55,20 +56,43 @@ pub(super) fn retries_lost_socket(
         }
 }
 
+/// Mark the hub connection Disconnected, unless stop's Disconnect-Request
+/// is out: then nothing changes, so stop still waits for its
+/// Disconnect-ACK, and `false` comes back. The receive loop's arms check
+/// the state before they are taken, but on a multi-thread runtime stop
+/// can begin between that check and this lock (#2852); the check made
+/// here, under the lock, is the one that holds.
+pub(super) async fn give_up(
+    conn: &Arc<Mutex<ScConnection>>,
+    state_tx: &watch::Sender<ScConnectionState>,
+) -> bool {
+    #[cfg(all(test, feature = "sc-tls"))]
+    hook::reached(conn);
+    let mut c = conn.lock().await;
+    let gave_up = c.state != ScConnectionState::Disconnecting;
+    if gave_up {
+        c.state = ScConnectionState::Disconnected;
+        state_tx.send_replace(c.state);
+    }
+    #[cfg(all(test, feature = "sc-tls"))]
+    hook::decided(conn, gave_up);
+    gave_up
+}
+
+/// Give up the current hub socket for recovery ([`give_up`] first): `false`,
+/// and nothing done, when stop's Disconnect-Request is out.
 pub(super) async fn retire<W: WebSocketPort>(
     current_ws: &Arc<W>,
     primary_ws: &mut Option<Arc<W>>,
     conn: &Arc<Mutex<ScConnection>>,
     state_tx: &watch::Sender<ScConnectionState>,
     restore_disconnect_task: &Arc<StdMutex<Option<JoinHandle<()>>>>,
-) {
+) -> bool {
     // Seal new public send/stop admission before any recovery await. The NAK
     // future has already been dropped. Previously admitted application sends
     // may finish; neither their writes nor buffered NAK bytes are rolled back.
-    {
-        let mut c = conn.lock().await;
-        c.state = ScConnectionState::Disconnected;
-        state_tx.send_replace(c.state);
+    if !give_up(conn, state_tx).await {
+        return false;
     }
     if primary_ws
         .as_ref()
@@ -84,6 +108,56 @@ pub(super) async fn retire<W: WebSocketPort>(
         task.abort();
         let _ = task.await;
     }
+    true
+}
+
+/// What a test waits on in [`give_up`]: that it is about to lock the
+/// connection, and what it decided under the lock. Keyed by the
+/// connection, so tests that run side by side don't see each other's.
+/// The one test that waits needs `sc-tls`.
+#[cfg(all(test, feature = "sc-tls"))]
+pub(super) mod hook {
+    use super::*;
+    use tokio::sync::oneshot;
+
+    type Watch = (
+        usize,
+        Option<oneshot::Sender<()>>,
+        Option<oneshot::Sender<bool>>,
+    );
+    static WATCHES: StdMutex<Vec<Watch>> = StdMutex::new(Vec::new());
+
+    fn key(conn: &Arc<Mutex<ScConnection>>) -> usize {
+        Arc::as_ptr(conn) as usize
+    }
+
+    /// Be told when `conn`'s next give-up is about to lock it, and what it
+    /// decided.
+    pub(in crate::sc) fn watch(
+        conn: &Arc<Mutex<ScConnection>>,
+    ) -> (oneshot::Receiver<()>, oneshot::Receiver<bool>) {
+        let (reached, reaching) = oneshot::channel();
+        let (decided, deciding) = oneshot::channel();
+        (WATCHES.locked()).push((key(conn), Some(reached), Some(decided)));
+        (reaching, deciding)
+    }
+
+    pub(super) fn reached(conn: &Arc<Mutex<ScConnection>>) {
+        let mut watches = WATCHES.locked();
+        let found = watches.iter_mut().find(|(at, ..)| *at == key(conn));
+        if let Some(reached) = found.and_then(|(_, reached, _)| reached.take()) {
+            let _ = reached.send(());
+        }
+    }
+
+    pub(super) fn decided(conn: &Arc<Mutex<ScConnection>>, gave_up: bool) {
+        let mut watches = WATCHES.locked();
+        if let Some(at) = watches.iter().position(|(at, ..)| *at == key(conn))
+            && let Some(decided) = watches.remove(at).2
+        {
+            let _ = decided.send(gave_up);
+        }
+    }
 }
 
 async fn publish_connected_ws<W: WebSocketPort>(
@@ -93,17 +167,29 @@ async fn publish_connected_ws<W: WebSocketPort>(
     probe_conn: &Arc<Mutex<ScConnection>>,
     state_tx: &watch::Sender<ScConnectionState>,
     hub_limits: &HubLimits,
-) -> Option<Vmac> {
+    stop_gate: &StopGate,
+) -> (Option<Vmac>, Vmac) {
     let restored = probe_conn.lock().await.clone();
     let mut current = active_ws.lock().await;
     let mut c = conn.lock().await;
     *c = restored;
+    // The link runs again (#3173): a stop that closed the lost socket no
+    // longer marks it closed on purpose, so once that stop is cancelled a
+    // later failure reads as one. Cleared before the new socket is in its
+    // slot, under the lock a stop's goodbye marks under: a goodbye to the
+    // lost socket marked before this, and one to the new socket marks
+    // after it. A stop past its last mark keeps it.
+    // An abort ends this task only at its next wait, so one that came just
+    // before can still reach here; if its stop was cancelled meanwhile,
+    // while it waited for this task, the gate is open and the mark goes,
+    // though the task ends at its next wait and its queue closes after.
+    stop_gate.reopened();
     // A stop takes the slot only once this task has been joined.
     *current = Some(ws.clone());
     hub_limits.publish(&c);
     hub_limits.returned();
     state_tx.send_replace(c.state);
-    c.hub_vmac
+    (c.hub_vmac, c.local_vmac)
 }
 
 enum Step<W> {
@@ -179,6 +265,9 @@ pub(super) struct Recovery<'a, W: WebSocketPort> {
     pub connect_timeout_ms: u64,
     pub hub_limits: &'a HubLimits,
     pub observer: &'a ScObserver,
+    /// Told when the link comes back, before the new socket is published
+    /// (#3173).
+    pub stop_gate: &'a StopGate,
 }
 
 impl<W: WebSocketPort> Recovery<'_, W> {
@@ -422,16 +511,18 @@ impl<W: WebSocketPort> Recovery<'_, W> {
     }
 
     async fn publish(&self, ws: &Arc<W>, probe: &Arc<Mutex<ScConnection>>, hub: ScActiveHub) {
-        let hub_vmac = publish_connected_ws(
+        let (hub_vmac, local_vmac) = publish_connected_ws(
             self.conn,
             self.active_ws,
             ws,
             probe,
             self.state_tx,
             self.hub_limits,
+            self.stop_gate,
         )
         .await;
-        self.observer.connected(hub, hub_vmac, ws.link_tls());
+        self.observer
+            .connected(hub, hub_vmac, local_vmac, ws.link_tls());
     }
 }
 
@@ -522,3 +613,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, feature = "sc-tls"))]
+#[path = "retire_guard_tests.rs"]
+mod retire_guard_tests;

@@ -54,7 +54,7 @@ pub async fn run(_transport: &str, clients: u64, duration_secs: u64) -> Vec<Degr
     let deadline = started + Duration::from_secs(duration_secs);
 
     let mut handles = Vec::new();
-    for mut client in pool {
+    for client in pool {
         let mac = server_mac.clone();
         handles.push(tokio::spawn(async move {
             let mut recorder = LatencyRecorder::new();

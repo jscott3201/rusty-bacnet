@@ -10,10 +10,18 @@ readme = "README.md"
 description = "BACnet command-line tool for device discovery, reading, and writing"
 keywords = ["bacnet", "building-automation", "cli", "hvac"]
 categories = ["command-line-utilities", "network-programming"]
+# The integration tests are one binary, tests/all.rs (docs/ci.md, "Test binaries").
+autotests = false
 
 [[bin]]
 name = "bacnet"
 path = "src/main.rs"
+
+# CI's `cargo machete` (#2925). crossterm is named below only to turn on its
+# `event-stream` feature; the code reaches it as `ratatui::crossterm`, so no
+# source file names the crate itself.
+[package.metadata.cargo-machete]
+ignored = ["crossterm"]
 
 [dependencies]
 bacnet-npdu = { workspace = true }
@@ -32,8 +40,8 @@ bytes = { workspace = true, features = ["std"] }
 tracing.workspace = true
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "sync", "macros", "time", "signal"] }
 clap = { version = "4", features = ["derive"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json.workspace = true
 comfy-table = "7"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
@@ -54,7 +62,8 @@ if-addrs = { version = "0.15", optional = true }
 pcap = { version = "2", optional = true }
 # `termination`: `capture` stops on SIGTERM and SIGHUP as on Ctrl-C (#2783).
 ctrlc = { version = "3", optional = true, features = ["termination"] }
-libc = { version = "0.2", optional = true }
+# Capture's timestamps, and the TUI's non-blocking file opens.
+libc = { workspace = true, optional = true }
 owo-colors = "4.3.0"
 
 # Terminal UI (`bacnet tui`). ratatui without its calendar widget (which pulls
@@ -62,7 +71,9 @@ owo-colors = "4.3.0"
 # the other backends would lock about 60 crates that are never built.
 # crossterm is the version ratatui re-exports; it is named here only to turn
 # on `event-stream`, and the code imports it as `ratatui::crossterm`.
-ratatui = { version = "0.30.2", optional = true, default-features = false, features = ["crossterm", "layout-cache"] }
+# `unstable-rendered-line-info` (no dependencies) gives `Paragraph::line_count`,
+# which sizes the write dialogs to the rows their word wrap takes (#2985).
+ratatui = { version = "0.30.2", optional = true, default-features = false, features = ["crossterm", "layout-cache", "unstable-rendered-line-info"] }
 crossterm = { version = "0.29", optional = true, features = ["event-stream"] }
 futures-util = { workspace = true, optional = true }
 # The capture screen's decode tree (#971).
@@ -86,6 +97,8 @@ bacnet-device-core = { workspace = true, features = ["std"] }
 # report tests, whose certificates carry hand-made contents.
 bacnet-test-pki.workspace = true
 rcgen.workspace = true
+# The tests' deadlines (#2917).
+bacnet-test-support.workspace = true
 futures-util.workspace = true
 insta = "1.48"
 proptest.workspace = true
@@ -120,6 +133,9 @@ tui = [
     "dep:directories",
     "dep:if-addrs",
     "dep:tui-tree-widget",
+    # O_NONBLOCK, so the profile checks and the editor's pin file open a
+    # FIFO or a terminal without waiting for its other end (#2903).
+    "dep:libc",
 ]
 sc-tls = [
     "bacnet-client/sc-tls",
@@ -137,6 +153,10 @@ mcp = ["tui", "dep:bacnet-mcp"]
 # MS/TP over a serial port (`--mstp`, `mstp-ports`). Released in the Linux
 # CLI; built and tested on macOS and Windows as experimental (#969).
 serial = ["bacnet-transport/serial"]
+
+[[test]]
+name = "all"
+path = "tests/all.rs"
 
 [lints]
 workspace = true

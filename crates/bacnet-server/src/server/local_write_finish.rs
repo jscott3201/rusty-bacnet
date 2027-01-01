@@ -23,7 +23,7 @@ use crate::server::event_notifications::{commit_written_transition, committing};
 use crate::server::event_send::{Settle, settled as settled_lanes};
 use crate::server::request_tasks::RequestTasks;
 use bacnet_device_core::cov::life_safety::LifeSafetyCovChange;
-use bacnet_objects::staging::StagingWritePlan;
+use bacnet_objects::host::StagingWritePlan;
 use futures_util::FutureExt;
 use std::future::Future;
 use tokio::sync::OwnedRwLockWriteGuard;

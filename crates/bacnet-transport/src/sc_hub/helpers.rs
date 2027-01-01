@@ -231,9 +231,5 @@ pub(super) async fn send_connect_nak(
     );
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &result);
-    let _ = sink
-        .lock()
-        .await
-        .send(Message::Binary(buf.to_vec().into()))
-        .await;
+    let _ = sink.lock().await.send(Message::Binary(buf.freeze())).await;
 }

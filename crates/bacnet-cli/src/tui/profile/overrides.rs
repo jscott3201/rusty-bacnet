@@ -264,6 +264,10 @@ fn set<T>(slot: &mut T, value: Option<T>) {
 }
 
 /// Explicit network flags retain the existing nonpersistent entry path.
+/// A one-shot `write` on a profile refuses them (#2979). The MS/TP thread
+/// flags (`--mstp-rt-priority`, `--mstp-cpus`) are not among them: they
+/// only schedule this host's thread for the station, and apply to a
+/// profile's station as to `--mstp` ([`crate::mstp_thread`]).
 pub(crate) fn has_transport_flags(cli: &Cli) -> bool {
     cli.explicit_args.iter().any(|id| {
         matches!(

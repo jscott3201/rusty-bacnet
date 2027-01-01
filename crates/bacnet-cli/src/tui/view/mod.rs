@@ -286,16 +286,35 @@ pub(super) fn text_width(text: &str) -> usize {
     ratatui::text::Span::raw(text).width()
 }
 
-/// `text` cut to at most `width` columns, ending in `…` when it was cut.
-pub(super) fn ellipsize(text: &str, width: usize) -> String {
+/// The columns `text` takes as ratatui draws and wraps it: its graphemes'
+/// widths, each as [`CellWidth`](ratatui::buffer::CellWidth) counts it. A
+/// string's own width can be less (an Arabic ligature's, a half-width
+/// sound mark's), which would let a line wrap (#3002).
+pub(super) fn drawn_width(text: &str) -> usize {
     use unicode_segmentation::UnicodeSegmentation;
-    if text_width(text) <= width {
+    text.graphemes(true).map(grapheme_width).sum()
+}
+
+fn grapheme_width(grapheme: &str) -> usize {
+    // One octet is one column; ratatui's own count refuses a control
+    // character, which it leaves out before it counts.
+    match grapheme.len() {
+        1 => 1,
+        _ => ratatui::buffer::CellWidth::cell_width(grapheme).into(),
+    }
+}
+
+/// `text` cut to at most `width` columns ([`drawn_width`]), ending in `…`
+/// when it was cut.
+pub(crate) fn ellipsize(text: &str, width: usize) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+    if drawn_width(text) <= width {
         return text.to_string();
     }
     let mut out = String::new();
     let mut used = 0;
     for grapheme in text.graphemes(true) {
-        let w = text_width(grapheme);
+        let w = grapheme_width(grapheme);
         if used + w + 1 > width {
             break;
         }
@@ -322,6 +341,15 @@ pub(super) fn more(
         lines.push(Line::styled(format!("+{hidden} more"), theme.warn()));
     }
     lines
+}
+
+/// The rows `paragraph`, wrapped and with no block yet, takes inside a
+/// dialog `width` columns wide whose borders and padding take four.
+/// Counted as the paragraph wraps, at words (ratatui's own count): a long
+/// word such as a path can take a row more than a count by characters
+/// says, which would cut the dialog's last line (#2991, #2996).
+pub(super) fn dialog_rows(paragraph: &Paragraph<'_>, width: u16) -> usize {
+    paragraph.line_count(width.saturating_sub(4).max(1))
 }
 
 /// A `width` x `height` rectangle centred in `area`, clipped to it.

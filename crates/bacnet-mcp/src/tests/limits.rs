@@ -1,12 +1,18 @@
 //! Part B's tools at the edges: devices that go silent, spent budgets,
-//! cancelled queries and arguments refused as protocol errors.
+//! cancelled queries, arguments refused as protocol errors, and what a
+//! router's refusal says of the device.
 
 use std::time::Duration;
 
+use bacnet_client::client::Station;
+use bacnet_encoding::npdu::NpduAddress;
+use bacnet_types::MacAddr;
+use bacnet_types::enums::UnconfirmedServiceChoice;
 use serde_json::{Value, json};
 
-use super::Lab;
+use super::known::i_am_from;
 use super::site::{failed, ok};
+use super::{LAB, LAB_MAC, Lab};
 use crate::Policy;
 use crate::policy::{Caps, Rates};
 
@@ -349,5 +355,61 @@ async fn a_backwards_window_is_a_protocol_error() {
         .await;
     assert_eq!(reply["error"]["code"], json!(-32602), "{reply}");
     assert!(lab.sends().is_empty());
+    lab.stop().await;
+}
+
+/// Reject-Message-To-Network for network 5, reason 1: no route to it.
+const NO_ROUTE: [u8; 5] = [0x01, 0x80, 0x03, 0x01, 0x00];
+
+/// A read of the device at 5:0x05, which the router on the way refuses as
+/// soon as the request's frame has gone: the tool's error body.
+async fn refused_read(lab: &mut Lab) -> Value {
+    lab.frames.clear();
+    let read = json!({ "device": "5:0x05", "reads": [{ "object": "ai:1" }] });
+    let call = json!({ "name": "bacnet_read", "arguments": read });
+    let id = lab.agent.post("tools/call", call).await;
+    for _ in 0..100 {
+        if !lab.frames.unicasts().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert_eq!(lab.frames.unicasts().len(), 1, "one frame went");
+    let mut reject = NO_ROUTE.to_vec();
+    reject.push(5);
+    lab.inject(&reject, &LAB_MAC).await;
+    let answer = lab.agent.answer(id).await;
+    let result = &answer["result"];
+    assert_eq!(result["isError"], json!(true), "{answer}");
+    result["structuredContent"].clone()
+}
+
+/// `reached_device` (#3244) is `no` when the router's reject can only have
+/// been for the request's one frame, and `unknown` while it may have been for
+/// another frame of the server's client to that network.
+#[tokio::test(start_paused = true)]
+async fn a_reject_that_may_be_for_another_frame_leaves_the_device_unknown() {
+    let mut lab = Lab::start(Policy::default()).await;
+    lab.agent.initialize().await;
+    let source = NpduAddress {
+        network: 5,
+        mac_address: MacAddr::from_slice(&[5]),
+    };
+    lab.inject(&i_am_from(LAB, Some(source)), &LAB_MAC).await;
+    tokio::time::sleep(Duration::from_millis(10)).await;
+
+    let alone = refused_read(&mut lab).await;
+    assert_eq!(alone["error"], json!("network-reject"), "{alone}");
+    assert_eq!(alone["reached_device"], json!("no"), "{alone}");
+
+    let beside = Station::routed(&LAB_MAC, 5, &[9]);
+    let service = UnconfirmedServiceChoice::UNCONFIRMED_TEXT_MESSAGE;
+    lab.low
+        .unconfirmed_request(&beside, service, &[1])
+        .await
+        .unwrap();
+    let doubted = refused_read(&mut lab).await;
+    assert_eq!(doubted["error"], json!("network-reject"), "{doubted}");
+    assert_eq!(doubted["reached_device"], json!("unknown"), "{doubted}");
     lab.stop().await;
 }

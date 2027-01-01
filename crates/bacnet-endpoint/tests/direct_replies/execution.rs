@@ -1,5 +1,6 @@
 use super::*;
 use bacnet_encoding::{apdu::ConfirmedRequest, primitives::encode_app_character_string};
+use bacnet_endpoint::{Node, read_only_server};
 use bacnet_objects::{
     database::ObjectDatabase,
     device::{DeviceConfig, DeviceObject},
@@ -8,6 +9,7 @@ use bacnet_services::{
     read_property::{ReadPropertyACK, ReadPropertyRequest},
     write_property::WritePropertyRequest,
 };
+use bacnet_transport::link::Prebuilt;
 use bacnet_types::{
     enums::{AbortReason, ConfirmedServiceChoice, ObjectType, PropertyIdentifier},
     primitives::ObjectIdentifier,
@@ -85,12 +87,14 @@ async fn retired_and_missing_reply_authority_do_not_revoke_admitted_device_execu
             auth_observed.lock().unwrap().push(identity);
             *auth_allowed.lock().unwrap() == Some(identity)
         });
-    let mut session = EndpointSession::new(port, SessionRole::Both, SessionConfig::default())
-        .unwrap()
+    let mut node = Node::builder(Prebuilt::new(port))
         .device(bacnet_endpoint::DeviceIdentity::new(123, 0).unwrap())
-        .with_database(db)
-        .with_server(bacnet_server::server::BACnetServer::generic_builder().policy(policy));
-    session.start().await.unwrap();
+        .database(db)
+        .server(bacnet_server::server::BACnetServer::generic_builder().policy(policy))
+        .build()
+        .await
+        .unwrap();
+    node.start().await.unwrap();
     let mut a = f.peer(ca.tls("A"), None).await;
     let held = f
         .capture(&mut a, &write("retired A committed", 30), None)
@@ -131,17 +135,20 @@ async fn retired_and_missing_reply_authority_do_not_revoke_admitted_device_execu
     f.feed(read).await;
     assert_description(&mut f, &b, "current B committed", 37).await;
     f.barrier(&mut b, 38).await;
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     f.listener.stop().await;
 }
 #[tokio::test]
 async fn endpoint_segmented_request_abort_and_read_error_use_original_socket() {
     let ca = TestCa::new();
     let (mut f, port) = Fixture::new(&ca).await;
-    let mut session = EndpointSession::new(port, SessionRole::Both, SessionConfig::default())
-        .unwrap()
-        .device(node());
-    session.start().await.unwrap();
+    let mut node = Node::builder(Prebuilt::new(port))
+        .device(node())
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
+    node.start().await.unwrap();
     let mut peer = f.peer(ca.tls("A"), None).await;
     let admitted = f.capture(&mut peer, &read_name(40), None).await;
     f.feed(admitted).await;
@@ -163,6 +170,6 @@ async fn endpoint_segmented_request_abort_and_read_error_use_original_socket() {
     assert!(
         matches!(f.response(&peer).await.1, Apdu::Abort(a) if a.invoke_id == 41 && a.sent_by_server && a.abort_reason == AbortReason::SEGMENTATION_NOT_SUPPORTED)
     );
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     f.listener.stop().await;
 }

@@ -6,8 +6,10 @@ use std::time::Duration;
 
 use bacnet_client::client::DeviceEventKind;
 use bacnet_client::discovery::DiscoveredDevice;
+use bacnet_client::host::device_table_full_for;
 use bacnet_services::who_is::DeviceInstanceRange;
 use bacnet_transport::port::TransportPort;
+use bacnet_transport::runtime_clock;
 use bacnet_types::constructed::BACnetAddress;
 use bacnet_types::error::Error;
 use tokio::sync::broadcast::error::RecvError;
@@ -41,6 +43,13 @@ impl<T: TransportPort + 'static> Client<T> {
     /// ([`OpsError::Ambiguous`]); and an instance no address answered for,
     /// a remote address with no router known, or a B/IPv6 socket address
     /// whose node doesn't say its VMAC ([`OpsError::UnknownDevice`]).
+    ///
+    /// With the client's discovery table full (4,096 addresses), an address
+    /// on this network needs no row and works as ever. A remote address
+    /// does: its row names its router. One without a row is looked for, and
+    /// when its answer may have been dropped for want of room this fails as
+    /// [`OpsError::NoRoomForRoute`] (#3248); an instance may fail as
+    /// [`OpsError::TableFull`].
     pub async fn device<'a>(
         &self,
         target: impl Into<DeviceRef<'a>>,
@@ -153,11 +162,37 @@ impl<T: TransportPort + 'static> Client<T> {
     /// either Who-Is within the last [`MISS_MEMORY`](super::MISS_MEMORY).
     /// For a caller that fails at once instead of asking again; a handle
     /// made from the address asks again whatever this says.
+    ///
+    /// A lookup whose answer the full discovery table may have dropped
+    /// counts only while the table stays full
+    /// ([`BACnetClient::device_table_full`](bacnet_client::client::BACnetClient::device_table_full)):
+    /// with room again, the station is worth asking at once (#3248). Any
+    /// station's I-Am dropped during the lookup counts as that, as the
+    /// client can't tell whose answer is missing: near the table's limit,
+    /// where it is full for a moment at a time, a silent station can so be
+    /// asked again by each call.
+    /// [`answer_dropped_recently`](Self::answer_dropped_recently) tells the
+    /// two misses apart.
     pub fn unanswered_recently(&self, address: &DeviceAddress) -> bool {
+        let known = self.recent_miss(address);
+        known.silent && (!known.dropped || self.low_level().device_table_full())
+    }
+
+    /// Whether the discovery table dropped an I-Am for want of room, the
+    /// station's own or another's, during the last lookup by `address` that
+    /// found no answer, within the last [`MISS_MEMORY`](super::MISS_MEMORY):
+    /// such a station may have answered, one with `false` here didn't as far
+    /// as the client heard (#3248). It says what that lookup met, whether
+    /// or not the table is full now. For the text of a caller that fails on
+    /// [`unanswered_recently`](Self::unanswered_recently).
+    pub fn answer_dropped_recently(&self, address: &DeviceAddress) -> bool {
+        self.recent_miss(address).dropped
+    }
+
+    /// What the client remembers now of the station at `address`.
+    fn recent_miss(&self, address: &DeviceAddress) -> super::misses::Known {
         let address = self.localized(address.clone());
-        lock(&self.shared.station_misses)
-            .get(&address, tokio::time::Instant::now())
-            .silent
+        lock(&self.shared.station_misses).get(&address, tokio::time::Instant::now())
     }
 
     /// `address` as the discovery table and the gates key it: one on this
@@ -183,9 +218,8 @@ impl<T: TransportPort + 'static> Client<T> {
     /// the handles already following it are, once confirmed there and
     /// still the instance's ([`Client::joining`]); otherwise where its
     /// claims, asked after one Who-Is for it unless a row registered by
-    /// hand claims it, say it is ([`Client::resolve_claims`]), for a lone
-    /// claim provisionally ([`Client::provisional`]). One resolution of an
-    /// instance runs at a time. A new handle never moves the handles
+    /// hand claims it, say it is ([`Client::place_by_asking`]). One
+    /// resolution of an instance runs at a time. A new handle never moves the handles
     /// already following it: placed elsewhere than they are, it fails as
     /// [`OpsError::NotConfirmed`] naming where they are, and a read through
     /// them moves them (#2795).
@@ -197,11 +231,8 @@ impl<T: TransportPort + 'static> Client<T> {
         let at = match self.joining(key).await {
             Joining::Join(at) => at,
             Joining::Ask(live) => {
-                let (address, asked) = self
-                    .resolve_claims((key, named), live, (&mut turn, since))
-                    .await?;
-                let provisional = self.provisional(instance, &address, &asked, since).await;
-                self.place_confirmed(key, address, &asked, provisional)?
+                self.place_by_asking((key, named), live, (&mut turn, since))
+                    .await?
             }
         };
         drop(turn);
@@ -301,6 +332,14 @@ impl<T: TransportPort + 'static> Client<T> {
     /// way (Clause 16.10.2). A station found so is remembered
     /// ([`StationMisses`](super::StationMisses)), and its next lookup asks
     /// its network at once. Nothing goes further, and never globally.
+    ///
+    /// The row is the answer, so a full table may drop it. A lookup during
+    /// which an I-Am was dropped says so ([`OpsError::NoRoomForRoute`],
+    /// #3248) in place of calling the station silent, and
+    /// [`Device::failed_at`] tells it later from the miss. For a `range`,
+    /// one followed instance, the table keeps room (#2833), so only a drop
+    /// with none of that left counts. A Who-Is that can't be sent ends the
+    /// lookup with the link's own error, and is no miss.
     pub(super) async fn find_station(
         &self,
         address: &DeviceAddress,
@@ -328,6 +367,7 @@ impl<T: TransportPort + 'static> Client<T> {
                 }),
             }
         };
+        let (drops, since) = (self.device_table_drops(), runtime_clock::now());
         let misses = &self.shared.station_misses;
         let known = lock(misses).get(address, tokio::time::Instant::now());
         if !known.network_form
@@ -343,15 +383,25 @@ impl<T: TransportPort + 'static> Client<T> {
             .wait_for(&network, range, Duration::ZERO, is_station)
             .await?;
         let now = tokio::time::Instant::now();
+        // Any I-Am's drop since the first Who-Is may be the station's own
+        // (#3253), unless the table had room for that one; with none, it
+        // answered nothing the client heard.
+        let dropped = self.device_table_drops() != drops
+            && range.is_none_or(|one| device_table_full_for(self.low_level(), one.low(), since));
         if found.is_some() {
             lock(misses).answered_network_form(address.clone(), now);
         } else {
             // Which form the station answers stays known: one lost I-Am
             // from a proxied slave must not send it back to the
             // station-addressed form.
-            lock(misses).went_silent(address.clone(), now);
+            lock(misses).went_silent(address.clone(), now, dropped);
         }
-        found.ok_or_else(|| unknown(Some(network)))
+        found.ok_or_else(|| match dropped {
+            true => OpsError::NoRoomForRoute {
+                address: address.clone(),
+            },
+            false => unknown(Some(network)),
+        })
     }
 
     /// Send one Who-Is to `asked` for `range`, and wait
@@ -359,7 +409,9 @@ impl<T: TransportPort + 'static> Client<T> {
     /// then up to `settle` more, within that wait, for one at another
     /// address, which ends the wait at once. The first such row; `None`
     /// when none came, or the client sends no Who-Is. A caller that wants
-    /// every answer reads the table after.
+    /// every answer reads the table after. Answers missed in a burst of the
+    /// table's changes are taken from the table, and shorten no wait
+    /// (#3268).
     async fn wait_for(
         &self,
         asked: &Scope,
@@ -372,39 +424,36 @@ impl<T: TransportPort + 'static> Client<T> {
         };
         // Subscribed before asking, so the answer can't slip in between.
         let mut events = self.device_events();
+        let since = runtime_clock::now();
         self.who_is(asked, range).await?;
         let mut deadline = tokio::time::Instant::now() + wait;
-        let mut first: Option<DiscoveredDevice> = None;
+        // Boxed, so that a lookup's future, which this is held in, stays small.
+        let mut first: Option<Box<DiscoveredDevice>> = None;
         loop {
-            let row = match tokio::time::timeout_at(deadline, events.recv()).await {
-                Err(_) | Ok(Err(RecvError::Closed)) => return Ok(first),
-                Ok(Ok(event)) if event.kind != DeviceEventKind::Lost && wanted(&event.device) => {
-                    event.device
-                }
+            let answers = match tokio::time::timeout_at(deadline, events.recv()).await {
+                Err(_) | Ok(Err(RecvError::Closed)) => return Ok(first.map(|row| *row)),
+                Ok(Ok(event)) if event.kind != DeviceEventKind::Lost => vec![event.device],
                 Ok(Ok(_)) => continue,
-                // Missed answers are in the table: the first, or a second
-                // for the caller to read there.
+                // Missed answers are in the table. A row from before the
+                // question answers nothing.
                 Ok(Err(RecvError::Lagged(_))) => {
-                    if first.is_some() {
-                        return Ok(first);
-                    }
-                    let table = self.low_level().discovered_devices().await;
-                    match table.into_iter().find(|row| wanted(row)) {
-                        Some(row) => row,
-                        None => continue,
-                    }
+                    let mut table = self.low_level().discovered_devices().await;
+                    table.retain(|row| announced(row, since));
+                    table
                 }
             };
-            match &first {
-                None if settle.is_zero() => return Ok(Some(row)),
-                None => {
-                    deadline = deadline.min(tokio::time::Instant::now() + settle);
-                    first = Some(row);
+            for row in answers.into_iter().filter(&wanted) {
+                match &first {
+                    None if settle.is_zero() => return Ok(Some(row)),
+                    None => {
+                        deadline = deadline.min(tokio::time::Instant::now() + settle);
+                        first = Some(Box::new(row));
+                    }
+                    Some(seen) if DeviceAddress::of(seen) != DeviceAddress::of(&row) => {
+                        return Ok(first.map(|row| *row));
+                    }
+                    Some(_) => {}
                 }
-                Some(seen) if DeviceAddress::of(seen) != DeviceAddress::of(&row) => {
-                    return Ok(first);
-                }
-                Some(_) => {}
             }
         }
     }
@@ -414,6 +463,13 @@ impl<T: TransportPort + 'static> Client<T> {
     /// per address, flagged when another address claims its instance too.
     /// With no scope named ([`Discover::default`], [`Discover::local`]) the
     /// Who-Is is a local broadcast: no router passes it on.
+    ///
+    /// The answers are read from the client's discovery table, so a device
+    /// it had no room for (4,096 addresses) isn't among them, and
+    /// [`device_table_drops`](Self::device_table_drops) counts its answer
+    /// (#3253). If that count moved from before this call to after it, the
+    /// scan missed something. If it didn't, a device may still have been
+    /// missed, as its answer can be lost on the way.
     ///
     /// ```no_run
     /// use std::net::Ipv4Addr;
@@ -435,6 +491,7 @@ impl<T: TransportPort + 'static> Client<T> {
     pub async fn discover(&self, request: Discover) -> Result<Vec<Discovered>, OpsError> {
         let range = request.instances()?;
         let mut events = self.device_events();
+        let since = runtime_clock::now();
         self.who_is(request.scope(), range).await?;
         let answered = |row: &DiscoveredDevice| {
             let instance = row.object_identifier.instance_number();
@@ -454,10 +511,12 @@ impl<T: TransportPort + 'static> Client<T> {
                     heard.extend(answered(&event.device));
                 }
                 Ok(Ok(_)) => {}
-                // Missed answers are in the table: every row in range counts.
+                // Missed answers are in the table: every row in range that
+                // announced itself since counts.
                 Ok(Err(RecvError::Lagged(_))) => {
                     let table = self.low_level().discovered_devices().await;
-                    heard.extend(table.iter().filter_map(answered));
+                    let fresh = table.iter().filter(|row| announced(row, since));
+                    heard.extend(fresh.filter_map(answered));
                 }
             }
         }
@@ -528,6 +587,12 @@ pub(super) fn discovery_results(
 /// The local station at `mac`.
 fn local(mac: &[u8]) -> Result<DeviceAddress, String> {
     DeviceAddress::local(mac)
+}
+
+/// Whether the device of `row` announced itself at or after `since`, a time
+/// by the discovery table's clock.
+fn announced(row: &DiscoveredDevice, since: std::time::Instant) -> bool {
+    row.last_announced.is_some_and(|at| at >= since)
 }
 
 /// The ambiguity error for `instance`, naming every claimant.

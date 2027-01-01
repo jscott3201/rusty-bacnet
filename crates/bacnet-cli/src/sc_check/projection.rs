@@ -117,7 +117,7 @@ pub(super) fn completed(report: &ScPemInspection) -> Document<Inspection<'_>> {
                 .map(|value| Certificate {
                     role: value.role.as_str(),
                     index: value.index,
-                    sha256: bacnet_ops::octets::hex(&value.sha256),
+                    sha256: bacnet_types::hex::encode(&value.sha256),
                     spki_sha256: value.spki_sha256.map(|pin| pin.to_string()),
                     metadata: value.metadata.as_ref().map(Metadata::from),
                     validity: value.validity.as_str(),

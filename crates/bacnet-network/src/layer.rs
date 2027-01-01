@@ -52,7 +52,8 @@
 //!
 //! Tracked APDU queues cap each key at **16 queued, unconsumed APDUs**:
 //! - NetworkLayer: the complete transport-native [`ReceivedApdu::source_mac`]
-//!   byte value. Its single transport needs no separate port key.
+//!   byte value. Its single transport needs no separate port key, unless it
+//!   is a router's application port: there the key is as for local delivery.
 //! - Router local delivery: ([ingress port network number](ReceivedApdu::ingress_network),
 //!   [`source_mac`](ReceivedApdu::source_mac)). Identical MAC bytes on different
 //!   ports have separate quotas. Neither key uses routed NPDU SNET/SADR
@@ -150,8 +151,10 @@ pub struct ReceivedApdu {
     /// BACnet network number of the router ingress port at admission time.
     ///
     /// Router deliveries set this to `Some`, independently of the routed source
-    /// address. Non-router [`NetworkLayer`] deliveries use `None` because the
-    /// layer owns one transport without an assigned ingress network number.
+    /// address, and so do a [`NetworkLayer`]'s on a router's application port
+    /// ([`RouterApplicationPort`](crate::router::RouterApplicationPort)). On
+    /// any other transport a layer's deliveries use `None`: it owns one link,
+    /// which has no router port.
     /// Both raw and tracked deliveries carry this metadata. For
     /// [`RouterOptions::track_admission`](crate::router::RouterOptions::track_admission),
     /// it scopes [`source_mac`](Self::source_mac) to the ingress port for the
@@ -755,10 +758,11 @@ impl<T: TransportPort + 'static> NetworkLayer<T> {
             .await
     }
 
-    /// Attach selected-object protection before starting the owned transport.
-    #[doc(hidden)]
-    pub fn retain_network_port_lease_internal(&mut self, lease: Arc<()>) -> Result<(), Error> {
-        self.transport.retain_network_port_lease_internal(lease)
+    /// Hand `lease` to the owned transport before it starts: the stack's own
+    /// hook for a registered Network Port, which a node calls. See
+    /// [`TransportPort::retain_network_port_lease`], which this forwards to.
+    pub fn retain_network_port_lease(&mut self, lease: Arc<()>) -> Result<(), Error> {
+        self.transport.retain_network_port_lease(lease)
     }
 
     /// Access the underlying transport.
@@ -981,7 +985,7 @@ mod tests {
         };
         let mut buf = BytesMut::new();
         encode_sc_message(&mut buf, &accept);
-        ws_hub.send(&buf).await.unwrap();
+        ws_hub.send(buf.freeze()).await.unwrap();
     }
 
     async fn assert_sc_socket_closed_after_drop(ws_hub: &LoopbackWebSocket, context: &str) {
@@ -1010,7 +1014,7 @@ mod tests {
         let mut buf = BytesMut::new();
         encode_sc_message(&mut buf, &heartbeat);
         assert!(
-            ws_hub.send(&buf).await.is_err(),
+            ws_hub.send(buf.freeze()).await.is_err(),
             "{context} must reject post-drop Heartbeat-Request on the closed socket"
         );
     }
@@ -1079,11 +1083,11 @@ mod tests {
         assert_eq!(msg.function, ScFunction::EncapsulatedNpdu);
         assert_eq!(msg.destination_vmac, Some(dest_vmac));
         assert_eq!(msg.data_options.len(), 2);
-        assert_eq!(msg.data_options[0].option_type, 1);
-        assert!(msg.data_options[0].must_understand);
-        assert_eq!(msg.data_options[1].option_type, 31);
-        assert!(!msg.data_options[1].must_understand);
-        assert_eq!(msg.data_options[1].data, vec![0x12, 0x34, 0x56]);
+        assert_eq!(msg.data_options[0].option_type(), 1);
+        assert!(msg.data_options[0].must_understand());
+        assert_eq!(msg.data_options[1].option_type(), 31);
+        assert!(!msg.data_options[1].must_understand());
+        assert_eq!(msg.data_options[1].data(), vec![0x12, 0x34, 0x56]);
 
         let npdu = decode_npdu(msg.payload).unwrap();
         assert_eq!(npdu.payload, apdu);

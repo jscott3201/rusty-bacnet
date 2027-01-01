@@ -24,6 +24,7 @@ use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_services::read_property::ReadPropertyRequest;
 use bacnet_services::who_has::{WhoHasObject, WhoHasRequest};
 use bacnet_services::who_is::WhoIsRequest;
+use bacnet_test_support::spin_until;
 use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};
 use bacnet_types::MacAddr;
 use bacnet_types::enums::{
@@ -149,36 +150,26 @@ async fn spawn_test_server(
     (server, sent, tx)
 }
 
-/// Scheduler rounds [`until`] gives the server to make progress. It counts
-/// rounds, not time, so a stalled runner can't trip it.
-const ROUNDS: usize = 10_000;
-
-/// Yield to the server until `done` holds, or [`ROUNDS`] pass; returns
-/// whether it held. Yielding never moves the paused clock.
-async fn until(mut done: impl FnMut() -> bool) -> bool {
-    for _ in 0..ROUNDS {
-        if done() {
-            return true;
-        }
-        tokio::task::yield_now().await;
-    }
-    false
-}
-
 /// The server's discovery counters once it has checked `received` Who-Is and
 /// Who-Has requests in all and finished answering them. Dispatch starts an
 /// admitted request's handler in the same step that counts the request, so
 /// with no unconfirmed handler left running every counter is final.
+/// Yielding never moves the paused clock.
 async fn counters_after(server: &BACnetServer<TestTransport>, received: u64) -> DiscoveryCounters {
-    let reached = until(|| {
+    let stalled = std::fmt::from_fn(|f| {
+        let counters = server.discovery_counters();
+        write!(
+            f,
+            "{received} requests checked and answered (counters {counters:?})"
+        )
+    });
+    spin_until(stalled, async || {
         let c = server.discovery_counters();
         c.who_is_received + c.who_has_received >= received
             && server.request_admission_counters().unconfirmed_active == 0
     })
     .await;
-    let counters = server.discovery_counters();
-    assert!(reached, "server stalled with counters {counters:?}");
-    counters
+    server.discovery_counters()
 }
 
 #[tokio::test(start_paused = true)]

@@ -96,7 +96,7 @@ impl BACnetClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let address = routed::Address::of(address)?;
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let fid = file_identifier.to_rust();
 
         let access = match access_method.as_str() {
@@ -160,7 +160,7 @@ impl BACnetClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let address = routed::Address::of(address)?;
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let fid = file_identifier.to_rust();
 
         let access = match access_method.as_str() {
@@ -219,7 +219,7 @@ impl BACnetClient {
         array_index: Option<u32>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let request = bacnet_services::list_manipulation::ListElementRequest {
             object_identifier: object_id.to_rust(),
             property_identifier: property_id.to_rust(),
@@ -259,7 +259,7 @@ impl BACnetClient {
         array_index: Option<u32>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let request = bacnet_services::list_manipulation::ListElementRequest {
             object_identifier: object_id.to_rust(),
             property_identifier: property_id.to_rust(),
@@ -304,7 +304,7 @@ impl BACnetClient {
         service_parameters: Option<Vec<u8>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         crate::py_async::future_into_py(py, async move {
             let mac = peers.parse(&address)?;
             let c = started(&inner).await?;
@@ -345,7 +345,7 @@ impl BACnetClient {
         service_parameters: Option<Vec<u8>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let future = async move {
             let mac = peers.parse(&address)?;
             let c = started(&inner).await?;
@@ -382,7 +382,7 @@ impl BACnetClient {
         message_class_value: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let src = source_device.to_rust();
         let priority = message_priority.to_rust();
         let mc = build_message_class(message_class_type, message_class_value)?;
@@ -417,7 +417,7 @@ impl BACnetClient {
         message_class_value: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let src = source_device.to_rust();
         let priority = message_priority.to_rust();
         let mc = build_message_class(message_class_type, message_class_value)?;
@@ -455,7 +455,7 @@ impl BACnetClient {
         object_identifier: Option<PyObjectIdentifier>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let op = operation.to_rust();
         let oid = object_identifier.map(|o| o.to_rust());
 

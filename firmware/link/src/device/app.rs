@@ -480,7 +480,7 @@ fn device_property(
         // An empty list: the device binds to no other device.
         P::DEVICE_ADDRESS_BINDING => 0,
         P::DATABASE_REVISION => encode_app_unsigned_to_sink(out, 1)?,
-        P::MAX_MASTER => encode_app_unsigned_to_sink(out, u64::from(MAX_MASTER))?,
+        P::MAX_MANAGER => encode_app_unsigned_to_sink(out, u64::from(MAX_MASTER))?,
         P::MAX_INFO_FRAMES => encode_app_unsigned_to_sink(out, u64::from(MAX_INFO_FRAMES))?,
         _ => return Err(UNKNOWN_PROPERTY),
     };

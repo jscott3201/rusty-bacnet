@@ -1,41 +1,19 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex as StdMutex};
 
 use bacnet_encoding::apdu::decode_apdu;
 use bacnet_encoding::npdu::decode_npdu;
-use bacnet_objects::audit::{AuditLogObject, AuditLogPersistence, AuditLogSnapshot};
+use bacnet_objects::audit::AuditLogObject;
+pub(super) use bacnet_objects::audit::test_support::HeldAuditStorage;
 use bacnet_objects::clock::{ClockFrame, ClockReader};
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
+use bacnet_objects::log_persistence::LockPolicy;
 use bacnet_services::audit::AuditNotificationRequest;
 use bacnet_types::constructed::{BACnetAuditNotification, BACnetRecipient};
 use bacnet_types::enums::{AuditOperation, ServiceSupported};
 use bacnet_types::primitives::{BACnetTimeStamp, Date, ObjectIdentifier, PropertyValue, Time};
 
 use super::*;
-
-#[derive(Default)]
-pub(super) struct MemoryPersistence {
-    pub(super) snapshot: StdMutex<Option<AuditLogSnapshot>>,
-    pub(super) fail: AtomicBool,
-    pub(super) commits: std::sync::atomic::AtomicUsize,
-}
-
-impl AuditLogPersistence for MemoryPersistence {
-    fn load(&self, _expected_object: ObjectIdentifier) -> Result<Option<AuditLogSnapshot>, Error> {
-        Ok(self.snapshot.lock().unwrap().clone())
-    }
-
-    fn commit(&self, snapshot: &AuditLogSnapshot) -> Result<(), Error> {
-        if self.fail.load(Ordering::Acquire) {
-            return Err(Error::Transport(std::io::Error::other(
-                "injected persistence failure",
-            )));
-        }
-        *self.snapshot.lock().unwrap() = Some(snapshot.clone());
-        self.commits.fetch_add(1, Ordering::AcqRel);
-        Ok(())
-    }
-}
 
 struct FixedClock;
 
@@ -102,14 +80,14 @@ pub(super) fn request_bytes(notifications: Vec<BACnetAuditNotification>) -> Byte
 }
 
 pub(super) fn database(
-    persistence: Arc<MemoryPersistence>,
+    persistence: Arc<HeldAuditStorage>,
     sink_instance: u32,
 ) -> Arc<RwLock<ObjectDatabase>> {
     database_with_device(persistence, sink_instance, Some(DeviceConfig::default()))
 }
 
 pub(super) fn database_with_device(
-    persistence: Arc<MemoryPersistence>,
+    persistence: Arc<HeldAuditStorage>,
     sink_instance: u32,
     device_config: Option<DeviceConfig>,
 ) -> Arc<RwLock<ObjectDatabase>> {
@@ -120,7 +98,7 @@ pub(super) fn database_with_device(
             .unwrap();
     }
     db.add(Box::new(
-        AuditLogObject::new(sink_instance, "audit", 16, persistence).unwrap(),
+        AuditLogObject::new(sink_instance, "audit", 16, persistence, LockPolicy::Require).unwrap(),
     ))
     .unwrap();
     Arc::new(RwLock::new(db))
@@ -192,6 +170,33 @@ pub(super) async fn dispatch_confirmed(
         .map(|bytes| decode_apdu(decode_npdu(bytes).unwrap().payload).unwrap())
 }
 
+/// Wait until the Audit Log `log` has run every storage job it has queued
+/// so far. A refused change spends its record numbers in memory at once,
+/// and the image from memory that takes them to storage runs on the log's
+/// writer after the request has been answered (#2921): read storage after
+/// this, not straight after the answer. The guard is let go before the
+/// wait.
+///
+/// The wait runs on Tokio's blocking pool, which holds paused time still
+/// until it ends. The log's writer is a thread of its own: awaited on the
+/// runtime, the wait leaves it idle, and paused time then leaps from timer
+/// to timer (seconds of it per millisecond the writer takes), so a reply
+/// deadline running meanwhile, such as a forward's three seconds, expires
+/// before the test can answer it (#3088's held-forward test failed in CI
+/// so).
+pub(super) async fn audit_log_settled(db: &RwLock<ObjectDatabase>, log: ObjectIdentifier) {
+    let wait = db
+        .write()
+        .await
+        .get_mut(&log)
+        .and_then(|object| object.durable_writes())
+        .and_then(|writes| writes.settle_forgotten_writes())
+        .expect("an Audit Log whose storage is open");
+    tokio::task::spawn_blocking(move || wait.block())
+        .await
+        .expect("the wait ends");
+}
+
 pub(super) async fn count(db: &Arc<RwLock<ObjectDatabase>>, sink: ObjectIdentifier) -> (u64, u64) {
     let db = db.read().await;
     let object = db.get(&sink).unwrap();
@@ -212,7 +217,7 @@ pub(super) async fn count(db: &Arc<RwLock<ObjectDatabase>>, sink: ObjectIdentifi
 
 #[tokio::test]
 async fn authorized_routed_request_preserves_provenance_and_duplicate_is_silent() {
-    let persistence = Arc::new(MemoryPersistence::default());
+    let persistence = Arc::new(HeldAuditStorage::default());
     let sink = oid(ObjectType::AUDIT_LOG, 7);
     let db = database(persistence.clone(), 7);
     let contexts = Arc::new(StdMutex::new(Vec::new()));
@@ -311,9 +316,9 @@ async fn policy_decode_bounds_sink_and_persistence_fail_before_success_ack() {
         Some(crate::FnPolicy::new().audit_notification(|_| false)),
         Some(crate::FnPolicy::new().audit_notification(|_| -> bool { panic!("denied panic") })),
     ] {
-        let persistence = Arc::new(MemoryPersistence::default());
+        let persistence = Arc::new(HeldAuditStorage::default());
         let db = database(Arc::clone(&persistence), 7);
-        let before = persistence.snapshot.lock().unwrap().clone();
+        let before = persistence.snapshot();
         let config = ServerConfig {
             audit_notification_sink: Some(sink),
             policy: authorizer.map(|policy| Arc::new(policy) as Arc<dyn crate::ServerPolicy>),
@@ -336,12 +341,12 @@ async fn policy_decode_bounds_sink_and_persistence_fail_before_success_ack() {
         assert_eq!(error.error_class, ErrorClass::SERVICES);
         assert_eq!(error.error_code, ErrorCode::SERVICE_REQUEST_DENIED);
         assert_eq!(count(&db, sink).await, (0, 0));
-        assert_eq!(*persistence.snapshot.lock().unwrap(), before);
+        assert_eq!(persistence.snapshot(), before);
     }
 
-    let persistence = Arc::new(MemoryPersistence::default());
+    let persistence = Arc::new(HeldAuditStorage::default());
     let db = database(persistence.clone(), 7);
-    let before = persistence.snapshot.lock().unwrap().clone();
+    let before = persistence.snapshot();
     persistence.fail.store(true, Ordering::Release);
     let config = ServerConfig {
         audit_notification_sink: Some(sink),
@@ -362,7 +367,8 @@ async fn policy_decode_bounds_sink_and_persistence_fail_before_success_ack() {
     .await
     .unwrap();
     assert!(matches!(response, Apdu::Error(_)));
-    assert_eq!(count(&db, sink).await, (0, 0));
+    // The number the failed batch took stays spent (#2921).
+    assert_eq!(count(&db, sink).await, (0, 1));
 
     // A body that doesn't decode is rejected as a syntax fault (#1446); one
     // past the size bound is refused with an Error.
@@ -389,7 +395,7 @@ async fn policy_decode_bounds_sink_and_persistence_fail_before_success_ack() {
         } else {
             assert!(matches!(response, Apdu::Error(_)), "{response:?}");
         }
-        assert_eq!(count(&db, sink).await, (0, 0));
+        assert_eq!(count(&db, sink).await, (0, 1));
     }
 
     let too_many = request_bytes(
@@ -409,7 +415,7 @@ async fn policy_decode_bounds_sink_and_persistence_fail_before_success_ack() {
     .await
     .unwrap();
     assert!(matches!(response, Apdu::Error(_)));
-    assert_eq!(count(&db, sink).await, (0, 0));
+    assert_eq!(count(&db, sink).await, (0, 1));
 
     for configured_sink in [
         None,
@@ -439,14 +445,19 @@ async fn policy_decode_bounds_sink_and_persistence_fail_before_success_ack() {
         };
         assert_eq!(error.error_class, ErrorClass::SERVICES);
         assert_eq!(error.error_code, ErrorCode::SERVICE_REQUEST_DENIED);
-        assert_eq!(count(&db, sink).await, (0, 0));
+        assert_eq!(count(&db, sink).await, (0, 1));
     }
-    assert_eq!(*persistence.snapshot.lock().unwrap(), before);
+    // The spent number reaches storage with the image from memory that
+    // answers the failure, which the log's writer runs after the answer.
+    audit_log_settled(&db, sink).await;
+    let mut before = before.expect("an image");
+    before.total_record_count += 1;
+    assert_eq!(persistence.snapshot(), Some(before));
 }
 
 #[tokio::test]
 async fn disabled_sink_returns_service_request_denied_without_receiver_mutation() {
-    let persistence = Arc::new(MemoryPersistence::default());
+    let persistence = Arc::new(HeldAuditStorage::default());
     let sink = oid(ObjectType::AUDIT_LOG, 7);
     let db = database(Arc::clone(&persistence), 7);
     {
@@ -461,7 +472,7 @@ async fn disabled_sink_returns_service_request_denied_without_receiver_mutation(
             )
             .unwrap();
     }
-    let durable_before = persistence.snapshot.lock().unwrap().clone();
+    let durable_before = persistence.snapshot();
     let count_before = count(&db, sink).await;
     let config = ServerConfig {
         audit_notification_sink: Some(sink),
@@ -487,7 +498,7 @@ async fn disabled_sink_returns_service_request_denied_without_receiver_mutation(
     assert_eq!(error.error_class, ErrorClass::SERVICES);
     assert_eq!(error.error_code, ErrorCode::SERVICE_REQUEST_DENIED);
     assert_eq!(count(&db, sink).await, count_before);
-    assert_eq!(*persistence.snapshot.lock().unwrap(), durable_before);
+    assert_eq!(persistence.snapshot(), durable_before);
 }
 
 #[tokio::test]
@@ -501,9 +512,9 @@ async fn missing_or_invalid_device_apdu_timeout_is_operational_problem_without_m
             ..DeviceConfig::default()
         }),
     ] {
-        let persistence = Arc::new(MemoryPersistence::default());
+        let persistence = Arc::new(HeldAuditStorage::default());
         let db = database_with_device(Arc::clone(&persistence), 7, device_config);
-        let before = persistence.snapshot.lock().unwrap().clone();
+        let before = persistence.snapshot();
         let config = ServerConfig {
             audit_notification_sink: Some(sink),
             policy: Some(Arc::new(
@@ -528,7 +539,7 @@ async fn missing_or_invalid_device_apdu_timeout_is_operational_problem_without_m
         assert_eq!(error.error_class, ErrorClass::DEVICE);
         assert_eq!(error.error_code, ErrorCode::OPERATIONAL_PROBLEM);
         assert_eq!(count(&db, sink).await, (0, 0));
-        assert_eq!(*persistence.snapshot.lock().unwrap(), before);
+        assert_eq!(persistence.snapshot(), before);
     }
 }
 

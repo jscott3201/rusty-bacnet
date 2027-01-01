@@ -75,7 +75,7 @@ class UnraisableCapture:
 
 
 def server():
-    return BACnetServer(503201, interface="127.0.0.1", port=0)
+    return BACnetServer.bip(503201, interface="127.0.0.1", port=0)
 
 
 class ConstructorTests(unittest.TestCase):
@@ -115,7 +115,7 @@ class LoadControlTests(unittest.IsolatedAsyncioTestCase):
         async def stop(owner):
             await owner.stop()
         self.addAsyncCleanup(stop, node)
-        client = BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
+        client = BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
         await client.__aenter__()
         self.addAsyncCleanup(stop, client)
         return node, client, await node.local_address()

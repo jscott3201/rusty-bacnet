@@ -9,9 +9,14 @@
 //! and when it has gone through a [`Caller`]; the desk checks the level
 //! again before it sends anything.
 //!
+//! Nothing goes out that the audit log and the ledger couldn't record
+//! first (#2969). The log comes first: a write or a revert whose `sending`
+//! record can't be written isn't sent, and the ledger isn't touched.
+//!
 //! Sending never watches for the caller going away once a request is out:
 //! a write already sent always gets its outcome into the ledger and the
-//! audit log, even if nobody hears of it.
+//! audit log, even if nobody hears of it. Should that last record fail, the
+//! result says so ([`Sent::audit`]), since nothing can call the write back.
 //!
 //! A write goes by its [`WriteSpec::address`] (#2560): its pre-images are
 //! read there, its turn is taken at that address's gate, its requests go
@@ -24,24 +29,29 @@
 
 use std::future::Future;
 use std::path::Path;
-use std::pin::Pin;
-use std::sync::atomic::AtomicBool;
+use std::pin::{Pin, pin};
 
 use bacnet_client::client::BACnetClient;
 use bacnet_transport::port::TransportPort;
+use bacnet_types::enums::ObjectType;
 use serde_json::{Map, Value, json};
 
-use super::audit::{Audit, Context, utc_now};
-use super::ledger::{Entry, Ledger, Origin, Place};
-use super::lock::{WorkspaceLock, lock};
+use super::FrontEnd;
+use super::audit::{Audit, Context};
+use super::certs::CertFiles;
+use super::ledger::{COVERED, Entry, Ledger, OpenError, Origin};
+use super::lock::{Marker, WorkspaceLock, lock, serving};
 use super::place::{Asked, Unsent, revert_address, turn, turn_asking};
-use super::plan::{self, PRE_READ, PreRead};
-use super::send::{item_json, send, write_property};
-use super::{Gate, Level, Outcome, Planned, Preview, Stored, WriteSpec, run_id};
+use super::plan;
+use super::send::{item_json, revert_json, send, write_json, write_property};
+use super::{Gate, Level, Outcome, Planned, Preview, Stored, WriteSpec};
 use bacnet_ops::DeviceAddress;
-use bacnet_ops::client::Wanted;
 use bacnet_ops::limits::RequestLimits;
-use bacnet_ops::raw::{Halt, Reader, failed_locally, unreachable};
+
+#[path = "desk_prepare.rs"]
+mod prepare;
+use prepare::place;
+pub use prepare::prepare;
 
 /// Why a passive session refuses anything that transmits.
 pub const PASSIVE: &str = "passive session: nothing is transmitted";
@@ -49,9 +59,107 @@ pub const PASSIVE: &str = "passive session: nothing is transmitted";
 /// Why a stale preview is not sent.
 pub const STALE: &str = "changed since preview, review again";
 
+/// Why writes weren't planned (#2979): what they needed couldn't be read,
+/// or the planner refused them. A one-shot command exits as refused only
+/// for the second; the TUI and the MCP server show either as its text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unplanned {
+    /// A read the plan needed failed, or the caller went before it ended.
+    Unread(String),
+    /// The planner refused the writes as asked: a relinquish of a value
+    /// without a priority array, a value the property can't take, one
+    /// target twice in a batch, and the like.
+    Refused(String),
+    /// The ledger couldn't record the writes as planned (#3332), so none
+    /// would go: a property that can't be written, a full ledger, and the
+    /// like. The front end records each as not sent
+    /// ([`Desk::not_sent`]), as a refusal at the save is.
+    Unrecordable {
+        /// The writes as planned.
+        preview: Box<Preview>,
+        /// Why the ledger can't hold them.
+        why: String,
+    },
+}
+
+impl std::fmt::Display for Unplanned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unread(why) | Self::Refused(why) | Self::Unrecordable { why, .. } => {
+                f.write_str(why)
+            }
+        }
+    }
+}
+
+impl std::error::Error for Unplanned {}
+
+impl From<Unplanned> for String {
+    fn from(unplanned: Unplanned) -> Self {
+        unplanned.to_string()
+    }
+}
+
 /// Why revert leaves an entry whose old value wasn't read before the write.
-pub const UNKNOWN_PRE_IMAGE: &str =
-    "the old value was not read before the write, so there is nothing to put back";
+pub const UNKNOWN_PRE_IMAGE: &str = "the old value is unknown (not read before the write, or not \
+     one the ledger can load), so there is nothing to put back";
+
+/// Why revert leaves an entry whose target, read first, holds neither what
+/// the write put there nor the old value (#2968): another writer changed
+/// it since, or the device keeps the value otherwise than it was written.
+pub const CHANGED: &str = "the target no longer holds the value written: putting the old value \
+     back would overwrite what it holds now, so nothing was sent and the entry stays; a fresh \
+     write puts the old value back, confirmed at that write's own tier";
+
+/// The start of why revert leaves an entry that another writer's entry for
+/// the same target, written after it, stands in the way of (#2988): the
+/// writer and that entry follow ([`Ledger::later`]).
+pub const OVERTAKEN: &str = "changed by someone else since";
+
+/// Why revert leaves `entry` while `later`, another writer's entry for its
+/// target written after it, is in the ledger: the old value would put back
+/// what was there before that writer's change too. Nothing is sent, not
+/// even a read. The ledger matches entries by device instance, not
+/// address, so the message names that entry's own target and address.
+fn overtaken(later: &Entry) -> String {
+    format!(
+        "{OVERTAKEN}: {} wrote {} {} after this change (ledger entry {}); putting the old value \
+         back would undo their change too, so nothing was sent and the entry stays until \
+         theirs is reverted",
+        later.origin.who(),
+        later.label(),
+        written_at(later),
+        later.id
+    )
+}
+
+/// The start of why revert leaves an entry that a later entry for the same
+/// device instance, object and property stands in the way of, its own
+/// writer's or anyone's: reverts go newest first (#2988). That entry, its
+/// target and its address follow ([`Ledger::newer`]).
+pub const NEWER_FIRST: &str =
+    "a later change for the same device instance, object and property is still in effect";
+
+/// Why revert leaves `entry` while `newer`, an entry over its target
+/// written after it, is in the ledger. Nothing is sent, not even a read.
+fn newer_first(newer: &Entry) -> String {
+    format!(
+        "{NEWER_FIRST}: ledger entry {}, {} {}; putting this change's old value back would undo \
+         it too, so nothing was sent and the entry stays until that one is reverted",
+        newer.id,
+        newer.label(),
+        written_at(newer)
+    )
+}
+
+/// Where `entry` was written, for a message: at its address, or by its
+/// device instance alone for an entry kept without one.
+fn written_at(entry: &Entry) -> String {
+    match &entry.address {
+        Some(address) => format!("at {address}"),
+        None => "by device instance alone".into(),
+    }
+}
 
 /// Why a request isn't sent once the caller has gone.
 pub const ENDED: &str = "the session ended first";
@@ -110,7 +218,8 @@ pub trait Caller: Sync {
     }
 
     /// The text of a revert of `entry` not sent for `unsent`, its device
-    /// not placed: [`Unsent`]'s own by default, which may name addresses
+    /// not placed, or not to be found there any more as the write's turn
+    /// came: [`Unsent`]'s own by default, which may name addresses
     /// for a person to choose from. MCP asks the operator instead, naming
     /// none an agent could pick (#2824).
     fn unsent_text(&self, _entry: &Entry, unsent: &Unsent) -> String {
@@ -123,6 +232,22 @@ pub trait Caller: Sync {
     /// checks its policy here, and for an attached revert that `at` is the
     /// address the person confirmed.
     fn revert_refusal(&self, _entry: &Entry, _at: &DeviceAddress) -> Option<String> {
+        None
+    }
+
+    /// Whether a person at a terminal confirms this caller's changes: the
+    /// TUI and the one-shot CLI say so. The desk sends a write for a person
+    /// only ([`Planned::person_only`]), or its revert, for no other caller
+    /// (an agent over MCP), whatever approved it (#3117).
+    fn person(&self) -> bool {
+        false
+    }
+
+    /// The session's memory of which Files each device's BACnet/SC ports
+    /// name ([`CertFiles`]), so that one read serves every write to the
+    /// device, and that the desk drops when this caller changes them.
+    /// `None` reads them again for each preview.
+    fn cert_files(&self) -> Option<&CertFiles> {
         None
     }
 }
@@ -138,6 +263,47 @@ pub struct Sent {
     pub outcome: Outcome,
     /// The ledger entry, while it is in effect.
     pub entry: Option<u64>,
+    /// Why the audit log doesn't hold this outcome, when recording it there
+    /// failed (#2969). The outcome stands all the same: a write already
+    /// sent isn't undone for it.
+    pub audit: Option<String>,
+}
+
+impl Sent {
+    /// One line for a person: [`Outcome::describe`], and that the audit log
+    /// doesn't hold it when it doesn't.
+    pub fn describe(&self) -> String {
+        let outcome = self.outcome.describe();
+        match &self.audit {
+            None => outcome,
+            Some(why) => format!("{outcome}; not recorded in the audit log: {why}"),
+        }
+    }
+}
+
+/// One entry's revert ([`Desk::revert`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Undone {
+    /// The entry, as the ledger held it when the revert came to it.
+    pub entry: Entry,
+    /// How putting its old value back ended; [`Outcome::Ack`] took the
+    /// entry out of the ledger.
+    pub outcome: Outcome,
+    /// Why the audit log doesn't hold this outcome, as [`Sent::audit`].
+    pub audit: Option<String>,
+}
+
+impl From<Undone> for Sent {
+    /// The revert as the write it is, for a front end that shows both.
+    fn from(undone: Undone) -> Self {
+        let held = undone.outcome.applied() != Some(true);
+        Self {
+            label: undone.entry.label(),
+            entry: held.then_some(undone.entry.id),
+            outcome: undone.outcome,
+            audit: undone.audit,
+        }
+    }
 }
 
 /// A workspace's ledger, audit log and lock.
@@ -145,8 +311,12 @@ pub struct Desk {
     ledger: Option<Ledger>,
     audit: Option<Audit>,
     _lock: Option<WorkspaceLock>,
+    /// A one-shot write's hold on the profile ([`serving`]).
+    _serving: Option<Marker>,
     /// Why there is no ledger to write to.
     missing: String,
+    /// The ledger file's own error, when that is why (#2985).
+    refused: Option<OpenError>,
     /// Whose front end the ledger's entries and the audit records name.
     origin: Origin,
 }
@@ -157,15 +327,23 @@ pub const NO_WORKSPACE: &str =
 
 impl Desk {
     /// Open `workspace`'s audit log, then take its lock and open its
-    /// ledger, for `origin`'s front end. Without a workspace, or when
-    /// another process holds the lock, the desk has no ledger and
+    /// ledger, for `origin`'s front end; the one-shot CLI's first takes the
+    /// profile's serving marker ([`serving`]), since its transport is the
+    /// one a session on the profile (a TUI's, a server's) has up, idle or
+    /// not (#2979). Without a workspace, when another process holds the
+    /// lock (or the marker), or when the ledger file can't be read
+    /// or is refused (#2985), the desk has no ledger and
     /// [`missing`](Self::missing) says why; the audit log is still open.
+    /// Without a ledger it records no write, so it sends none and never
+    /// writes over a refused file, and it lets the lock go.
     pub fn open(workspace: Option<&Path>, context: Context, origin: Origin) -> Self {
         let mut desk = Self {
             ledger: None,
             audit: None,
             _lock: None,
+            _serving: None,
             missing: String::new(),
+            refused: None,
             origin: origin.clone(),
         };
         let Some(dir) = workspace else {
@@ -183,15 +361,38 @@ impl Desk {
                 return desk;
             }
         }
+        // The one-shot's hold on the profile first, so that a write racing
+        // a running server's never takes the lock the server's write needs.
+        let to_itself = match origin.front_end {
+            FrontEnd::Cli => match serving(dir, &origin.front_end) {
+                Ok(marker) => Some(marker),
+                Err(error) => {
+                    tracing::warn!("{error}");
+                    desk.missing = error;
+                    return desk;
+                }
+            },
+            _ => None,
+        };
         let front_end = origin.front_end.name().to_string();
-        match lock(dir, &front_end).and_then(|held| Ok((held, Ledger::open(dir)?))) {
-            Ok((held, ledger)) => {
-                desk._lock = Some(held);
-                desk.ledger = Some(ledger.written_by(origin));
-            }
+        let held = match lock(dir, &front_end) {
+            Ok(held) => held,
             Err(error) => {
                 tracing::warn!("{error}");
                 desk.missing = error;
+                return desk;
+            }
+        };
+        match Ledger::open(dir) {
+            Ok(ledger) => {
+                desk._lock = Some(held);
+                desk._serving = to_itself;
+                desk.ledger = Some(ledger);
+            }
+            Err(error) => {
+                tracing::error!("{error}");
+                desk.missing = error.to_string();
+                desk.refused = Some(error);
             }
         }
         desk
@@ -205,9 +406,6 @@ impl Desk {
         if let Some(audit) = self.audit.take() {
             let audit = audit.written_by(origin.front_end.clone(), origin.principal.clone());
             self.audit = Some(audit);
-        }
-        if let Some(ledger) = self.ledger.take() {
-            self.ledger = Some(ledger.written_by(origin.clone()));
         }
         std::mem::replace(&mut self.origin, origin)
     }
@@ -238,24 +436,44 @@ impl Desk {
     }
 
     /// Why there is no ledger: no workspace, the audit log couldn't be
-    /// opened, or another process holds the lock.
+    /// opened, another process holds the lock, or the ledger file couldn't
+    /// be read or was refused.
     pub fn missing(&self) -> Option<&str> {
         self.ledger.is_none().then_some(self.missing.as_str())
     }
 
+    /// The ledger file's error, when the desk has no ledger because the
+    /// file couldn't be read or was refused (#2985).
+    pub fn ledger_error(&self) -> Option<&OpenError> {
+        self.refused.as_ref()
+    }
+
     /// Append an audit record for `caller`, with its fields; a failure is
     /// logged, never fatal.
-    pub async fn record(&self, caller: &dyn Caller, event: &str, mut fields: Value) {
+    pub async fn record(&self, caller: &dyn Caller, event: &str, fields: Value) {
+        if self.audit.is_some() {
+            let _ = self.recorded(caller, event, fields).await;
+        }
+    }
+
+    /// [`record`](Self::record), saying why when the record wasn't
+    /// written: the desk has no audit log ([`missing`](Self::missing) says
+    /// why), or writing it failed. For a caller with no log to report to.
+    pub async fn try_record(
+        &self,
+        caller: &dyn Caller,
+        event: &str,
+        mut fields: Value,
+    ) -> Result<(), String> {
+        let Some(audit) = &self.audit else {
+            return Err(format!("no audit log is open: {}", self.missing));
+        };
         if let Value::Object(map) = &mut fields {
             for (key, value) in caller.fields() {
                 map.entry(key).or_insert(value);
             }
         }
-        if let Some(audit) = &self.audit
-            && let Err(error) = audit.record(caller.level(), event, fields).await
-        {
-            tracing::error!("{error}");
-        }
+        audit.record(caller.level(), event, fields).await
     }
 
     /// Save the ledger; false (and logged) when that failed.
@@ -323,8 +541,9 @@ impl Desk {
         None
     }
 
-    /// Read what `specs` need and plan them, the slots this ledger holds
-    /// counted as ours. Stops once the caller goes.
+    /// Read what `specs` need and plan them, the slots this desk's writer
+    /// holds in the ledger counted as ours, and refuse what the ledger
+    /// couldn't record ([`prepare()`]). Stops once the caller goes.
     pub async fn prepare<T: TransportPort + 'static>(
         &self,
         client: &BACnetClient<T>,
@@ -333,32 +552,79 @@ impl Desk {
         specs: &[WriteSpec],
         batch: bool,
         dangerous: bool,
-    ) -> Result<Preview, String> {
-        let ledger = self.ledger.as_ref();
+    ) -> Result<Preview, Unplanned> {
+        let ledger = self.ledger.as_ref().map(|ledger| (ledger, &self.origin));
         prepare(client, rate, caller, specs, batch, dangerous, ledger).await
+    }
+
+    /// [`prepare`](Self::prepare) again once the writes were confirmed, to
+    /// compare with what was shown, without asking whether the ledger can
+    /// record them: [`commit`](Self::commit) asks that as it saves. A
+    /// ledger that filled up meanwhile is then refused with that reason,
+    /// not as a target that changed.
+    pub async fn prepare_again<T: TransportPort + 'static>(
+        &self,
+        client: &BACnetClient<T>,
+        rate: &RequestLimits,
+        caller: &dyn Caller,
+        specs: &[WriteSpec],
+        batch: bool,
+        dangerous: bool,
+    ) -> Result<Preview, Unplanned> {
+        let ledger = self.ledger.as_ref().map(|ledger| (ledger, &self.origin));
+        let read = prepare::read(client, rate, caller, specs, batch, dangerous, ledger);
+        read.await.map(|(preview, _)| preview)
     }
 
     /// Record every write of `preview` as not sent, and why.
     pub async fn not_sent(&self, caller: &dyn Caller, preview: &Preview, why: &str) -> Vec<Sent> {
         let outcome = Outcome::NotSent(why.into());
+        let mut sent = Vec::with_capacity(preview.items.len());
         for item in &preview.items {
-            self.audit_write(caller, preview, item, "write", &outcome)
+            let recorded = self
+                .audit_write(caller, preview, item, "write", Some(&outcome))
                 .await;
-        }
-        preview
-            .items
-            .iter()
-            .map(|item| Sent {
+            sent.push(Sent {
                 label: item.label(),
                 outcome: outcome.clone(),
                 entry: None,
-            })
-            .collect()
+                audit: recorded.err(),
+            });
+        }
+        sent
+    }
+
+    /// The ledger, given the writes `ids` of `preview` just now, couldn't be
+    /// saved (`error`), so none goes: put it back as `backup` has it, and
+    /// record each write as not sent. The save may have failed only at the
+    /// directory sync, with the `sending` rows in the file, so the file is
+    /// put back too, as far as it can be: when that fails as well, the
+    /// result says what the file holds, read back from it.
+    async fn withdraw(
+        &mut self,
+        caller: &dyn Caller,
+        preview: &Preview,
+        (ids, backup): (&[u64], &[Entry]),
+        error: &str,
+    ) -> Vec<Sent> {
+        let mut why = format!("the ledger could not be saved: {error}");
+        if let Some(ledger) = &mut self.ledger {
+            for id in ids {
+                ledger.finish(*id, Some(false), backup);
+            }
+            if let Err(error) = ledger.save() {
+                tracing::error!("{error}");
+                why.push_str(ledger.file_after_failure(ids));
+            }
+        }
+        self.not_sent(caller, preview, &why).await
     }
 
     /// Send a confirmed preview and record each outcome: read the targets
     /// again first (a preview that no longer matches is not sent, and is
-    /// recorded as declined, stale), then the ledger, then the request.
+    /// recorded as declined, stale; one the new read finds for a person only
+    /// is not sent for a caller that isn't one), then the ledger, then the
+    /// request.
     pub async fn execute<T: TransportPort + 'static>(
         &mut self,
         client: &BACnetClient<T>,
@@ -373,13 +639,23 @@ impl Desk {
         }
         let specs: Vec<WriteSpec> = preview.items.iter().map(|i| i.spec.clone()).collect();
         let fresh = self
-            .prepare(client, rate, caller, &specs, preview.batch, dangerous)
+            .prepare_again(client, rate, caller, &specs, preview.batch, dangerous)
             .await;
+        // This read may know a File for a person only that the preview's
+        // didn't, as an agent's server and the TUI it is attached to each
+        // keep their own memory of the ports (#3117): refused as such.
+        if let Some(why) = fresh
+            .as_ref()
+            .ok()
+            .and_then(|f| prepare::for_a_person(caller, f))
+        {
+            return self.not_sent(caller, preview, &why).await;
+        }
         if !fresh.as_ref().is_ok_and(|fresh| preview.unchanged(fresh)) {
             let items: Vec<Value> = preview.items.iter().map(item_json).collect();
             let detail = fresh
                 .err()
-                .unwrap_or_else(|| "the pre-image changed".into());
+                .map_or_else(|| "the pre-image changed".into(), String::from);
             let fields = json!({ "items": items, "why": "stale", "detail": detail });
             self.record(caller, "declined", fields).await;
             return preview
@@ -389,6 +665,7 @@ impl Desk {
                     label: item.label(),
                     outcome: Outcome::NotSent(STALE.into()),
                     entry: None,
+                    audit: None,
                 })
                 .collect();
         }
@@ -397,10 +674,11 @@ impl Desk {
 
     /// Send `preview`, read just now, through the ledger and the audit
     /// log: check the caller again (the session may have expired during
-    /// the read), record each write as `sending` (nothing goes out that the
-    /// ledger couldn't record first), send, then settle and record each
-    /// outcome. [`execute`](Self::execute) reads the targets again first; a
-    /// front end that has just read them calls this directly.
+    /// the read), record each write as `sending` in the log and then the
+    /// ledger (nothing goes out that either couldn't record first, #2969:
+    /// one that can't be leaves the whole preview unsent), send, then settle
+    /// and record each outcome. [`execute`](Self::execute) reads the targets
+    /// again first; a front end that has just read them calls this directly.
     pub async fn commit<T: TransportPort + 'static>(
         &mut self,
         client: &BACnetClient<T>,
@@ -412,44 +690,36 @@ impl Desk {
             // The session expired or was disarmed during the re-read.
             return self.not_sent(caller, preview, &why).await;
         }
+        if let Some(why) = prepare::for_a_person(caller, preview) {
+            return self.not_sent(caller, preview, &why).await;
+        }
+        if self.ledger.is_none() {
+            return Vec::new();
+        }
+        // The audit log first, every write of the preview before any goes
+        // (#2969): a record that fails leaves the ledger and its file alone.
+        for item in &preview.items {
+            let recorded = self
+                .audit_write(caller, preview, item, "sending", None)
+                .await;
+            if let Err(error) = recorded {
+                let why = format!("it could not be recorded first: {error}");
+                return self.not_sent(caller, preview, &why).await;
+            }
+        }
         let ledger = self.ledger.as_ref();
         let place = place(client, ledger, &preview.address, preview.device).await;
         let Some(ledger) = &mut self.ledger else {
             return Vec::new();
         };
         let backup = ledger.entries().to_vec();
-        let at = utc_now();
-        let ids: Vec<u64> = preview
-            .items
-            .iter()
-            .map(|item| ledger.begin(item, run_id(), &at, place))
-            .collect();
-        if !self.save() {
-            // Nothing goes out that the ledger couldn't record first.
-            if let Some(ledger) = &mut self.ledger {
-                for id in &ids {
-                    ledger.finish(*id, Some(false), &backup);
-                }
-            }
-            // The save may have failed only at the directory sync, with
-            // the `sending` rows already in the file: put the file back as
-            // it was, so it doesn't claim a write that never went. Should
-            // this save fail before its rename too, the next holder of the
-            // lock settles those rows as unknown.
-            self.save();
-            return self
-                .not_sent(caller, preview, "the ledger could not be saved")
-                .await;
-        }
-        for item in &preview.items {
-            self.audit_write(
-                caller,
-                preview,
-                item,
-                "sending",
-                &Outcome::NotSent(String::new()),
-            )
-            .await;
+        let ids = ledger.begin_all(&preview.items, place, &self.origin);
+        // Nor does anything the ledger couldn't record first, or couldn't
+        // load again (#2985).
+        if let Err(error) = ledger.save_recorded() {
+            tracing::error!("{error}");
+            let recorded = (ids.as_slice(), backup.as_slice());
+            return self.withdraw(caller, preview, recorded, &error).await;
         }
         // By now the write is on disk in both the ledger and the audit log.
         caller.ledger_changed(&self.entries()).await;
@@ -458,23 +728,32 @@ impl Desk {
         // route to it, or another device there now, none is sent.
         let outcomes = match turn(client, rate, &preview.address, preview.device).await {
             Ok(held) => {
-                let outcomes = send(client, preview).await;
+                let outcomes = send(client, &held, preview).await;
                 drop(held);
                 outcomes
             }
             Err(error) => vec![Outcome::NotSent(error.to_string()); preview.items.len()],
         };
+        let targets = preview.items.iter().map(|item| &item.spec);
+        let touched = targets.map(|spec| (spec.object.object_type(), spec.property));
+        prepare::references_changed(caller, preview.device, touched);
+        let mut unrecorded = Vec::with_capacity(outcomes.len());
         for ((item, id), outcome) in preview.items.iter().zip(&ids).zip(&outcomes) {
             if let Some(ledger) = &mut self.ledger {
                 ledger.finish(*id, outcome.applied(), &backup);
+                if *id == COVERED && outcome.applied() == Some(true) {
+                    ledger.covered(item, place, &self.origin);
+                }
             }
             let event = if item.relinquishes() {
                 "relinquish"
             } else {
                 "write"
             };
-            self.audit_write(caller, preview, item, event, outcome)
+            let recorded = self
+                .audit_write(caller, preview, item, event, Some(outcome))
                 .await;
+            unrecorded.push(recorded.err());
         }
         self.save();
         let held = |id: &u64| {
@@ -487,43 +766,58 @@ impl Desk {
             .iter()
             .zip(ids)
             .zip(outcomes)
-            .map(|((item, id), outcome)| Sent {
+            .zip(unrecorded)
+            .map(|(((item, id), outcome), audit)| Sent {
                 label: item.label(),
                 outcome,
                 entry: held(&id).then_some(id),
+                audit,
             })
             .collect()
     }
 
-    /// One write's audit record. `sending` carries no outcome yet.
-    pub(crate) async fn audit_write(
+    /// One write's audit record: `sending`, before it goes, carries no
+    /// `outcome` yet. A failure is logged, and returned.
+    async fn audit_write(
         &self,
         caller: &dyn Caller,
         preview: &Preview,
         item: &Planned,
         event: &str,
-        outcome: &Outcome,
-    ) {
-        let mut fields = item_json(item);
-        if let Value::Object(map) = &mut fields {
-            map.insert("service".into(), json!(preview.service()));
-            map.insert("tier".into(), json!(preview.gate.name()));
-            if event != "sending" {
-                map.insert("outcome".into(), outcome.json());
-            }
-        }
-        self.record(caller, event, fields).await;
+        outcome: Option<&Outcome>,
+    ) -> Result<(), String> {
+        self.recorded(caller, event, write_json(preview, item, outcome))
+            .await
     }
 
-    /// Undo the entries `chosen` picks, latest write first, each recorded;
-    /// each with its outcome. An entry undone leaves the ledger.
+    /// [`try_record`](Self::try_record), its failure logged too.
+    async fn recorded(
+        &self,
+        caller: &dyn Caller,
+        event: &str,
+        fields: Value,
+    ) -> Result<(), String> {
+        let recorded = self.try_record(caller, event, fields).await;
+        if let Err(error) = &recorded {
+            tracing::error!("{error}");
+        }
+        recorded
+    }
+
+    /// Undo the entries `chosen` picks, latest write first, each recorded
+    /// before it goes (as `sending`: one that can't be isn't sent, and its
+    /// entry stays, #2969) and again with its outcome. An entry undone
+    /// leaves the ledger. One that
+    /// another writer's later entry for its target stands in the way of
+    /// ([`Ledger::later`]) is left, with nothing sent ([`OVERTAKEN`]), and
+    /// so is one a later entry of its own writer does ([`NEWER_FIRST`]).
     pub async fn revert<T: TransportPort + 'static>(
         &mut self,
         client: &BACnetClient<T>,
         rate: &RequestLimits,
         caller: &dyn Caller,
         chosen: impl Fn(&Entry) -> bool,
-    ) -> Vec<(Entry, Outcome)> {
+    ) -> Vec<Undone> {
         let entries: Vec<Entry> = self
             .ledger
             .as_ref()
@@ -536,160 +830,109 @@ impl Desk {
         // One identity read per address with no row, for all the entries.
         let mut asked = Asked::default();
         for entry in entries {
-            let outcome = match entry.undo() {
+            // Asked of the ledger as it stands now: an entry reverted just
+            // before, newest first, no longer stands in the way (#2988).
+            // Another writer's is named first: that change is theirs.
+            let waits = self.ledger.as_ref().and_then(|l| {
+                l.later(&entry)
+                    .map(overtaken)
+                    .or_else(|| l.newer(&entry).map(newer_first))
+            });
+            let outcome = match (entry.undo(), waits) {
                 _ if caller.gone() => Outcome::NotSent(ENDED.into()),
-                Some(undo) => revert_entry(client, rate, caller, (&entry, undo), &mut asked).await,
-                None => Outcome::NotSent(UNKNOWN_PRE_IMAGE.into()),
+                (None, _) => Outcome::NotSent(UNKNOWN_PRE_IMAGE.into()),
+                (Some(_), Some(why)) => Outcome::NotSent(why),
+                (Some(undo), None) => {
+                    self.revert_entry(client, rate, caller, (&entry, undo), &mut asked)
+                        .await
+                }
             };
+            let touched = (ObjectType::from_raw(entry.object_type), entry.property());
+            prepare::references_changed(caller, entry.device, [touched]);
             if outcome.applied() == Some(true) {
                 if let Some(ledger) = &mut self.ledger {
                     ledger.remove(entry.id);
                 }
                 self.save();
             }
-            let fields = json!({
-                "target": entry.label(),
-                "address": entry.address.as_ref().map(ToString::to_string),
-                "service": "WriteProperty",
-                "priority": entry.priority,
-                "params": { "value": entry.undo().map(|u| u.text) },
-                "pre_image": { "written": entry.written.text },
-                "outcome": outcome.json(),
+            let mut fields = revert_json(&entry);
+            fields["outcome"] = outcome.json();
+            let audit = self.recorded(caller, "revert", fields).await.err();
+            done.push(Undone {
+                entry,
+                outcome,
+                audit,
             });
-            self.record(caller, "revert", fields).await;
-            done.push((entry, outcome));
         }
         done
     }
-}
 
-/// Put `undo` back for `entry`: find where its device is, let the caller
-/// refuse that address, take the turn there (asking a local address with no
-/// row which device it is, once per address in `asked`), then write.
-async fn revert_entry<T: TransportPort + 'static>(
-    client: &BACnetClient<T>,
-    rate: &RequestLimits,
-    caller: &dyn Caller,
-    (entry, undo): (&Entry, Stored),
-    asked: &mut Asked,
-) -> Outcome {
-    let Some(object) = entry.object() else {
-        return Outcome::NotSent(UNKNOWN_PRE_IMAGE.into());
-    };
-    let gate = |claim: &DeviceAddress| caller.claim_refusal(entry, claim);
-    let at = match revert_address(client, rate, entry, caller.may_look(), &gate).await {
-        Ok(at) => at,
-        Err(unsent) => return Outcome::NotSent(caller.unsent_text(entry, &unsent)),
-    };
-    if let Some(why) = caller.revert_refusal(entry, &at) {
-        return Outcome::NotSent(why);
-    }
-    let held = match turn_asking(client, rate, &at, entry.device, asked).await {
-        Ok(held) => held,
-        Err(error) => return Outcome::NotSent(error.to_string()),
-    };
-    let target = (object, entry.property(), entry.index);
-    let result = write_property(client, &at, target, undo.bytes, entry.priority).await;
-    drop(held);
-    Outcome::of(&result)
-}
-
-/// Read what `specs` need and plan them, the slots `ledger` holds counted
-/// as ours (a front end without the workspace's lock reads the file).
-/// Every spec names one device at one address, where the pre-images are
-/// read. Stops once the caller goes.
-pub async fn prepare<T: TransportPort + 'static>(
-    client: &BACnetClient<T>,
-    rate: &RequestLimits,
-    caller: &dyn Caller,
-    specs: &[WriteSpec],
-    batch: bool,
-    dangerous: bool,
-    ledger: Option<&Ledger>,
-) -> Result<Preview, String> {
-    let first = specs.first().ok_or("nothing to write")?;
-    let (address, device) = (&first.address, first.device);
-    if specs
-        .iter()
-        .any(|spec| spec.device != device || spec.address != *address)
-    {
-        return Err("a batch goes to one device".into());
-    }
-    let cancel = AtomicBool::new(false);
-    let mut reader = Reader {
-        client,
-        device: address.clone(),
-        instance: Some(device),
-        rate,
-        cancel: &cancel,
-        rpm: true,
-    };
-    let mut reads = Vec::with_capacity(specs.len());
-    for spec in specs {
-        let mut wanted = PRE_READ.to_vec();
-        if !wanted.contains(&spec.property) && spec.index.is_none() {
-            wanted.push(spec.property);
+    /// Put `undo` back for `entry`: find where its device is, let the caller
+    /// refuse that address, take the turn there (asking a local address with no
+    /// row which device it is, once per address in `asked`), read the target in
+    /// that turn (#2968: one that holds neither what the entry wrote nor the old
+    /// value was changed by someone since, and is left), ask the discovery table
+    /// again whether the address is still the device's once the write may go
+    /// (and whether another one claims the device of an entry kept without an
+    /// address, #3268), record that it goes (one that can't be recorded
+    /// doesn't, #2969), ask that table once more as the record may take long,
+    /// then write.
+    async fn revert_entry<T: TransportPort + 'static>(
+        &self,
+        client: &BACnetClient<T>,
+        rate: &RequestLimits,
+        caller: &dyn Caller,
+        (entry, undo): (&Entry, Stored),
+        asked: &mut Asked,
+    ) -> Outcome {
+        let Some(object) = entry.object() else {
+            return Outcome::NotSent(UNKNOWN_PRE_IMAGE.into());
+        };
+        let gate = |claim: &DeviceAddress| caller.claim_refusal(entry, claim);
+        let to = match revert_address(client, rate, entry, caller.may_look(), &gate).await {
+            Ok(to) => to,
+            Err(unsent) => return Outcome::NotSent(caller.unsent_text(entry, &unsent)),
+        };
+        let at = &to.at;
+        if let Some(why) = caller.revert_refusal(entry, at) {
+            return Outcome::NotSent(why);
         }
-        let read = tokio::select! {
-            biased;
-            () = caller.going() => return Err("the session ended".into()),
-            read = reader.properties(spec.object, Wanted::List(&wanted)) => read,
+        if let Some(why) = prepare::revert_for_a_person(client, rate, caller, entry, at).await {
+            return Outcome::NotSent(why);
+        }
+        let held = match turn_asking(client, rate, at, entry.device, asked).await {
+            Ok(held) => held,
+            Err(error) => return Outcome::NotSent(error.to_string()),
         };
-        let rows = match read {
-            Ok((rows, _)) => rows,
-            Err(Halt::Device(error)) => {
-                return Err(format!("reading {}: {error}", spec.object));
-            }
-            Err(Halt::Cancelled) => return Err("cancelled".into()),
+        if let Some(why) = super::undo::changed(client, (at, &held), (entry, object), &undo).await {
+            return Outcome::NotSent(why);
+        }
+        // The write is a request of its own, but no other of ours goes to the
+        // device between the two, nor to its network behind a router: that
+        // could take long, and what the read showed gets old.
+        let held = match rate.again_keeping_path(held).await {
+            Ok(held) => held,
+            Err(error) => return Outcome::NotSent(error.to_string()),
         };
-        // An indexed write's pre-image is its element, read alone.
-        // Index 0 (a resize) has no pre-image to read.
-        let element = match spec.index {
-            None | Some(0) => None,
-            Some(index) => {
-                let read = tokio::select! {
-                    biased;
-                    () = caller.going() => return Err("the session ended".into()),
-                    read = reader.rp(spec.object, spec.property, Some(index)) => read,
-                };
-                Some(match read {
-                    Ok(bytes) => Ok(bytes),
-                    Err(Halt::Device(error)) if unreachable(&error) || failed_locally(&error) => {
-                        return Err(format!("reading {}: {error}", spec.object));
-                    }
-                    Err(Halt::Device(error)) => Err(error.to_string()),
-                    Err(Halt::Cancelled) => return Err("cancelled".into()),
-                })
-            }
-        };
-        reads.push(PreRead { rows, element });
+        if let Err(moved) = to.stands(client, entry.device).await {
+            return Outcome::NotSent(caller.unsent_text(entry, &moved));
+        }
+        let recorded = self.recorded(caller, "sending", revert_json(entry)).await;
+        if let Err(error) = recorded {
+            return Outcome::NotSent(format!(
+                "it could not be recorded first, so the entry stays: {error}"
+            ));
+        }
+        // The record may have waited for another front end's.
+        if let Err(moved) = to.stands(client, entry.device).await {
+            return Outcome::NotSent(caller.unsent_text(entry, &moved));
+        }
+        let target = (object, entry.property(), entry.index);
+        let write = write_property(client, at, target, undo.bytes, entry.priority);
+        let result = held.send(pin!(write)).await;
+        drop(held);
+        Outcome::of(&result)
     }
-    let place = place(client, ledger, address, device).await;
-    let ours = |spec: &WriteSpec, priority, now: &[u8]| {
-        ledger.is_some_and(|l| l.owns(spec, priority, now, place))
-    };
-    plan::preview(specs, &reads, ours, dangerous, batch)
-}
-
-/// How `ledger` places a write to the device `device` at `address` among
-/// its entries: the client's own network's number, and whether the entries
-/// kept without an address for `device` (written before #2560) are the
-/// device at `address`. They are only when the discovery table's one claim
-/// to the instance is there, where their revert would go too; two claims,
-/// or one elsewhere, keep them apart (see [`Ledger::begin`]). Sends
-/// nothing.
-async fn place<T: TransportPort + 'static>(
-    client: &BACnetClient<T>,
-    ledger: Option<&Ledger>,
-    address: &DeviceAddress,
-    device: u32,
-) -> Place {
-    let own = client.network_number();
-    let unaddressed = ledger.is_some_and(|l| l.has_unaddressed(device))
-        && DeviceAddress::claiming(client, device)
-            .await
-            .is_ok_and(|at| at.localized(own) == address.clone().localized(own));
-    Place { own, unaddressed }
 }
 
 #[cfg(test)]

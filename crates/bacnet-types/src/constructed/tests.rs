@@ -559,3 +559,20 @@ fn copied_addresses_keep_network_and_every_mac_length() {
         }
     }
 }
+
+/// Only a primitive vendor-defined state that has contents is a number to
+/// compare.
+#[test]
+fn a_proprietary_property_state_is_a_number_only_as_a_short_primitive() {
+    let primitive = |data: &[u8]| {
+        BACnetPropertyStates::Other(
+            BACnetProprietaryPropertyState::primitive(64, data.to_vec()).unwrap(),
+        )
+    };
+    assert_eq!(primitive(&[0x01, 0x02]).as_u32(), Some(0x0102));
+    assert_eq!(primitive(&[0xFF; 4]).as_u32(), Some(u32::MAX));
+    assert_eq!(primitive(&[0x01, 0, 0, 0, 0]).as_u32(), None);
+    assert_eq!(primitive(&[]).as_u32(), None);
+    let constructed = BACnetProprietaryPropertyState::constructed(64, vec![0x21, 0x07]).unwrap();
+    assert_eq!(BACnetPropertyStates::Other(constructed).as_u32(), None);
+}

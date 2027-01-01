@@ -193,10 +193,14 @@ an RPM error as `PROPERTY:UNKNOWN_PROPERTY` and a ReadProperty-fallback one
 as `BACnet error: property / unknown-property`. `PropertyError`'s own `Display`
 stays `CLASS:CODE`, the form the one-shot commands print.
 
-Each request waits for its device's gate and a slot under the global cap.
+Each request waits for its device's gate, behind a router for its turn on
+the path to the network (#3188), and for a slot under the global cap.
+Requests kept together (`Device::together`, #3231) hold the gate from the
+first to the last and go ahead of the ones that wait; no tool uses that yet.
 A call is cancelled by dropping its future: a turn's wait is cancel-safe.
-A trend page may take several requests under one turn; since phase 1 each
-takes a rate slot of its own, so a page is charged what it sends.
+A trend page may take several requests while it holds the gate; since phase 1
+each takes a rate slot of its own, so a page is charged what it sends, and
+each waits for its own turn on the path.
 
 Phase 1 adds two layers to `RequestLimits`: a rate per network
 (`with_network_rates`; a request whose device is on a network takes that
@@ -476,9 +480,10 @@ model that device-reported strings are data and that writes need approval.
 | Tier | Changes (from the TUI's planner) | stdio (phase 3) | attached TUI (phase 4) | HTTP (phase 5) |
 |---|---|---|---|---|
 | T0 | reads, discovery | no confirmation; broad discovery needs a grant | none | none; broad discovery needs a scope |
-| T1 | priority 9 to 16, non-commandable properties | form elicitation `{confirm}` **only if** the profile sets `mcp_writes = "elicit"` | Enter in the TUI | the approval page, or the TUI |
-| T2 | priority 3, 4, 7 or 8, Out_Of_Service, a WPM batch, relinquishing another commander's slot | refused: `needs-verified-approver` | `y` in the TUI | the approval page |
-| T3 | priority 1, 2 or 5 | refused | the device instance typed in the TUI | refused by default; a site may allow it with two-person approval |
+| T1 | a property on the allow-list (#2973), at priority 9 to 16 or with none | form elicitation `{confirm}` **only if** the profile sets `mcp_writes = "elicit"` | Enter in the TUI | the approval page, or the TUI |
+| T2 | priority 3, 4, 7 or 8, a WPM batch, relinquishing another commander's slot; at any priority, a property on neither list (Out_Of_Service, an Accumulator's Present_Value), which is T3 over MCP | refused: `needs-verified-approver` | `y` in the TUI | the approval page |
+| T3 | priority 1, 2 or 5; at any priority, the named group with a commanding or safety effect | refused | the device instance typed in the TUI | refused by default; a site may allow it with two-person approval |
+| Person only | a Command object's Present_Value, Program_Change, a Network Port's Command (T3 in the TUI) | refused: `person-only` | refused: `person-only` | refused |
 | Blocked | priority 6 without `dangerous` | refused | refused | refused |
 
 Why T2 and above are refused on client confirmation alone: T1 writes sit at
@@ -589,7 +594,29 @@ As built (#2068), and where it differs from the steps above:
   since a writer in flight holds the lock until it settles; a task that
   panics is settled so at once.
 - Over MCP, writes to Priority_Array are refused (the slots are commanded
-  through Present_Value) and a write to Relinquish_Default is T3.
+  through Present_Value), so is the person-only group (before the device
+  is looked up), and a write off the T1 allow-list is T3 at any priority
+  (Relinquish_Default, Out_Of_Service, an Accumulator's Present_Value at
+  16; #2973): the table is a floor, and `over_mcp` raises what the planner
+  made T2. A plan grant covers such a write when its `properties` name it,
+  the object type doesn't decide the tier (`tiers::by_type`: the deciding
+  entry is bound to object types by `On::Only` or `On::Except`, the type
+  is a safety type, or the property is unlisted here but plain on other
+  types), and the property isn't in `tiers::REDIRECTING` (its value is
+  itself a priority, an address or a place to write or report to, or what
+  an object writes to its references at its own priority:
+  Priority_For_Writing, Priority_Array, lighting commands and their
+  default priority, a Command's action lists, object, loop and target
+  references, recipient lists, address bindings, the device address proxy
+  table, the authorization server, a Schedule's weekly and exception
+  schedules, default and effective period, a Calendar's dates, a Timer's
+  state and running flag, a Staging object's stages; the plan's
+  device and priority ranges can't bound them). The person-only group is
+  checked on its own first (`PERSON_ONLY`), though every entry of it is
+  type-bound too. So its `present-value` covers
+  only input, output and value objects, at any priority. An alarm limit,
+  enable or delay (`high-limit`, `event-enable`) is covered where the
+  plan names it.
 - Arming: with `mcp_arm = "elicit"`, confirming a write while unarmed also
   arms a 15-minute session (audited `arm`, `confirmed_via: elicitation`);
   with `never`, only a plan grant arms MCP writes. There is no separate
@@ -636,8 +663,15 @@ As built (#2068), and where it differs from the steps above:
   to trust logs a warning saying so, and `bacnet://session` shows the
   count as unavailable, with why, rather than as zero. While one is in force, a write it doesn't cover is
   refused (`outside-plan`) rather than offered to the client.
-- `bacnet_revert` needs no prompt and no armed session, as in the TUI, and
-  reverts only this principal's MCP entries.
+- `bacnet_revert` reverts only this principal's MCP entries, and each
+  revert is a write (#2968): `plan::undo_gate` gives it the tier of the
+  write that puts the old value back, `over_mcp`'s raise applies, and it
+  is approved as that write would be (a plan grant where it covers the
+  write and spends its budget; else the client, for T1 only, in one
+  confirmation sealed over the entries it showed). The rest are skipped
+  with a reason and audited. The desk reads each target first and leaves
+  an entry whose target no longer holds the value written; a plan grant's
+  budget is spent before that read.
 - `bacnet://ledger` and `bacnet://session` show the writes, and notify
   their subscribers (#2160): the session on arming, on each plan-grant
   spend (so its exhaustion too), and when the armed session or the plan
@@ -710,7 +744,15 @@ the slow-network default matters.
   `token`, `authorization`, `secret` and `key`.
 - The ledger is shared by every front end on a profile: MCP writes appear in
   the TUI's ledger view and revert-all. The workspace lock keeps one process
-  writing a profile's ledger.
+  writing a profile's ledger. Within it each writer (the person at the TUI,
+  each MCP principal, which is the OS user, so every agent one OS user runs
+  is one writer) keeps its own entries (#2988, format 2): a write joins only
+  its writer's newest entry for the target, and only while no other writer's
+  overlapping entry came after it, else it starts a new entry over what is
+  there now; `Ledger::owns` counts only its writer's newest slot entry; and
+  a revert waits, with nothing sent, while another writer has a later
+  overlapping entry (naming them) or its own writer has a newer one (naming
+  that entry), so only newest-first order reverts.
 - Reads are not written to `audit.jsonl`. The shared service keeps summarised
   read counts per principal, device and hour in a separate log.
 - Passwords (DeviceCommunicationControl, ReinitializeDevice) never travel in

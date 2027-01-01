@@ -26,6 +26,10 @@ impl ReplyLifetime {
         self.stopped.store(true, Ordering::Release);
         self.direct.seal();
     }
+    /// Whether the router's stop or drop has sealed it.
+    pub(super) fn is_sealed(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
     fn check(&self) -> Result<(), Error> {
         if self.stopped.load(Ordering::Acquire) {
             Err(unavailable())
@@ -195,8 +199,9 @@ impl ReplyCompletion {
 }
 
 /// A reply whose saved route closed under it (#1833): the router stopped
-/// or went, or the reply's owner retired. Nothing was sent, and the route
-/// never opens again, so [`Lifecycle::Closed`].
+/// or went, the return port is down (its sender ended, #2875), or the
+/// reply's owner retired. Nothing was sent, and the route never opens
+/// again, so [`Lifecycle::Closed`].
 #[cold]
 #[inline(never)]
 fn unavailable() -> Error {

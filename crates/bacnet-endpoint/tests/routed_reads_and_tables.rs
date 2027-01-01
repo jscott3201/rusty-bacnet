@@ -13,13 +13,15 @@ use bacnet_client::client::Station;
 use bacnet_client::log_reader::LogCursor;
 use bacnet_encoding::apdu::{Apdu, ComplexAck, ConfirmedRequest, decode_apdu, encode_apdu};
 use bacnet_encoding::npdu::{Npdu, NpduAddress, decode_npdu, encode_npdu};
-use bacnet_endpoint::bip::BipEndpointBuilder;
-use bacnet_endpoint::session::SessionRole;
+use bacnet_endpoint::{Node, RequestSettings};
 use bacnet_npdu::NetworkPriority;
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
 use bacnet_services::read_range::{RangeSpec, ReadRangeAck, ReadRangeRequest};
+use bacnet_test_support::bounded_for;
 use bacnet_transport::bip::BvlcExchangeError;
 use bacnet_transport::bvll::{Bvll, decode_bvll, encode_bvll};
+use bacnet_transport::link::BipLink;
+use bacnet_transport::link::Prebuilt;
 use bacnet_types::MacAddr;
 use bacnet_types::enums::{ConfirmedServiceChoice, ObjectType, PropertyIdentifier};
 use bacnet_types::error::Error;
@@ -46,10 +48,7 @@ async fn peer() -> (UdpSocket, MacAddr) {
 /// The next datagram `peer` receives, and who sent it.
 async fn receive(peer: &UdpSocket) -> (Vec<u8>, SocketAddr) {
     let mut buf = vec![0; 2048];
-    let (len, source) = tokio::time::timeout(WAIT, peer.recv_from(&mut buf))
-        .await
-        .expect("a request arrives")
-        .unwrap();
+    let (len, source) = bounded_for(WAIT, peer.recv_from(&mut buf)).await.unwrap();
     buf.truncate(len);
     (buf, source)
 }
@@ -142,10 +141,15 @@ async fn answer_count(router: &UdpSocket, expected: PropertyIdentifier, count: u
 /// relayed answers complete it (#2612).
 #[tokio::test]
 async fn a_routed_log_page_sends_every_request_to_the_station() {
-    let mut endpoint = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
-        .role(SessionRole::ClientOnly)
-        .client_timers(3_000, 0)
-        .build_session()
+    let mut endpoint = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))
+        .requests(
+            RequestSettings::new()
+                .with_apdu_timeout(std::time::Duration::from_millis(3_000))
+                .with_apdu_retries(0),
+        )
+        .silent_client()
+        .build()
+        .await
         .unwrap();
     endpoint.start().await.unwrap();
     let (router, router_mac) = peer().await;
@@ -162,11 +166,7 @@ async fn a_routed_log_page_sends_every_request_to_the_station() {
     answer_count(&router, PropertyIdentifier::TOTAL_RECORD_COUNT, 0).await;
     answer_count(&router, PropertyIdentifier::RECORD_COUNT, 0).await;
     answer_count(&router, PropertyIdentifier::TOTAL_RECORD_COUNT, 0).await;
-    let page = tokio::time::timeout(WAIT, page)
-        .await
-        .expect("the page completes")
-        .unwrap()
-        .unwrap();
+    let page = bounded_for(WAIT, page).await.unwrap().unwrap();
     assert!(page.done);
     assert!(page.records.is_empty());
     assert_eq!(page.next, LogCursor::Sequence(1));
@@ -209,11 +209,7 @@ async fn a_routed_log_page_sends_every_request_to_the_station() {
         .send_to(&routed_ack(&request, ack), source)
         .await
         .unwrap();
-    let page = tokio::time::timeout(WAIT, page)
-        .await
-        .expect("the page completes")
-        .unwrap()
-        .unwrap();
+    let page = bounded_for(WAIT, page).await.unwrap().unwrap();
     assert!(page.done);
     assert!(page.records.is_empty());
     assert_eq!(endpoint.active_leases(), 0);
@@ -232,17 +228,28 @@ fn not_started(error: BvlcExchangeError) {
     }
 }
 
-/// The session's table reader sends through the session's own socket while
+/// The node's table reader sends through the node's own socket while
 /// a read the client role started is in flight on it, fails while the
-/// session is stopped, and only a B/IP builder's session has one (#2612).
+/// node is stopped, and only a node on a `BipLink` has one (#2612).
 #[tokio::test]
-async fn the_session_reads_a_bbmd_table_through_its_own_socket() {
-    let mut endpoint = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
-        .role(SessionRole::ClientOnly)
-        .client_timers(3_000, 0)
-        .build_session()
+async fn the_node_reads_a_bbmd_table_through_its_own_socket() {
+    let mut endpoint = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))
+        .requests(
+            RequestSettings::new()
+                .with_apdu_timeout(std::time::Duration::from_millis(3_000))
+                .with_apdu_retries(0),
+        )
+        .silent_client()
+        .build()
+        .await
         .unwrap();
-    let tables = endpoint.bvlc_tables().expect("a B/IP session reads tables");
+    let tables = endpoint
+        .link()
+        .bip
+        .as_ref()
+        .expect("a B/IP node reads tables")
+        .tables
+        .clone();
     let (bbmd, bbmd_mac) = peer().await;
     not_started(tables.read_bdt(&bbmd_mac).await.unwrap_err());
     endpoint.start().await.unwrap();
@@ -317,27 +324,24 @@ async fn the_session_reads_a_bbmd_table_through_its_own_socket() {
     let mut frame = BytesMut::new();
     encode_bvll(&mut frame, &Bvll::OriginalUnicastNpdu(&npdu)).unwrap();
     bbmd.send_to(&frame, source).await.unwrap();
-    let ack = tokio::time::timeout(WAIT, read)
-        .await
-        .expect("the read completes")
-        .unwrap()
-        .unwrap();
+    let ack = bounded_for(WAIT, read).await.unwrap().unwrap();
     assert_eq!(ack.property_identifier, PropertyIdentifier::RECORD_COUNT);
 
     endpoint.stop().await.unwrap();
     not_started(tables.read_bdt(&bbmd_mac).await.unwrap_err());
 
-    let other = bacnet_endpoint::session::EndpointSession::new(
-        bacnet_transport::bip::BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST),
-        SessionRole::ClientOnly,
-        bacnet_endpoint::session::SessionConfig::default(),
-    )
+    // A B/IP transport the node did not open gives it no table reader.
+    let other = Node::builder(Prebuilt::new(bacnet_transport::bip::BipTransport::new(
+        Ipv4Addr::LOCALHOST,
+        0,
+        Ipv4Addr::BROADCAST,
+    )))
+    .silent_client()
+    .build()
+    .await
     .unwrap();
-    assert!(other.bvlc_tables().is_none());
+    assert!(other.link().bip.is_none());
 }
-
-#[path = "support/eventually.rs"]
-mod eventually;
 
 /// A ComplexAck to ReadProperty of `log()`'s Record_Count with `count`,
 /// relayed from the station behind a router: SNET/SADR naming it.
@@ -398,19 +402,19 @@ async fn a_routed_read_takes_the_first_of_two_relayed_answers() {
         .inbound(receiver)
         .build();
     let sent = transport.sent();
-    let mut session = bacnet_endpoint::session::EndpointSession::new(
-        transport,
-        SessionRole::ClientOnly,
-        bacnet_endpoint::session::SessionConfig {
-            apdu_timeout_ms: 1_000,
-            apdu_retries: 0,
-            ..bacnet_endpoint::session::SessionConfig::default()
-        },
-    )
-    .unwrap();
-    session.start().await.unwrap();
+    let mut node = Node::builder(Prebuilt::new(transport))
+        .requests(
+            bacnet_types::request_settings::RequestSettings::new()
+                .with_apdu_timeout(Duration::from_secs(1))
+                .with_apdu_retries(0),
+        )
+        .silent_client()
+        .build()
+        .await
+        .unwrap();
+    node.start().await.unwrap();
     const ROUTER: [u8; 6] = [10, 0, 0, 1, 0xBA, 0xC0];
-    let client = std::sync::Arc::new(session.client().unwrap());
+    let client = std::sync::Arc::new(node.client().unwrap());
     let reader = std::sync::Arc::clone(&client);
     let read = tokio::spawn(async move {
         reader
@@ -422,7 +426,7 @@ async fn a_routed_read_takes_the_first_of_two_relayed_answers() {
             )
             .await
     });
-    eventually::eventually(WAIT, "the request goes out", async || {
+    bacnet_test_support::wait_until_for(WAIT, "the request goes out", async || {
         sent.unicasts().len() == 1
     })
     .await;
@@ -438,10 +442,10 @@ async fn a_routed_read_takes_the_first_of_two_relayed_answers() {
     let Apdu::ConfirmedRequest(request) = frame.apdu() else {
         panic!("a confirmed request")
     };
-    assert_eq!(session.active_leases(), 1);
+    assert_eq!(node.active_leases(), 1);
     // Two routers on the link relay the answer, one after the other. The
     // first completes the read and gives its invoke ID back; the second
-    // then answers nothing the node asked, and the session counts it.
+    // then answers nothing the node asked, and the node counts it.
     let relayed = |router: [u8; 6], count| ReceivedNpdu {
         direct_response: None,
         npdu: relayed_count(request.invoke_id, count),
@@ -454,16 +458,16 @@ async fn a_routed_read_takes_the_first_of_two_relayed_answers() {
     inbound.send(relayed(ROUTER, 3)).await.unwrap();
     let ack = read.await.unwrap().unwrap();
     assert_eq!(ack.property_value, [0x21, 3]);
-    assert_eq!(session.active_leases(), 0);
+    assert_eq!(node.active_leases(), 0);
     inbound
         .send(relayed([10, 0, 0, 2, 0xBA, 0xC0], 4))
         .await
         .unwrap();
-    eventually::eventually(WAIT, "the second answer is counted", async || {
-        session.policy_counters().unclaimed_terminal == 1
+    bacnet_test_support::wait_until_for(WAIT, "the second answer is counted", async || {
+        node.policy_counters().unclaimed_terminal == 1
     })
     .await;
-    assert_eq!(session.active_leases(), 0);
+    assert_eq!(node.active_leases(), 0);
 
     // A station that never answers: the read ends at its timeout.
     let silent = client
@@ -484,8 +488,8 @@ async fn a_routed_read_takes_the_first_of_two_relayed_answers() {
         "{silent:?}"
     );
     assert_eq!(sent.unicasts().len(), 2);
-    assert_eq!(session.active_leases(), 0);
-    session.stop().await.unwrap();
+    assert_eq!(node.active_leases(), 0);
+    node.stop().await.unwrap();
 }
 
 /// A routed read whose router is the link's broadcast or a group address
@@ -493,7 +497,7 @@ async fn a_routed_read_takes_the_first_of_two_relayed_answers() {
 /// sent (#2612, #2722): a confirmed request goes through one router.
 ///
 /// The link stays open while the read runs (the test holds its inbound
-/// sender). A link whose inbound has closed ends the session's client seat,
+/// sender). A link whose inbound has closed ends the node's client seat,
 /// and a read sent there ends at once with the cut-off error, not at its
 /// timeout: that, not anything about the router, is why this read ended
 /// with `TSM response channel closed` when the check was missing.
@@ -509,18 +513,18 @@ async fn a_routed_read_through_a_group_router_is_refused_unsent() {
         .on_is_group_destination(|mac| mac == GROUP)
         .build();
     let sent = transport.sent();
-    let mut session = bacnet_endpoint::session::EndpointSession::new(
-        transport,
-        SessionRole::ClientOnly,
-        bacnet_endpoint::session::SessionConfig {
-            apdu_timeout_ms: 1_000,
-            apdu_retries: 0,
-            ..bacnet_endpoint::session::SessionConfig::default()
-        },
-    )
-    .unwrap();
-    session.start().await.unwrap();
-    let client = session.client().unwrap();
+    let mut node = Node::builder(Prebuilt::new(transport))
+        .requests(
+            bacnet_types::request_settings::RequestSettings::new()
+                .with_apdu_timeout(Duration::from_secs(1))
+                .with_apdu_retries(0),
+        )
+        .silent_client()
+        .build()
+        .await
+        .unwrap();
+    node.start().await.unwrap();
+    let client = node.client().unwrap();
     let before = sent.len();
     let refused = client
         .read_property(
@@ -537,11 +541,13 @@ async fn a_routed_read_through_a_group_router_is_refused_unsent() {
         stray.len(),
         stray[0].mac
     );
+    // The test transport names no link, so the router is hex, not a guess
+    // at a B/IP host (#2926).
     assert!(
         matches!(&refused, Err(Error::InvalidArgument(message))
-            if message.to_string().contains("the router 0A:00:00:FF:BA:C0 is a broadcast or group address")),
+            if message.to_string().contains("the router 0x0A0000FFBAC0 is a broadcast or group address")),
         "{refused:?}"
     );
-    assert_eq!(session.active_leases(), 0);
-    session.stop().await.unwrap();
+    assert_eq!(node.active_leases(), 0);
+    node.stop().await.unwrap();
 }

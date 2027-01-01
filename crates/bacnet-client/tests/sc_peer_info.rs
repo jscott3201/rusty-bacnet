@@ -62,7 +62,7 @@ async fn configured_concrete_and_erased_clients_observe_their_accepted_hub() {
             *untrusted
         );
     }
-    let mut concrete = BACnetClient::sc_builder()
+    let concrete = BACnetClient::sc_builder()
         .hub_url(&url)
         .tls_config(tls.clone())
         .vmac([0x22; 6])
@@ -70,7 +70,7 @@ async fn configured_concrete_and_erased_clients_observe_their_accepted_hub() {
         .build()
         .await
         .unwrap();
-    let mut erased = BACnetClient::sc_builder()
+    let erased = BACnetClient::sc_builder()
         .hub_url(&url)
         .tls_config(tls)
         .vmac([0x33; 6])

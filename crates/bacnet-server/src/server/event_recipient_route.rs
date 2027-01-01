@@ -3,8 +3,11 @@ use super::event_suppression::EventSuppression;
 use super::*;
 use bacnet_npdu::RemoteBroadcast;
 use bacnet_objects::notification_class::local_day_and_time;
+use bacnet_services::list_manipulation::ListElementRequest;
 use bacnet_types::bitstring::DaysOfWeek;
-use bacnet_types::constructed::BACnetAddress;
+use bacnet_types::constructed::{BACnetAddress, BACnetDestination, BACnetRecipient};
+use bacnet_types::error::ErrorDetail;
+use bacnet_types::mac_text::StationText;
 use bacnet_types::primitives::Time;
 use std::fmt;
 
@@ -54,11 +57,12 @@ impl fmt::Display for BroadcastStation {
     /// and for an unmarked form the mark lifts, how one station there is
     /// named.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:0x", self.network)?;
-        for octet in &self.mac {
-            write!(f, "{octet:02X}")?;
-        }
-        write!(f, ", {}", self.form)?;
+        write!(
+            f,
+            "{}, {}",
+            StationText::new(self.network, &self.mac),
+            self.form
+        )?;
         if self.one_station {
             f.write_str(", even marked one station")
         } else if self.form.lifted_by_one_station() {
@@ -136,17 +140,45 @@ pub(super) struct ConfirmedRecipientRoute {
     pub(super) one_station: bool,
 }
 
+/// The link station the answer to a request sent to `station` on `network`
+/// has to arrive from (#2831), or `None` when any may bring it.
+///
+/// On a link of its own that is the `router` the request goes to, if one is
+/// known. A router's application port sends by the router's own table,
+/// whichever router a binding or a subscription was heard through (#3191).
+/// So a station on one of the port's networks has to answer itself: its
+/// answer has no SNET, and the port hands it up from the station's own MAC,
+/// so another station that names it in SNET and SADR is refused. The answer
+/// of a station behind another router comes back through whichever router
+/// the table used, and may come through any.
+pub(super) fn answers_from<'a, T: TransportPort + 'static>(
+    link: &NetworkLayer<T>,
+    network: u16,
+    station: &'a [u8],
+    router: Option<&'a [u8]>,
+) -> Option<&'a [u8]> {
+    let attached = link.transport().attached_networks();
+    if attached.is_empty() {
+        router
+    } else {
+        attached.contains(&network).then_some(station)
+    }
+}
+
 impl ConfirmedRecipientRoute {
-    /// Record, on `operation`, the router every attempt on this route goes
-    /// through, so only an answer arriving from it completes the request
-    /// (#2831). A route to a station on this link, or one with no router
-    /// known, records nothing.
-    pub(super) fn record_next_hop(
+    /// Record, on `operation`, the station the answer to every attempt on
+    /// this route has to arrive from ([`answers_from`]). A route to a
+    /// station on this link, or one any station may bring the answer of,
+    /// records nothing.
+    pub(super) fn record_next_hop<T: TransportPort + 'static>(
         &self,
+        link: &NetworkLayer<T>,
         operation: &super::notification_transactions::NotificationOperation,
     ) {
-        if let Some((_, _, Some(router))) = &self.remote {
-            operation.route_through(Some(router));
+        if let Some((network, station, router)) = &self.remote
+            && let Some(from) = answers_from(link, *network, station, router.as_deref())
+        {
+            operation.route_through(Some(from));
         }
     }
 
@@ -161,9 +193,8 @@ impl ConfirmedRecipientRoute {
             CanonicalPeer::Direct(mac) => (0, mac.as_slice()),
             CanonicalPeer::Routed { network, address } => (*network, address.as_slice()),
         };
-        let hex: String = mac.iter().map(|octet| format!("{octet:02X}")).collect();
         Error::UnknownDevice {
-            device: format!("{network}:0x{hex}"),
+            device: StationText::new(network, mac).to_string(),
         }
     }
 
@@ -439,6 +470,107 @@ impl RecipientRoute {
         );
         Some(suppression)
     }
+}
+
+/// The refusal of a link address in a Notification Class Recipient_List on
+/// a router's application port, for a local caller: the port refuses a
+/// unicast with no DNET, since it names no one station on any of the
+/// router's networks. An Error PDU has no room for the text.
+pub(super) fn link_address_error() -> Error {
+    Error::invalid_config(
+        "Notification Class Recipient_List: a link address (network 0 and a MAC) names no one \
+         station on a router's application port; name the recipient's network",
+    )
+}
+
+/// The index of the first destination that is a link address on a router's
+/// application port: one [`RecipientRoute::resolve_address`] makes a local
+/// unicast (network 0 with a MAC that is no link broadcast).
+fn link_address_destination<T: TransportPort + 'static>(
+    network: &NetworkLayer<T>,
+    destinations: &[BACnetDestination],
+) -> Option<usize> {
+    let is_link_broadcast = |mac: &[u8]| network.transport().is_broadcast_mac(mac);
+    destinations.iter().position(|destination| {
+        let BACnetRecipient::Address(address) = &destination.recipient else {
+            return false;
+        };
+        matches!(
+            RecipientRoute::resolve_address(address, is_link_broadcast),
+            RecipientRoute::LocalUnicast(_)
+        )
+    })
+}
+
+/// Refuse a Notification Class Recipient_List holding a link address on a
+/// router's application port (#3291), whichever service writes the whole
+/// list: the port would refuse each send to it. The property can't take the
+/// value on this device, so the error is PROPERTY / VALUE_OUT_OF_RANGE
+/// (Clauses 15.3.1.3.1 and 15.9.1.3.1), as for a destination a device with
+/// no clock can't serve
+/// ([`check_clockless_recipients`](bacnet_device_core::write::check_clockless_recipients)).
+/// Any other object, property, index or link passes; so does a value that
+/// does not decode, for the class to refuse with its own error.
+pub(super) fn check_notification_recipients<T: TransportPort + 'static>(
+    network: &NetworkLayer<T>,
+    oid: ObjectIdentifier,
+    property: PropertyIdentifier,
+    array_index: Option<u32>,
+    value: &PropertyValue,
+) -> Result<(), Error> {
+    if oid.object_type() != ObjectType::NOTIFICATION_CLASS
+        || property != PropertyIdentifier::RECIPIENT_LIST
+        || array_index.is_some()
+        || network.transport().attached_networks().is_empty()
+    {
+        return Ok(());
+    }
+    let Ok(destinations) = bacnet_objects::notification_class::decode_recipient_list(value) else {
+        return Ok(());
+    };
+    match link_address_destination(network, &destinations) {
+        Some(_) => Err(Error::protocol(
+            ErrorClass::PROPERTY,
+            ErrorCode::VALUE_OUT_OF_RANGE,
+        )),
+        None => Ok(()),
+    }
+}
+
+/// [`check_notification_recipients`] for the destinations an AddListElement
+/// adds: the error it is refused with, naming the first link address by its
+/// position in the request (Clause 15.1.1.3), or `None`. A malformed request
+/// or element is the list handler's to refuse.
+pub(super) fn refused_added_recipients<T: TransportPort + 'static>(
+    network: &NetworkLayer<T>,
+    service_request: &[u8],
+) -> Option<Error> {
+    if network.transport().attached_networks().is_empty() {
+        return None;
+    }
+    let request = ListElementRequest::decode(service_request).ok()?;
+    if request.object_identifier.object_type() != ObjectType::NOTIFICATION_CLASS
+        || request.property_identifier != PropertyIdentifier::RECIPIENT_LIST
+        || request.property_array_index.is_some()
+    {
+        return None;
+    }
+    let mut destinations = Vec::new();
+    let mut offset = 0;
+    while offset < request.list_of_elements.len() {
+        let (destination, next) =
+            bacnet_encoding::constructed::decode_destination(&request.list_of_elements, offset)
+                .ok()?;
+        destinations.push(destination);
+        offset = next;
+    }
+    let index = link_address_destination(network, &destinations)?;
+    let position = u32::try_from(index).map_or(u32::MAX, |index| index.saturating_add(1));
+    Some(Error::with_detail(
+        ErrorClass::PROPERTY,
+        ErrorCode::VALUE_OUT_OF_RANGE,
+        Some(ErrorDetail::FirstFailedElementNumber(position)),
+    ))
 }
 
 #[cfg(test)]

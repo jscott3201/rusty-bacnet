@@ -31,16 +31,16 @@
 //! libFuzzer stands in for the rest: no panic or overflow (the target builds
 //! with debug assertions), no allocation past its limit.
 
-use bacnet_transport::sc::{ScConnection, ScConnectionState};
-use bacnet_transport::sc_frame::admission::{
+use bacnet_sc_codec::admission::{
     connect_message_error, control_envelope_error, first_must_understand_destination_option_marker,
     missing_npdu_payload,
 };
-use bacnet_transport::sc_frame::{
+use bacnet_sc_codec::{
     BROADCAST_VMAC, ScBvlcResult, ScFunction, ScMessage, decode_sc_bvlc_result, decode_sc_message,
     encode_sc_message,
 };
-use bytes::BytesMut;
+use bacnet_transport::sc::{ScConnection, ScConnectionState};
+use bytes::{Bytes, BytesMut};
 
 /// The most options one list may hold.
 const MAX_OPTIONS: usize = 64;
@@ -71,10 +71,12 @@ pub struct Envelope<'a> {
 
 /// Runs every check on `input`.
 pub fn check(input: &[u8]) {
-    let decoded = decode_sc_message(input);
+    // The decoder slices its payload out of a shared buffer (#2919).
+    let shared = Bytes::copy_from_slice(input);
+    let decoded = decode_sc_message(&shared);
     assert_eq!(
         decoded.is_ok(),
-        decode_sc_message(input).is_ok(),
+        decode_sc_message(&shared).is_ok(),
         "decode isn't deterministic"
     );
     let expected = reference(input);
@@ -183,7 +185,13 @@ fn same_fields(msg: &ScMessage, envelope: &Envelope<'_>) {
     ] {
         let decoded: Vec<HeaderOption<'_>> = decoded
             .iter()
-            .map(|option| (option.option_type, option.must_understand, &option.data[..]))
+            .map(|option| {
+                (
+                    option.option_type(),
+                    option.must_understand(),
+                    option.data(),
+                )
+            })
             .collect();
         assert_eq!(&decoded, walked);
     }
@@ -206,7 +214,8 @@ fn round_trip(input: &[u8], msg: &ScMessage, empty_data: usize) {
     if empty_data == 0 {
         assert_eq!(wire, input, "{msg:?} encodes to other octets");
     }
-    let again = decode_sc_message(&wire).expect("an encoded message decodes");
+    let again =
+        decode_sc_message(&Bytes::copy_from_slice(&wire)).expect("an encoded message decodes");
     assert_eq!(&again, msg, "a message changed through its encoding");
     assert_eq!(encoded(&again), wire);
 }
@@ -218,12 +227,12 @@ fn marker_scan(input: &[u8], msg: &ScMessage) {
     let first = msg
         .dest_options
         .iter()
-        .find(|option| option.must_understand);
+        .find(|option| option.must_understand());
     match (marker, first) {
         (Some(marker), Some(option)) => {
-            assert_eq!(marker & 0x1F, option.option_type);
+            assert_eq!(marker & 0x1F, option.option_type());
             assert_ne!(marker & 0x40, 0);
-            if !option.data.is_empty() {
+            if !option.data().is_empty() {
                 assert_ne!(marker & 0x20, 0);
             }
         }

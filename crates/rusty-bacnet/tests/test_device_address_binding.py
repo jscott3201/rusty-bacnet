@@ -6,8 +6,8 @@ from rusty_bacnet import BACnetServer, ObjectIdentifier, ObjectType, PropertyIde
 
 class DeviceAddressBindingTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_configured_binding_reads_back_as_an_address_binding(self):
-        server = BACnetServer(503_810, interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1")
+        server = BACnetServer.bip(503_810, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1")
         server.add_device_binding(9, "10.0.0.9:47808")
         await server.start()
         try:

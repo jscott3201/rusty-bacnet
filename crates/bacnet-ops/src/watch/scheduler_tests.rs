@@ -17,7 +17,7 @@ use tokio::time::Instant;
 use super::hub::Phase;
 use super::hub::*;
 use super::test_lab::{
-    Lab, RP, RPM, SUBSCRIBE_COV, ai, lab_at, nc, object, oid, routed_at, settle,
+    LAB, Lab, RP, RPM, SUBSCRIBE_COV, ai, lab_at, nc, object, oid, routed_at, settle,
 };
 use super::tests::{event, present_value};
 use super::*;
@@ -61,7 +61,8 @@ async fn polled_points_of_a_device_share_one_request() {
     lab.stop().await;
 }
 
-/// A batch whose answer would be too large is asked again a row at a time.
+/// A batch whose answer would be too large is asked again a row at a time, if
+/// it is too large without the time of restart as well.
 #[tokio::test(start_paused = true)]
 async fn a_batch_too_large_is_asked_a_row_at_a_time() {
     let lab = Lab::start(WatchOptions::default()).await;
@@ -69,11 +70,12 @@ async fn a_batch_too_large_is_asked_a_row_at_a_time() {
         .map(|n| lab.hub.watch(object(nc(n))).unwrap())
         .collect();
     settle().await;
-    lab.quirks.abort_rpm.store(1, Ordering::Relaxed);
+    lab.quirks.abort_rpm.store(2, Ordering::Relaxed);
     let from = Instant::now();
     tokio::time::sleep(Duration::from_secs(11)).await;
-    assert_eq!(lab.sent(RPM, from), 1 + 3, "{:?}", lab.services());
-    assert_eq!(lab.sent(RP, from), 0);
+    assert_eq!(lab.sent(RPM, from), 2 + 3, "{:?}", lab.services());
+    // The time of restart, alone, as the first poll didn't have it.
+    assert_eq!(lab.sent(RP, from), 1);
     for lease in &leases {
         assert_eq!(lease.snapshot().polls, 1);
         assert_eq!(lease.snapshot().state, Phase::Live);
@@ -100,8 +102,8 @@ async fn a_device_refusing_rpm_is_polled_by_readproperty() {
     tokio::time::sleep(Duration::from_secs(10)).await;
     assert_eq!(lab.sent(RPM, from), 0, "{:?}", lab.services());
     // One property a point, and once the device's name by the wildcard
-    // instance, as these polls can't ask which device answers.
-    assert_eq!(lab.sent(RP, from), 3, "one property a point");
+    // instance and its time of restart, as these polls can't ask for either.
+    assert_eq!(lab.sent(RP, from), 2 + 2, "one property a point");
     lab.stop().await;
 }
 
@@ -117,28 +119,32 @@ async fn a_failed_batch_is_read_one_property_at_a_time() {
     lab.quirks.fail_rpm.store(true, Ordering::Relaxed);
     let from = Instant::now();
     tokio::time::sleep(Duration::from_secs(11)).await;
-    // Asked again without the question of which device answers, in case
-    // that was what failed it, then one property at a time.
-    assert_eq!(lab.sent(RPM, from), 2);
-    // The device isn't asked its name: failing the row, it was taken as
-    // refusing the wildcard.
-    assert_eq!(lab.sent(RP, from), 3 * POINT_PROPERTIES.len());
+    // Asked again without the time of restart, and then without the question
+    // of which device answers, in case one of them was what failed it; then
+    // one property at a time.
+    assert_eq!(lab.sent(RPM, from), 3);
+    // Failing without the question too, it refused nothing by that, and is
+    // asked its name alone after the first wait. The time of restart goes alone
+    // at once.
+    assert_eq!(lab.sent(RP, from), 3 * POINT_PROPERTIES.len() + 1);
     assert!(!lab.client.refused_rpm(&lab_at()));
     for lease in &leases {
         let snapshot = lease.snapshot();
         assert_eq!((snapshot.polls, snapshot.state), (1, Phase::Live));
     }
+    assert!(!lab.client.wildcard_refused(&lab_at()));
     tokio::time::sleep(Duration::from_secs(10)).await;
-    // The question of which device answers isn't put to it again.
-    assert!(lab.client.wildcard_refused(&lab_at()));
-    assert_eq!(lab.sent(RPM, from), 3, "RPM again at the next poll");
+    assert_eq!(lab.sent(RPM, from), 4, "RPM again at the next poll");
+    assert_eq!(lab.sent(RP, from), 2 * 3 * POINT_PROPERTIES.len() + 2);
+    assert_eq!(lab.client.said(&lab_at()), Some(LAB));
     lab.stop().await;
 }
 
-/// A device that stops answering is polled after a wait that doubles,
-/// per device, not every interval (port of the TUI's silent-device test).
+/// A device that stops answering is probed after a wait that doubles, per
+/// device, not polled every interval (port of the TUI's silent-device
+/// test).
 #[tokio::test(start_paused = true)]
-async fn a_silent_device_is_polled_with_a_growing_wait() {
+async fn a_silent_device_is_probed_with_a_growing_wait() {
     let options = WatchOptions {
         poll_every: Duration::from_secs(1),
         poll_floor: Duration::from_secs(1),
@@ -156,10 +162,13 @@ async fn a_silent_device_is_polled_with_a_growing_wait() {
     lab.quirks.muted.store(true, Ordering::Relaxed);
     let from = Instant::now();
     tokio::time::sleep(Duration::from_secs(300)).await;
-    // Waits of 2, 4, ... 60 s after each 1 s timeout: about ten polls,
-    // each one RPM for both points, where an interval would make 150.
+    // One poll for both points, a probe at once, and one after each wait of
+    // 2, 4, ... 60 s and the 1 s timeout before it, where an interval would
+    // make 150 polls. The name read a move is looked for with is one more.
     let polls = lab.sent(RPM, from);
-    assert!((6..=12).contains(&polls), "{polls} polls in 300 s");
+    assert_eq!(polls, 1, "polls in 300 s");
+    let probes = lab.sent(RP, from);
+    assert!((6..=12).contains(&probes), "{probes} probes in 300 s");
     for lease in &leases {
         assert_eq!(lease.snapshot().state, Phase::Unreachable);
     }

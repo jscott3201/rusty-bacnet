@@ -19,7 +19,7 @@ Most configuration mistakes come from mixing settings that sound similar but act
 
 The reviewed CLI defaults to local UDP port `47808`, broadcast address `255.255.255.255`, and APDU timeout `6000` ms. One-shot commands without an interface use `0.0.0.0`; the terminal UI may ask for an interface in a dialog.
 
-Do not infer receive isolation or multi-interface behavior from the word “bind.” Broadcast reception can involve wildcard socket behavior. Verify the actual host/interface arrangement, especially when multiple network adapters, VPNs, or local BACnet applications are present.
+Do not infer receive isolation or multi-interface behavior from the word “bind.” Broadcast reception can involve wildcard socket behavior. Verify the actual host/interface arrangement, especially when multiple network adapters, VPNs, or local BACnet applications are present. On Windows, a program whose broadcast address is its own address, such as `127.0.0.1` for both, hears no broadcast sent there, because Windows reports it as unicast; Linux and macOS deliver it. Reach such a program by its address, for example with a [directed Who-Is](/rusty-bacnet/start/first-read/#2-confirm-one-known-target).
 
 ## A remote port is not a local port
 
@@ -53,6 +53,6 @@ Documentation, GitHub Pages, public issues, and screenshots must not contain rea
 
 ## Sources and release scope
 
-These instructions target **v0.16.0**. Source review is not a claim of hardware qualification.
+These instructions target **v0.17.0**. Source review is not a claim of hardware qualification.
 
-[CLI definitions](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/crates/bacnet-cli/src/args.rs) · [CLI transport construction](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/crates/bacnet-cli/src/transport.rs) · [Python constructor](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/python-api.md).
+[CLI definitions](https://github.com/jscott3201/rusty-bacnet/blob/v0.17.0/crates/bacnet-cli/src/args.rs) · [CLI transport construction](https://github.com/jscott3201/rusty-bacnet/blob/v0.17.0/crates/bacnet-cli/src/transport.rs) · [Python constructor](https://github.com/jscott3201/rusty-bacnet/blob/v0.17.0/docs/python-api.md).

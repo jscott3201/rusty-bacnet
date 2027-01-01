@@ -89,7 +89,7 @@ def installed_stub_method(name: str) -> ast.FunctionDef:
 
 
 def make_server() -> BACnetServer:
-    return BACnetServer(
+    return BACnetServer.bip(
         device_instance=503_249,
         device_name="Access Control Configuration Test",
         interface="127.0.0.1",

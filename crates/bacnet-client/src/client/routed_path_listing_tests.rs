@@ -39,7 +39,7 @@ pub(super) fn listed(
 async fn a_limit_that_can_carry_no_request_is_refused_at_configure_time() {
     for (local_mac, smallest) in [(vec![1; 6], 66u16), (vec![1], 61)] {
         let (transport, _inbound, mut outbound) = harness(&local_mac, 1490);
-        let mut client = BACnetClient::generic_builder()
+        let client = BACnetClient::generic_builder()
             .transport(transport)
             .build()
             .await
@@ -175,7 +175,7 @@ async fn the_listing_is_ordered_by_router_then_network() {
         .map(|path| (path.router_mac.to_vec(), path.dnet))
         .collect();
     assert_eq!(order, [(vec![2], 3), (vec![2], 7), (vec![9], 2)]);
-    let mut client = Arc::try_unwrap(client).ok().unwrap();
+    let client = Arc::try_unwrap(client).ok().unwrap();
     client.stop().await.unwrap();
 }
 
@@ -186,7 +186,7 @@ async fn the_listing_is_ordered_by_router_then_network() {
 async fn clearing_an_unknown_path_reserves_nothing() {
     use super::routed_path_limits::MAX_ROUTED_PATH_ENTRIES;
     let (transport, _inbound, _outbound) = harness(&[1], 1490);
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(transport)
         .build()
         .await

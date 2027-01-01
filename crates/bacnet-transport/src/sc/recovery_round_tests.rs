@@ -68,6 +68,7 @@ async fn episode(
         connect_timeout_ms: 100,
         hub_limits: &limits,
         observer: &observer,
+        stop_gate: &crate::stopping::StopGate::default(),
     };
     let reused = match recovery.reconnect(&ws, lost, reusable).await {
         Some((replacement, _)) => Arc::ptr_eq(&replacement, &ws),

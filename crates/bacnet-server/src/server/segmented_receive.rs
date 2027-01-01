@@ -11,24 +11,16 @@
 //! than it states is permissive, while a 257th segment would land on segment
 //! zero's slot.
 
+use super::held_turns::{self, HeldTurns};
+use super::notification_transactions::NotificationTransactions;
+use super::request_tasks::{IdleReap, RequestTasks};
+use super::server_seat::Apdus;
 use super::*;
 use bacnet_endpoint_core::segmented_request::{Opening, Receipt, Segment, SegmentedRequests};
 use bacnet_network::layer::ReceivedApdu;
 use bacnet_network::response_route::ResponseRoute;
 
 impl<T: TransportPort + 'static> BACnetServer<T> {
-    /// End every transfer due at `now`, and send the Aborts that ending
-    /// draws. The table gives up every due transfer, and its saved segments,
-    /// before the first Abort awaits. The dispatch loop owns this future, so
-    /// a stop cancels it.
-    pub(super) async fn reap_expired_requests(
-        network: &Arc<NetworkLayer<T>>,
-        receivers: &mut SegmentedRequests,
-        now: Instant,
-    ) {
-        Self::abort_expired(network, receivers.expire(now)).await;
-    }
-
     /// Send an Abort (OTHER) along each expired transfer's opening route; a
     /// failed send leaves the rest to go.
     pub(super) async fn abort_expired(network: &Arc<NetworkLayer<T>>, expired: Vec<Opening>) {
@@ -81,6 +73,19 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             .await;
             return;
         }
+        let taken = held_turns::now();
+        // Asked again: the Aborts of other transfers may have gone out since
+        // `due_before`, and its own may have fallen due while the link held
+        // them (#3277). Nothing below waits before `receive`.
+        if request.sequence_number.unwrap_or(0) == 0 {
+            receivers.forget_due(
+                source_mac,
+                received.source_network.as_ref(),
+                invoke_id,
+                received.provenance.clone(),
+                taken,
+            );
+        }
         // A segment of a request already whole and still executing is
         // acknowledged again (Clause 5.4.5.3, #2751); while its answer goes
         // out in segments, a segment zero opens a transfer (#2770).
@@ -115,15 +120,17 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             Self::send_request_segment_ack(network, source_mac, source_network, &route, ack).await;
             return;
         }
-        let receipt = receivers.receive(
-            Segment {
-                source_mac,
-                source_network: received.source_network.as_ref(),
-                route: &route,
-                request,
-            },
-            runtime_clock::now(),
-        );
+        let segment = Segment {
+            source_mac,
+            source_network: received.source_network.as_ref(),
+            route: &route,
+            request,
+        };
+        let ended = receivers.make_room(&segment, taken);
+        let receipt = receivers.receive(segment, taken);
+        if !ended.is_empty() {
+            Box::pin(Self::abort_expired(network, ended)).await;
+        }
         match receipt {
             Receipt::Saved => {}
             Receipt::Discarded => {
@@ -150,6 +157,16 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                     ack,
                 )
                 .await;
+                // Its clocks stand still until the acknowledgement is out,
+                // however long the link held it: the requester can't go on
+                // before (#3277).
+                receivers.resume(
+                    source_mac,
+                    received.source_network.as_ref(),
+                    invoke_id,
+                    received.provenance.clone(),
+                    held_turns::now().saturating_duration_since(taken),
+                );
             }
             Receipt::Abort(reason) => {
                 warn_throttled!(
@@ -324,10 +341,145 @@ pub(super) fn validate_segment_timeout(config: &ServerConfig) -> Result<Duration
 }
 
 /// Sleep until the table's next deadline; forever with none.
-pub(super) async fn wait_receive_deadline(receivers: &SegmentedRequests) {
+async fn wait_receive_deadline(receivers: &SegmentedRequests) {
     match receivers.next_deadline() {
         Some(deadline) => tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await,
         None => std::future::pending().await,
+    }
+}
+
+/// What the dispatch loop lends for one wait while a transfer is open.
+///
+/// The loop has its own, shorter wait for when none is, and lays this one out
+/// on the heap: a request that comes with no transfer open pays for nothing
+/// here (#1978 item 6). Ingress is open here, since its end clears the table.
+pub(super) struct WhileOpen<'a, T: TransportPort + 'static, A> {
+    pub(super) network: &'a Arc<NetworkLayer<T>>,
+    pub(super) requests: &'a RequestTasks,
+    pub(super) notifications: &'a NotificationTransactions,
+    /// Cleared once the notifications are closed.
+    pub(super) notifications_open: &'a mut bool,
+    pub(super) idle_reap: &'a mut IdleReap,
+    pub(super) receivers: &'a mut SegmentedRequests,
+    pub(super) turns: &'a mut HeldTurns,
+    pub(super) apdus: &'a mut A,
+}
+
+/// How a wait with a transfer open ended.
+pub(super) enum Waited {
+    /// A frame to dispatch. What was due before it has ended.
+    Frame(ReceivedApdu),
+    /// Nothing to dispatch: the loop makes its next turn.
+    Again,
+    /// Ingress has closed, and the queue is empty.
+    Closed,
+}
+
+impl<T: TransportPort + 'static, A: Apdus> WhileOpen<'_, T, A> {
+    /// End what is due and wait for the next frame, by the rule in
+    /// [`held_turns`]. The table gives up every due transfer, and its saved
+    /// segments, before the first Abort awaits.
+    pub(super) async fn next(mut self) -> Waited {
+        let now = held_turns::now();
+        self.turns.end(self.apdus.queued(), now);
+        let expired = self
+            .receivers
+            .expire(self.turns.next_began().unwrap_or(now));
+        if !expired.is_empty() {
+            // The Aborts make a turn of their own.
+            self.turns.begin(now);
+            BACnetServer::abort_expired(self.network, expired).await;
+            self.turns.end(self.apdus.queued(), held_turns::now());
+            if self.receivers.is_empty() {
+                return Waited::Again;
+            }
+        }
+
+        let (received, taken) = if self.turns.next_began().is_some() {
+            match self.next_counted().await {
+                Some(counted) => counted,
+                None => {
+                    self.turns.none_waiting();
+                    return Waited::Again;
+                }
+            }
+        } else {
+            tokio::select! {
+                () = wait_receive_deadline(self.receivers) => return Waited::Again,
+                result = self.notifications.join_next(), if *self.notifications_open => {
+                    *self.notifications_open = result.is_some();
+                    NotificationTransactions::observe(result);
+                    return Waited::Again;
+                }
+                () = self.idle_reap.tick(), if !self.requests.is_empty() => return Waited::Again,
+                received = self.apdus.recv() => match received {
+                    Some(received) => (received, 1),
+                    None => return Waited::Closed,
+                },
+            }
+        };
+
+        // Input and the timer can become ready together. Apply expiry before
+        // interpreting this frame in either scheduling order.
+        let expired = self.due_before(&received, taken);
+        if !expired.is_empty() {
+            BACnetServer::abort_expired(self.network, expired).await;
+        }
+        Waited::Frame(received)
+    }
+
+    /// The next counted frame, and how many of the queue it took, or `None`
+    /// when the queue has none left, without waiting for one. Every
+    /// notification that has finished is joined first.
+    ///
+    /// Cancel safe: this waits only before it takes a frame, when the task has
+    /// used up its turn on the runtime.
+    async fn next_counted(&mut self) -> Option<(ReceivedApdu, usize)> {
+        loop {
+            tokio::select! {
+                biased;
+                result = self.notifications.join_next(), if *self.notifications_open => {
+                    *self.notifications_open = result.is_some();
+                    NotificationTransactions::observe(result);
+                }
+                () = tokio::task::consume_budget() => return self.apdus.try_recv(),
+            }
+        }
+    }
+
+    /// The turn of `received`, the last of the `taken` frames that left the
+    /// queue, begins: take out what is due by the time that goes for it. The
+    /// transfer that a first segment replaces ends without an Abort.
+    fn due_before(&mut self, received: &ReceivedApdu, taken: usize) -> Vec<Opening> {
+        let now = held_turns::now();
+        self.turns.begin(now);
+        let at = self.turns.take(taken).unwrap_or(now);
+        // By the time now, not `at`, by which the old transfer could still be
+        // open, and the new request would be joined to it.
+        if let Some(invoke_id) = first_segment(received) {
+            self.receivers.forget_due(
+                &received.source_mac,
+                received.source_network.as_ref(),
+                invoke_id,
+                received.provenance.clone(),
+                now,
+            );
+        }
+        self.receivers.expire(at)
+    }
+}
+
+/// The invoke ID of a first segment addressed to this device.
+fn first_segment(received: &ReceivedApdu) -> Option<u8> {
+    match apdu::decode_apdu(received.apdu.clone()) {
+        Ok(Apdu::ConfirmedRequest(request))
+            if request.segmented
+                && !received.is_group
+                && request.sequence_number.unwrap_or(0) == 0 =>
+        {
+            Some(request.invoke_id)
+        }
+        _ => None,
     }
 }
 

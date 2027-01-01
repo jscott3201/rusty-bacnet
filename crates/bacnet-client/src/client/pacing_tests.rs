@@ -153,7 +153,7 @@ fn ms(values: &[u64]) -> Vec<Duration> {
 
 #[tokio::test(start_paused = true)]
 async fn requests_to_one_destination_are_spaced_by_the_interval() {
-    let (mut client, sends) = client(50).await;
+    let (client, sends) = client(50).await;
     let start = Instant::now();
     for _ in 0..3 {
         request(&client, A).await;
@@ -166,7 +166,7 @@ async fn requests_to_one_destination_are_spaced_by_the_interval() {
 /// 30 ms to answer still gets the whole 50 ms before the next request.
 #[tokio::test(start_paused = true)]
 async fn a_slow_reply_then_the_next_request_waits_the_full_pause() {
-    let (mut client, sends) = paced_client(50, Duration::from_millis(30), 0).await;
+    let (client, sends) = paced_client(50, Duration::from_millis(30), 0).await;
     let start = Instant::now();
     for _ in 0..3 {
         request(&client, A).await;
@@ -179,7 +179,7 @@ async fn a_slow_reply_then_the_next_request_waits_the_full_pause() {
 /// the interval from its send.
 #[tokio::test(start_paused = true)]
 async fn concurrent_requests_to_one_destination_are_spaced_from_the_send() {
-    let (mut client, sends) = paced_client(50, Duration::from_millis(100), 0).await;
+    let (client, sends) = paced_client(50, Duration::from_millis(100), 0).await;
     let start = Instant::now();
     tokio::join!(
         request(&client, A),
@@ -192,7 +192,7 @@ async fn concurrent_requests_to_one_destination_are_spaced_from_the_send() {
 
 #[tokio::test(start_paused = true)]
 async fn requests_to_two_destinations_do_not_wait_on_each_other() {
-    let (mut client, sends) = client(50).await;
+    let (client, sends) = client(50).await;
     let start = Instant::now();
     tokio::join!(request(&client, A), request(&client, B));
     tokio::join!(request(&client, A), request(&client, B));
@@ -207,7 +207,7 @@ async fn requests_to_two_destinations_do_not_wait_on_each_other() {
 /// waiting leaves nothing behind.
 #[tokio::test(start_paused = true)]
 async fn a_cancelled_request_counts_as_finished_when_cancelled() {
-    let (mut client, sends) = paced_client(50, Duration::ZERO, 1).await;
+    let (client, sends) = paced_client(50, Duration::ZERO, 1).await;
     let start = Instant::now();
     // Sent at 0, never answered, abandoned at 20.
     let abandoned = tokio::time::timeout(
@@ -230,7 +230,7 @@ async fn a_cancelled_request_counts_as_finished_when_cancelled() {
 
 #[tokio::test(start_paused = true)]
 async fn an_interval_of_zero_sends_at_once() {
-    let (mut client, sends) = client(0).await;
+    let (client, sends) = client(0).await;
     let start = Instant::now();
     for _ in 0..3 {
         request(&client, A).await;
@@ -326,9 +326,9 @@ async fn a_waiter_given_up_leaves_nothing_behind() {
 }
 
 /// A request waiting for its turn ends at once when the client's tasks end
-/// (#2720), here because its link closed under it, with the error an open
-/// request cut off by a stop gets. It never went, so it claims no turn: the
-/// destination's latest request is still the one sent before.
+/// (#2720), here because its link closed under it, with the error that end
+/// gives a request made after it (#3160). It never went, so it claims no
+/// turn: the destination's latest request is still the one sent before.
 #[tokio::test(start_paused = true)]
 async fn a_waiting_request_ends_when_the_clients_tasks_end_and_claims_no_turn() {
     let (transport, inbound) = TestTransport::inbound(4);
@@ -357,9 +357,9 @@ async fn a_waiting_request_ends_when_the_clients_tasks_end_and_claims_no_turn() 
         drop(inbound);
     };
     let (ended, ()) = tokio::join!(waiting, link_closes);
-    // Cut off while it waited for its turn: nothing of it left (#1833).
+    // Ended while it waited for its turn: nothing of it left (#1833).
     assert!(
-        matches!(&ended, Err(Error::RequestCutOff { sent: false })),
+        matches!(&ended, Err(Error::ReceiveEnded { sent: false })),
         "{ended:?}"
     );
     assert_eq!(Instant::now() - start, Duration::from_millis(1_020));
@@ -394,7 +394,7 @@ async fn an_earlier_finish_is_ignored() {
 /// goes the whole interval after its reply.
 #[tokio::test(start_paused = true)]
 async fn a_concurrent_request_waits_the_full_pause_after_a_slow_reply() {
-    let (mut client, sends) = paced_client(50, Duration::from_millis(40), 0).await;
+    let (client, sends) = paced_client(50, Duration::from_millis(40), 0).await;
     let start = Instant::now();
     tokio::join!(request(&client, A), async {
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -465,6 +465,9 @@ async fn the_pacer_forgets_idle_destinations_and_stays_bounded() {
     assert_eq!(pacer.remembered(), 1);
 }
 
+/// The longest pacing interval, `RequestSettings::MAX_MIN_REQUEST_INTERVAL`.
+const HOUR_MS: u64 = 3_600_000;
+
 #[tokio::test]
 async fn an_interval_over_an_hour_is_refused() {
     let (inbound_tx, inbound_rx) = mpsc::channel(1);
@@ -472,16 +475,19 @@ async fn an_interval_over_an_hour_is_refused() {
         recording_transport(inbound_tx, inbound_rx, Sends::default(), Duration::ZERO, 0);
     let refused = BACnetClient::generic_builder()
         .transport(transport)
-        .min_request_interval_ms(super::MAX_MIN_REQUEST_INTERVAL_MS + 1)
+        .min_request_interval_ms(HOUR_MS + 1)
         .build()
         .await;
     match refused {
         Err(Error::InvalidConfig(message)) => {
-            assert!(message.to_string().contains("min-request-interval"))
+            assert_eq!(
+                message.to_string(),
+                "minimum request interval 3600001 ms: must be at most 3600000 ms"
+            )
         }
         Err(other) => panic!("unexpected error {other:?}"),
         Ok(_) => panic!("an interval over an hour must be refused"),
     }
-    let (mut client, _) = client(super::MAX_MIN_REQUEST_INTERVAL_MS).await;
+    let (client, _) = client(HOUR_MS).await;
     client.stop().await.unwrap();
 }

@@ -24,7 +24,7 @@ use crate::{primitives, tags};
 
 /// Encode one `BACnetPropertyReference`, appending to `buf`.
 pub fn encode_property_reference(buf: &mut BytesMut, reference: &PropertyReference) {
-    encode_property_reference_to_sink(buf, reference).expect("BytesMut accepts each reference");
+    crate::sink::grown(encode_property_reference_to_sink(buf, reference));
 }
 
 /// Decode one `BACnetPropertyReference` at `offset`; returns it and the

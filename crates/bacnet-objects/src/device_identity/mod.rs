@@ -1,6 +1,7 @@
 //! Shared Device declarations and stock object construction.
 mod network_port;
 use crate::common::numbered_name;
+use crate::host::IdentityRegistration;
 use crate::prelude::*;
 use crate::{
     database::ObjectDatabase,
@@ -15,7 +16,8 @@ use bacnet_types::{
     protocol_revision::{ProtocolRevision, RevisionError},
 };
 use core::net::{Ipv4Addr, Ipv6Addr};
-pub use network_port::NetworkPortEntry;
+pub(crate) use network_port::is_sc_type;
+pub use network_port::{NetworkPortEntry, check_sc_link_ports, sc_link_ports};
 
 /// Single Device identity source.
 ///
@@ -85,10 +87,11 @@ impl DeviceIdentity {
     /// that holds Color or Color Temperature objects, Lighting Output trims
     /// or a lighting colour link claims 24.
     ///
-    /// A device with a BACnet/SC link can't claim past
-    /// [`ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT`] yet (#2852): a server
-    /// or an endpoint session refuses to start on one, with
-    /// [`Error::Revision`], since only it knows its link.
+    /// A device with a BACnet/SC port claims 24 only on a server that can
+    /// put the port's changes into effect and keep them: it has storage
+    /// for them, a ReinitializeDevice handler and a key that can sign a
+    /// certificate request, among what a start checks and refuses by name
+    /// (#2852).
     ///
     /// ```
     /// use bacnet_objects::device_identity::DeviceIdentity;
@@ -125,7 +128,7 @@ impl DeviceIdentity {
 
     /// Overrides segmentation support (default SEGMENTED_BOTH): the
     /// Device's Segmentation_Supported and the I-Am's. A full server, and
-    /// both roles of an endpoint session, do what it says, with this
+    /// both roles of an endpoint node, do what it says, with this
     /// identity's segment timeout. NO_SEGMENTATION suits a constrained link
     /// or a device core that can't segment.
     pub fn with_segmentation(mut self, segmentation: Segmentation) -> Self {
@@ -134,7 +137,7 @@ impl DeviceIdentity {
     }
 
     /// Sets the segment timeout (default 5000 ms): the Device's
-    /// APDU_Segment_Timeout, which a full server and an endpoint session's
+    /// APDU_Segment_Timeout, which a full server and an endpoint node's
     /// client use while they segment. APDU timeouts and retries stay the
     /// caller's.
     pub fn with_apdu_segment_timeout_ms(mut self, timeout_ms: u64) -> Self {
@@ -146,7 +149,7 @@ impl DeviceIdentity {
     /// Device [`build_database`](Self::build_database) builds (default
     /// `[READ_PROPERTY]`). List only services the device executes.
     ///
-    /// An endpoint session with a server role doesn't use it: its full
+    /// An endpoint node with a server role doesn't use it: its full
     /// server lists what the node executes (#2617). A client-only session
     /// keeps it as a local declaration.
     pub fn with_services(mut self, services: &[ServiceSupported]) -> Self {
@@ -247,9 +250,10 @@ impl DeviceIdentity {
         entry.build_object()?;
         Ok(entry)
     }
+}
 
-    #[doc(hidden)]
-    pub fn validate_registered_bip_internal(
+impl IdentityRegistration for DeviceIdentity {
+    fn validate_registered_bip(
         &self,
         oid: ObjectIdentifier,
         config: &BipPortConfig,
@@ -267,12 +271,7 @@ impl DeviceIdentity {
         Ok(())
     }
 
-    /// Check the selected B/IPv6 entry against the database's configured
-    /// port: address, UDP port and network number. The VMAC is not compared:
-    /// both are placeholders that publication replaces with the VMAC the
-    /// transport uses, as a B/IP check leaves the derived MAC out.
-    #[doc(hidden)]
-    pub fn validate_registered_bip6_internal(
+    fn validate_registered_bip6(
         &self,
         oid: ObjectIdentifier,
         config: &Bip6PortConfig,
@@ -290,10 +289,7 @@ impl DeviceIdentity {
         Ok(())
     }
 
-    /// Record the started B/IPv6 port's bound address and the VMAC it uses
-    /// in the selected entry.
-    #[doc(hidden)]
-    pub fn publish_registered_bip6_internal(
+    fn publish_registered_bip6(
         &mut self,
         oid: ObjectIdentifier,
         address: core::net::SocketAddrV6,
@@ -313,12 +309,7 @@ impl DeviceIdentity {
         );
     }
 
-    #[doc(hidden)]
-    pub fn publish_registered_bip_internal(
-        &mut self,
-        oid: ObjectIdentifier,
-        address: core::net::SocketAddrV4,
-    ) {
+    fn publish_registered_bip(&mut self, oid: ObjectIdentifier, address: core::net::SocketAddrV4) {
         let entry = self
             .network_ports
             .iter_mut()
@@ -331,7 +322,9 @@ impl DeviceIdentity {
             address.port(),
         );
     }
+}
 
+impl DeviceIdentity {
     /// Device instance number.
     pub fn instance(&self) -> u32 {
         self.instance
@@ -379,6 +372,16 @@ impl DeviceIdentity {
         {
             return Err(Error::invalid_config(
                 "APDU_Segment_Timeout must be positive when segmentation is supported",
+            ));
+        }
+        // Table 12-13 footnote 21: the Device of a device with a BACnet/SC
+        // port has a Device_UUID, the one its link connects with (#2852).
+        if self.device_uuid == [0; 16]
+            && self.network_ports.iter().any(NetworkPortEntry::is_sc_port)
+        {
+            return Err(Error::invalid_config(
+                "a device with a BACnet/SC port needs a Device_UUID: give the identity the \
+                 link's device UUID (with_device_uuid)",
             ));
         }
         Ok(())
@@ -460,6 +463,16 @@ impl DeviceIdentity {
         {
             return Err(Error::invalid_config(
                 "selected Device APDU_Segment_Timeout must match identity",
+            ));
+        }
+        // An identity with a BACnet/SC port names the UUID its link connects
+        // with, which the Device states (#2852).
+        if self.network_ports.iter().any(NetworkPortEntry::is_sc_port)
+            && device.read_property(P::DEVICE_UUID, None).ok()
+                != Some(PropertyValue::OctetString(self.device_uuid.to_vec()))
+        {
+            return Err(Error::invalid_config(
+                "selected Device PropertyIdentifier::DEVICE_UUID must match identity",
             ));
         }
         Ok(())
@@ -632,3 +645,6 @@ mod identity_tests;
 
 #[cfg(test)]
 mod network_port_tests;
+
+#[cfg(test)]
+mod sc_port_tests;

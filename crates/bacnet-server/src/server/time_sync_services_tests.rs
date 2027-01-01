@@ -373,3 +373,67 @@ async fn the_local_read_and_the_pics_follow_the_policy() {
         }
     }
 }
+
+/// With a clock the Device keeps the date and time, which requires
+/// Local_Date and Local_Time whatever the policy; the zone rows are required
+/// only while the server executes UTCTimeSynchronization (Table 12-13
+/// footnotes 4 and 12, #2959). The PICS and ReadPropertyMultiple REQUIRED
+/// agree.
+#[tokio::test(start_paused = true)]
+async fn the_clock_rows_are_required_as_the_policy_executes() {
+    const DATE_TIME: [PropertyIdentifier; 2] = [
+        PropertyIdentifier::LOCAL_DATE,
+        PropertyIdentifier::LOCAL_TIME,
+    ];
+    const ZONE: [PropertyIdentifier; 2] = [
+        PropertyIdentifier::UTC_OFFSET,
+        PropertyIdentifier::DAYLIGHT_SAVINGS_STATUS,
+    ];
+    for (policy, executes) in [(TimeSyncPolicy::default(), true), (off(), false)] {
+        let lab = lab(policy, true).await;
+        let pics = lab
+            .server
+            .generate_pics(&crate::pics::PicsConfig::default())
+            .await
+            .unwrap();
+        let rows = &pics
+            .supported_object_types
+            .iter()
+            .find(|row| row.object_type == ObjectType::DEVICE)
+            .unwrap()
+            .supported_properties;
+        let optional = |property| {
+            rows.iter()
+                .find(|row| row.property_id == property)
+                .map(|row| row.access.optional)
+        };
+        let mut body = BytesMut::new();
+        ReadPropertyMultipleRequest {
+            list_of_read_access_specs: vec![ReadAccessSpecification {
+                object_identifier: device(),
+                list_of_property_references: vec![PropertyReference {
+                    property_identifier: PropertyIdentifier::REQUIRED,
+                    property_array_index: None,
+                }],
+            }],
+        }
+        .encode(&mut body)
+        .unwrap();
+        let service_ack = ack(&lab, ConfirmedServiceChoice::READ_PROPERTY_MULTIPLE, &body).await;
+        let required: Vec<_> = ReadPropertyMultipleACK::decode(&service_ack)
+            .unwrap()
+            .list_of_read_access_results[0]
+            .list_of_results
+            .iter()
+            .map(|row| row.property_identifier)
+            .collect();
+        for property in DATE_TIME {
+            assert_eq!(optional(property), Some(false), "{property:?}");
+            assert!(required.contains(&property), "{property:?}");
+        }
+        for property in ZONE {
+            assert_eq!(optional(property), Some(!executes), "{property:?}");
+            assert_eq!(required.contains(&property), executes, "{property:?}");
+        }
+    }
+}

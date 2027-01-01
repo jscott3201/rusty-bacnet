@@ -20,7 +20,7 @@ The editor has three more fields, each checked as the command line checks its fl
 
 `peer_chain_limit` is the most certificates the hub may present in the handshake, its own included: 1 to 16, 4 by default. A hub that presents more is refused before any of its certificates is checked, and the doctor names the count and the limit. The connection view shows the limit, the Hub connection view the limit the open connection was made under, and `--sc-peer-chain-limit` overrides it for one run.
 
-The file also takes `hub_name_check` (`"required"` by default, or `"off"`) and `hub_key_pins`, a list of up to 8 `spki-sha256:` pins of the hub's key. Off accepts a hub certificate that does not name the hub URL's host once every other check passes; a pin must then match the hub's key. The preview asks for `y` on "Hub name check off" and, without a pin, on "No key pin", and the connection view shows both settings. `--sc-hub-name-check` and `--sc-hub-key-pin` override them for one run. The [BACnet/SC guide](/rusty-bacnet/connect/bacnet-sc/#check-the-hubs-name-or-pin-its-key) says when to turn the check off and where to take a pin from.
+Two more, **Name check** (`hub_name_check` in the file, `required` by default, or `off`) and **Hub key pins** (`hub_key_pins`, up to 8 `spki-sha256:` pins of the hub's key, separated by commas or spaces in the editor) set how each dial checks the hub. Off accepts a hub certificate that does not name the hub URL's host once every other check passes, and the editor shows a one-line warning under the field; a pin must then match the hub's key. The editor holds the pins to the profile file's rules: a pin that is not `spki-sha256:` and 64 hex digits, one given twice, or a ninth is refused on the error line. On the pins field, Ctrl-F asks for the path of the hub's certificate file (a leading `~/` is the home directory) and Enter adds the pin of its key, computed as `bacnet sc-check` computes it, with a line naming the certificate's subject, so a CA's pin taken by mistake shows; take it from the file the hub serves, never from a dial that was refused. A change to either field, as to any SC setting, needs the profile's first-use authorization and an agent's consent again. The preview asks for `y` on "Hub name check off" and, without a pin, on "No key pin", and the connection view shows both settings. `--sc-hub-name-check` and `--sc-hub-key-pin` override them for one run. The [BACnet/SC guide](/rusty-bacnet/connect/bacnet-sc/#check-the-hubs-name-or-pin-its-key) says when to turn the check off and where to take a pin from.
 
 Flags work too: `bacnet --sc --sc-url wss://hub:443 --sc-ca ca.pem --sc-cert me.pem --sc-key me.key tui`. Add `--sc-failover-url wss://hub2:443` for a failover hub, or `--sc-reconnect` to reconnect to the one hub; without either, a flags-only session doesn't reconnect. `--sc-connect-timeout` sets the connect timeout in milliseconds. The same flags override a profile's settings.
 
@@ -43,10 +43,10 @@ An expired or not-yet-valid operational certificate, or a key that doesn't match
 
 - **Hub connector**, top left: the state and the hub in use (primary or failover), the hub's URL, the latest reconnect attempt and its backoff, and how long ago the hub was last heard, with the latest heartbeat round trip.
 - **VMAC and UUID**, top right: this node's VMAC, the profile's device UUID, the hub's VMAC, and any duplicate-VMAC refusals.
-- **The middle panel**, which Tab and Shift-Tab switch between three views, below.
+- **The middle panel**, which Tab and Shift-Tab switch between four views, below.
 - **Events**, at the bottom: connects, losses, reconnect attempts, failover and the primary's return, starting with the first connect. They also go to the log pane, and the status bar names the hub in use.
 
-Each pane takes the height its content needs, and Events gets what is left. A pane that still runs out of room ends with a `+N more` line. At 80 columns long values such as the device UUID wrap rather than being cut. From 160 columns, My credentials sits beside the hub connection or the doctor, and Tab still steps through all three.
+Each pane takes the height its content needs, and Events gets what is left. A pane that still runs out of room ends with a `+N more` line. At 80 columns long values such as the device UUID wrap rather than being cut. From 160 columns, My credentials sits beside the hub connection, the doctor or the port rows, and Tab still steps through all four.
 
 ### Hub connection
 
@@ -64,11 +64,15 @@ When a dial fails, the doctor opens by itself, marks the phase that failed, and 
 
 The doctor also recognises a key exchange refused under the session's key-exchange policy, and a peer refused under its authentication policy. Each hint names the policy, or both policies, and what to check, and never suggests a lower policy, because a station on the network path can cause that failure. A hub chain too long for the TLS library to take in one handshake message, which ML-DSA-87 certificates reach at about eight, gets its own hint.
 
-For a hub certificate for another host, the hint says every other check passed and that the error's detail lists the names the certificate carries, and, where site policy allows turning the hub name check off, to pin the hub's key taken from its certificate file. A hub key that matches no pin gets its own hint, naming the key the hub presented.
+For a hub certificate for another host, the hint says every other check passed and, where site policy allows turning the hub name check off, to pin the hub's key taken from its certificate file. A Names line under it lists the DNS names and IP addresses the certificate carries, as the hub presented them and not verified: at most 8, with a count of the rest, each name cut at 64 characters and in double quotes, with every character outside printable ASCII escaped, so a look-alike letter from another script shows as its code point. The error's own text names the host dialled and lists the first 3 of those names the same way, with a count of the rest. `bacnet sc-check --connect` prints the same line. A hub key that matches no pin gets its own hint, naming the key the hub presented.
 
 ![The connection doctor after a failed dial: TLS failed because the hub's CA is not trusted.](../../../assets/tui/sc-doctor-failure.webp)
 
 In this example the profile's CA file is from another site, so the hub's certificate is from an untrusted CA. The fix is to point the profile at this site's CA, or to have the hub serve a certificate from it.
+
+### Port rows
+
+This node's record of its connection to each hub, primary and failover, as its Network Port serves SC_Primary_Hub_Connection_Status and SC_Failover_Hub_Connection_Status, and as `bacnet read` shows them: the connection's state (`not-connected`, `connected`, `disconnected-with-errors` or `failed-to-connect`), when it connected and disconnected, and the BACnet error and its details for one that ended badly. The details are quoted, with any control character shown as its code. The screen lends the link a UTC clock to date the records, so the times are in UTC.
 
 ### My credentials
 

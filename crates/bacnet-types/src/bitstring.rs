@@ -614,6 +614,16 @@ mod tests {
     }
 
     #[test]
+    fn object_types_past_the_enumeration_are_never_supported() {
+        // Every bit an object type can have, and more octets than hold them.
+        let every = ObjectTypesSupported::from_bacnet(&[0xFF; 130]);
+        assert_eq!(every.iter().count(), 1024);
+        assert!(every.contains(ObjectType::from_raw(1023)));
+        assert!(!every.contains(ObjectType::from_raw(1024)));
+        assert!(!every.contains(ObjectType::from_raw(u32::MAX)));
+    }
+
+    #[test]
     fn resolved_value_holds_names_not_bytes() {
         // The whole point: the decoded value contains named variants, and even
         // its Debug shows names rather than the raw wire bytes.

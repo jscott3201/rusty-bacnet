@@ -58,11 +58,11 @@ async fn hub_stop_drains_every_accepted_phase_and_registry() {
     for attempt in 1..=ATTEMPTS {
         let mut hub = CountedHub::start(&tls, ScHubHandshakeTimeouts::default()).await;
         let mut tls_pending = connect_loopback(hub.address).await;
-        until(|| hub.active.load(Ordering::Acquire) == 1).await;
+        until!(|| hub.active.load(Ordering::Acquire) == 1).await;
         let mut upgrade_pending = tls.connect_tls(connect_loopback(hub.address).await).await;
         let mut connect_pending = tls.websocket(hub.address).await;
         let mut established = registered(&tls, &hub, 0x42).await;
-        until(|| hub.active.load(Ordering::Acquire) == 4).await;
+        until!(|| hub.active.load(Ordering::Acquire) == 4).await;
         assert_eq!(hub.clients.lock().await.len(), 1);
         let socket = Arc::downgrade(&hub.clients.lock().await.get(&[0x42; 6]).unwrap().sink);
 
@@ -134,7 +134,7 @@ async fn drop_requests_eventual_cleanup_on_live_runtime() {
         let clients = hub.clients.clone();
         let tasks = hub.hub.tasks.clone();
         drop(hub);
-        until(|| active.load(Ordering::Acquire) == 0).await;
+        until!(|| active.load(Ordering::Acquire) == 0).await;
         poll_io(async {
             while !clients.lock().await.is_empty() {
                 tokio::task::yield_now().await;
@@ -165,7 +165,7 @@ async fn stop_and_drop_before_supervisor_first_poll_are_sticky() {
                 hub.stop().await;
             }
             drop(hub);
-            until(|| task.is_finished()).await;
+            until!(|| task.is_finished()).await;
             if rebind(address, attempt).await.is_none() {
                 continue 'run;
             }
@@ -180,10 +180,10 @@ async fn supervisor_reaps_completed_connections_while_running() {
     let mut hub = CountedHub::start(&tls, ScHubHandshakeTimeouts::default()).await;
     for _ in 0..40 {
         let peer = connect_loopback(hub.address).await;
-        until(|| hub.active.load(Ordering::Acquire) == 1).await;
+        until!(|| hub.active.load(Ordering::Acquire) == 1).await;
         drop(peer);
-        until(|| hub.active.load(Ordering::Acquire) == 0).await;
-        until(|| hub.hub.tasks.len() == 1).await; // only the live heartbeat worker
+        until!(|| hub.active.load(Ordering::Acquire) == 0).await;
+        until!(|| hub.hub.tasks.len() == 1).await; // only the live heartbeat worker
     }
     hub.hub.stop().await;
     assert_eq!(hub.hub.tasks.len(), 0);

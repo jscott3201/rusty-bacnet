@@ -366,7 +366,7 @@ impl AtomicReadFileAck {
             || tag.number != tags::app_tag::BOOLEAN
             || tag.is_opening
             || tag.is_closing
-            || data[offset] & 0x07 > 1
+            || data.get(offset).is_none_or(|octet| octet & 0x07 > 1)
         {
             return Err(Error::decoding(
                 offset,

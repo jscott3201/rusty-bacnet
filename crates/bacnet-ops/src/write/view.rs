@@ -1,11 +1,11 @@
 //! What the write calls return: [`Written`], [`PriorityView`] and
 //! [`WritePreview`].
 
-use bacnet_types::enums::{ErrorClass, ErrorCode, PropertyIdentifier};
+use bacnet_encoding::primitives::decode_application_value;
+use bacnet_types::enums::{ErrorClass, ErrorCode, ObjectType, PropertyIdentifier};
 use bacnet_types::error::{DecodingKind, Error};
 use bacnet_types::primitives::ObjectIdentifier;
 
-use super::command::elements;
 use super::{Commandability, Effect, Occupancy, Priority, WriteDenied};
 use crate::device::DeviceAddress;
 use crate::error::OpsError;
@@ -197,3 +197,29 @@ pub struct WritePreview {
     /// and send nothing.
     pub denied: Option<WriteDenied>,
 }
+
+/// Whether an object of `object_type` keeps its commands in a
+/// Priority_Array beside its Present_Value: every type whose Present_Value
+/// may be commandable except a Channel, which passes them on.
+pub(crate) fn keeps_priorities(object_type: ObjectType) -> bool {
+    object_type != ObjectType::CHANNEL
+        && Commandability::of(object_type, PropertyIdentifier::PRESENT_VALUE)
+            != Commandability::Never
+}
+
+/// The octets of each value in `data`, in order: a Priority_Array's slots
+/// as the device sent them. `None` when any part doesn't decode.
+pub(crate) fn elements(data: &[u8]) -> Option<Vec<&[u8]>> {
+    let mut offset = 0;
+    let mut elements = Vec::new();
+    while offset < data.len() {
+        let (_, next) = decode_application_value(data, offset).ok()?;
+        elements.push(&data[offset..next]);
+        offset = next;
+    }
+    Some(elements)
+}
+
+#[cfg(test)]
+#[path = "view_tests.rs"]
+mod tests;

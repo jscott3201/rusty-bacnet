@@ -137,7 +137,7 @@ impl PyScEvent {
 
     /// For a `"tls"` cause that is this end refusing the hub's certificate
     /// chain for its length (#2889): a dict with `presented`, the leaf
-    /// included, and `limit`, this end's `sc_peer_chain_limit`. None for
+    /// included, and `limit`, this end's `peer_chain_limit`. None for
     /// every other cause.
     #[getter]
     fn peer_chain_refusal(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
@@ -331,8 +331,7 @@ impl PyScLinkStatus {
 
 /// The event receiver an SC owner subscribed before its transport started,
 /// so it holds the first `connected` (#1908), kept for the first
-/// `connection_events()` call. `BACnetClient` and `ScEndpoint` share it
-/// (#1946). A leaf lock: never held across an await.
+/// `connection_events()` call. A leaf lock: never held across an await.
 #[derive(Default)]
 pub(crate) struct FirstScEvents(StdMutex<Option<broadcast::Receiver<ScEvent>>>);
 

@@ -9,21 +9,27 @@ use crate::database::ObjectDatabase;
 use crate::event::EventTransition;
 
 /// Strict Notification Class values needed by GetEnrollmentSummary.
-#[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EnrollmentSummaryClassProjection {
+    /// The class's Priority for the transition asked about.
     pub priority: u8,
+    /// Whether the class's Recipient_List holds the recipient and process
+    /// the request's enrollment filter names; `true` with no filter.
     pub enrollment_member: bool,
 }
 
 /// Failure to produce an exact Notification Class summary projection.
-#[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnrollmentSummaryClassProjectionError {
+    /// No Notification Class object has the instance named.
     NotificationClassMissing,
+    /// The class's Priority couldn't be read.
     PriorityUnreadable,
+    /// The class's Priority isn't three Unsigned8 values.
     PriorityMalformed,
+    /// The class's Recipient_List couldn't be read.
     RecipientListUnreadable,
+    /// The class's Recipient_List doesn't decode.
     RecipientListMalformed,
 }
 
@@ -47,8 +53,7 @@ impl fmt::Display for EnrollmentSummaryClassProjectionError {
 /// own `Notification_Class` property is unrelated to that identity and is not
 /// read. Recipient membership intentionally ignores delivery-time eligibility,
 /// transition bits, and confirmed mode.
-#[doc(hidden)]
-pub fn resolve_enrollment_summary_class_internal(
+pub fn resolve_enrollment_summary_class(
     db: &ObjectDatabase,
     notification_class: u32,
     transition: EventTransition,

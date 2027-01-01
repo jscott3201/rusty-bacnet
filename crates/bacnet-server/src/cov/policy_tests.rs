@@ -1,4 +1,5 @@
-//! `CovPolicy::validate` and where the server applies it (#1100).
+//! `CovPolicy::validate` and where the server applies it (#1100), and the
+//! totals the server keeps of what the core counts (#2999).
 use super::*;
 use bacnet_encoding::npdu::NpduAddress;
 use bacnet_objects::database::ObjectDatabase;
@@ -223,4 +224,39 @@ async fn invalid_cov_policy_fails_start_before_transport() {
             "{error:?}"
         );
     }
+}
+
+/// The core counts in `u32`s that the server drains into `u64` totals, so a
+/// total passes `u32::MAX`; the live subscriptions are the last number
+/// given, not a sum.
+#[test]
+fn the_servers_totals_pass_the_cores_maximum() {
+    let counts = bacnet_device_core::cov::CovCounters {
+        subscriptions_created: u32::MAX,
+        subscriptions_rejected_quota: u32::MAX,
+        subscriptions_rejected_capacity: u32::MAX,
+        subscriptions_rejected_indefinite: u32::MAX,
+        subscriptions_cancelled: u32::MAX,
+        subscriptions_purged: u32::MAX,
+        notifications_throttled_fanout: u32::MAX,
+        ..Default::default()
+    };
+    let counters = AtomicCovCounters::default();
+    counters.add(&counts, 5);
+    counters.add(&counts, 3);
+    let twice = 2 * u64::from(u32::MAX);
+    assert_eq!(
+        counters.snapshot(),
+        CovCounters {
+            subscriptions_active: 3,
+            subscriptions_created: twice,
+            subscriptions_rejected_quota: twice,
+            subscriptions_rejected_capacity: twice,
+            subscriptions_rejected_indefinite: twice,
+            subscriptions_cancelled: twice,
+            subscriptions_purged: twice,
+            notifications_throttled_fanout: twice,
+            ..CovCounters::default()
+        }
+    );
 }

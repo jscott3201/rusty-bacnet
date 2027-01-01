@@ -326,7 +326,7 @@ async fn read_identifier<T: TransportPort + 'static>(
     };
     let invoke_id = operation.invoke_id();
     let apdu = confirmed_request(READ_PROPERTY, invoke_id, handles.max_apdu, parameters);
-    route.record_next_hop(&operation);
+    route.record_next_hop(&handles.network, &operation);
     let (network, apdu) = (&*handles.network, &apdu);
     let ended = run_attempts(
         operation,

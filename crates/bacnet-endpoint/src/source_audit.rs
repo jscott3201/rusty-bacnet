@@ -1,24 +1,19 @@
-//! Session-private source Audit ownership. No discovery cache or persistent outbox.
+//! Node-private source Audit ownership. No discovery cache or persistent outbox.
+use bacnet_objects::host::AuditStatusUpdates;
 use bacnet_objects::property_metadata::has_property;
 use std::net::Ipv4Addr;
 use std::sync::{Arc, Weak};
 
-use bacnet_endpoint_core::endpoint_ingress::{EndpointApduDestination, EndpointEgress};
-use bacnet_objects::audit::AuditReporterStatus;
+use bacnet_endpoint_core::host::{EndpointApduDestination, EndpointEgress};
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::traits::BACnetObject;
-use bacnet_server::server::{
-    __endpoint_AuditFailureContext as AuditFailureContext,
-    __endpoint_AuditFailureQueue as AuditFailureQueue,
-    __endpoint_AuditFailureTicket as AuditFailureTicket,
-    __endpoint_NotificationTransactions as NotificationTransactions,
+use bacnet_server::host::{
+    AuditFailureContext, AuditFailureQueue, AuditFailureTicket, NotificationTransactions,
 };
 use bacnet_transport::bvll::decode_bip_mac;
 use bacnet_types::MacAddr;
 use bacnet_types::bitstring::AuditOperationFlags;
-use bacnet_types::constructed::{
-    AuditPropertyReference, BACnetAddress, BACnetAuditNotification, BACnetRecipient,
-};
+use bacnet_types::constructed::{BACnetAddress, BACnetAuditNotification, BACnetRecipient};
 use bacnet_types::enums::{AuditLevel, AuditOperation, ObjectType, PropertyIdentifier};
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier, PropertyValue};
@@ -28,8 +23,10 @@ use tokio::sync::{RwLock, oneshot};
 pub(crate) mod recipient;
 #[path = "source_routers.rs"]
 pub(crate) mod routers;
-use bacnet_objects::database::AuditOwnership;
-use bacnet_objects::device::AuditRecipientChangeSink;
+use bacnet_objects::host::{
+    AuditOwnership, AuditProtection, AuditRecipientChangeSink, AuditReporterState,
+    AuditReporterStatus, DeviceRuntime, EventNumbers,
+};
 use recipient::{SourceRecipient, SourceRoutes};
 use routers::{SourceRoute, SourceRouters};
 
@@ -46,9 +43,9 @@ pub(crate) mod slots;
 pub(crate) use seated::SeatAuditor;
 
 pub(crate) struct SourceAudit {
-    /// Released off the runtime by whichever caller, worker or session
+    /// Released off the runtime by whichever caller, worker or node
     /// drops the source last (#1561).
-    db: bacnet_server::caller_waits::HeldDatabase,
+    db: bacnet_server::host::caller_waits::HeldDatabase,
     selected: ObjectIdentifier,
     device: ObjectIdentifier,
     runtime: Weak<SourceRecipient>,
@@ -86,10 +83,10 @@ impl SourceAudit {
             .get(&selected)
             .and_then(|object| object.audit_reporter())
             .expect("preflight Reporter")
-            .status_internal();
+            .status();
         let initial = database
             .get_mut(&device)
-            .and_then(|object| object.device_authority_internal())
+            .and_then(|object| object.device_authority())
             .and_then(|authority| authority.provisioned_audit_recipient().cloned())
             .expect("preflight recipient");
         routes.validate_initial(&initial)?;
@@ -108,14 +105,14 @@ impl SourceAudit {
             status,
             routes,
             owner: AuditOwnership::for_source(device, selected),
-            sequence: database.event_sequence_internal(),
+            sequence: database.event_sequence(),
             egress: egress.clone(),
             notifications: Arc::downgrade(notifications),
             max_apdu,
             failures: Arc::clone(&failures),
         });
         let source = Arc::new(Self {
-            db: bacnet_server::caller_waits::HeldDatabase::new(Arc::clone(&db)),
+            db: bacnet_server::host::caller_waits::HeldDatabase::new(Arc::clone(&db)),
             selected,
             device,
             runtime: Arc::downgrade(&runtime),
@@ -131,7 +128,7 @@ impl SourceAudit {
         });
         let claimed = database.protocol_revision();
         let installed = database.with_object_adapter(&selected, |slot| {
-            crate::session::source_reporter::install(slot, &runtime.owner, claimed)
+            crate::node::source_reporter::install(slot, &runtime.owner, claimed)
         });
         match installed {
             Ok(installed) => installed.expect("preflight Reporter")?,
@@ -147,10 +144,10 @@ impl SourceAudit {
         database
             .get_mut(&device)
             .unwrap()
-            .device_authority_internal()
+            .device_authority()
             .unwrap()
             .install_audit_recipient(&sink)?;
-        database.protect_audit_internal(&runtime.owner)?;
+        database.protect_audit(&runtime.owner)?;
         notifications.set_audit_owner(&runtime.owner);
         Ok((source, runtime))
     }
@@ -160,7 +157,7 @@ impl SourceAudit {
         self.slots.available()
     }
 
-    /// Whether a stop or drop of the session has sealed admission.
+    /// Whether a stop or drop of the node has sealed admission.
     #[cfg(test)]
     pub(crate) fn sealed(&self) -> bool {
         self.slots.is_closed()
@@ -211,10 +208,10 @@ impl SourceAudit {
     /// #1837): this device is the source and the record has no invoke ID.
     ///
     /// Clause 19.6.2 casts this Reporter as the source-side one; sending
-    /// these target-side records through it, the session's only Reporter,
+    /// these target-side records through it, the node's only Reporter,
     /// is a local choice.
     ///
-    /// The session's one Reporter filters it by its Audit_Level and
+    /// The node's one Reporter filters it by its Audit_Level and
     /// Auditable_Operations. The record names this Device as its target and
     /// no object, property or value, carries the target timestamp, and has
     /// no Result: only an operation carried out is reported. It goes to the
@@ -224,7 +221,7 @@ impl SourceAudit {
         self: &Arc<Self>,
         db: &mut ObjectDatabase,
         operation: AuditOperation,
-        source: Option<&bacnet_objects::device::AuditWriteSource>,
+        source: Option<&bacnet_objects::host::AuditWriteSource>,
     ) {
         if self.slots.is_closed() {
             return;
@@ -259,8 +256,8 @@ impl SourceAudit {
         if level == AuditLevel::NONE || !operations.contains(operation) {
             return;
         }
-        let status = reporter.status_internal();
-        let confirmed = reporter.confirmed_internal();
+        let status = reporter.status();
+        let confirmed = reporter.confirmed();
         let route = runtime
             .recipient_route(db)
             .filter(|route| route.serves(confirmed));

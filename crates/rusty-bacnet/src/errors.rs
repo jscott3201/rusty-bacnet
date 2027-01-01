@@ -44,7 +44,7 @@ static TRANSPORT_ERROR: PyOnceLock<Py<PyType>> = PyOnceLock::new();
 /// used when the error did not come from the operating system. The module
 /// resolves each name to this platform's value (Windows reports the Winsock
 /// codes), so `e.errno == errno.EADDRINUSE` holds everywhere.
-const KIND_ERRNO_NAMES: [(std::io::ErrorKind, &str); 15] = [
+const KIND_ERRNO_NAMES: [(std::io::ErrorKind, &str); 17] = [
     (std::io::ErrorKind::AddrInUse, "EADDRINUSE"),
     (std::io::ErrorKind::AddrNotAvailable, "EADDRNOTAVAIL"),
     (std::io::ErrorKind::ConnectionRefused, "ECONNREFUSED"),
@@ -60,6 +60,8 @@ const KIND_ERRNO_NAMES: [(std::io::ErrorKind, &str); 15] = [
     (std::io::ErrorKind::Interrupted, "EINTR"),
     (std::io::ErrorKind::InvalidInput, "EINVAL"),
     (std::io::ErrorKind::HostUnreachable, "EHOSTUNREACH"),
+    (std::io::ErrorKind::NetworkUnreachable, "ENETUNREACH"),
+    (std::io::ErrorKind::NetworkDown, "ENETDOWN"),
 ];
 
 /// The `BacnetProtocolError` attributes a structured Clause 21 error body
@@ -186,8 +188,10 @@ pub fn to_py_err(err: Error) -> PyErr {
         // A router on the way refused a routed request at the network
         // layer (#2724): its reason octet, the network it named, the router
         // in the link's own address form, and whether the device can have
-        // received the request (False after one frame, None once a retry
-        // or a segment went first).
+        // received the request (False when the reject was for its one
+        // frame, None once a retry or a segment went first, or while it may
+        // have been for an earlier request, #3240, or another frame of the
+        // client's, #3244).
         Error::NetworkRejected(reject) => {
             let py_err = BacnetNetworkRejectError::new_err(reject.to_string());
             let _ = crate::py_async::attach(|py| {
@@ -224,11 +228,15 @@ pub fn to_py_err(err: Error) -> PyErr {
         // done; `state` names which.
         Error::State(state, _) => state::state_error(err.to_string(), state),
         // The request ended before an answer because the client or its
-        // link stopped under it: its own stop(), the endpoint's close
+        // link stopped under it: its own stop(), its node's close
         // (#2617), or the link stopping or losing its connection after the
         // request went out (#1833). The error's own text says whether it
         // went out, so a write's caller learns it may have been applied.
         Error::RequestCutOff { .. } => BacnetError::new_err(err.to_string()),
+        // The client's receive side ended by itself (#3160): no answer can
+        // come until the link is opened again. The text says so, and
+        // whether the request went out.
+        Error::ReceiveEnded { .. } => BacnetError::new_err(err.to_string()),
         _ => BacnetError::new_err(err.to_string()),
     }
 }
@@ -269,9 +277,10 @@ pub(crate) fn bvlc_exchange_err(err: BvlcExchangeError) -> PyErr {
 
 /// What `routing_table()` raises: silence is `BacnetTimeoutError`, a router's
 /// Reject-Message-To-Network is `BacnetNetworkRejectError` with its `reason`
-/// octet and `network` (its `router` stays `None`), and a failure to send is
-/// what [`to_py_err`] makes of it. A refusal and silence never share a class
-/// (#2612).
+/// octet and `network` (its `router` stays `None`), a stop is
+/// `BacnetStateError` with state "closed", a receive side that ended by
+/// itself `BacnetError`, and a failure to send is what [`to_py_err`] makes
+/// of it. A refusal and silence never share a class (#2612).
 pub(crate) fn routing_table_err(err: bacnet_client::client::RoutingTableError) -> PyErr {
     use bacnet_client::client::RoutingTableError;
     match err {
@@ -288,13 +297,16 @@ pub(crate) fn routing_table_err(err: bacnet_client::client::RoutingTableError) -
             py_err
         }
         RoutingTableError::InvalidArgument(why) => pyo3::exceptions::PyValueError::new_err(why),
-        // The client's dispatch ended: its stop, its link closing or its
-        // endpoint's node stopping, before or during the query (#2819). A
+        // The client's dispatch ended at a stop: the client's, its link's
+        // or its node's, before or during the query (#2819). A
         // routing-table query changes nothing at the router.
         RoutingTableError::ClientStopped => lifecycle_error(
             bacnet_types::error::Lifecycle::Closed,
             "client stopped during routing_table()",
         ),
+        // The receive side ended by itself, as its link failing ends it
+        // (#3173): raised as a request's `ReceiveEnded` is.
+        RoutingTableError::ReceiveEnded { .. } => BacnetError::new_err(err.to_string()),
         RoutingTableError::Send(error) => to_py_err(error),
         other => BacnetError::new_err(other.to_string()),
     }
@@ -687,7 +699,7 @@ mod tests {
     }
 
     /// A request refused before it went out because it needs segments the
-    /// endpoint doesn't send, or the device can't take, raises the base
+    /// client doesn't send, or the device can't take, raises the base
     /// exception with the refusal's text, as a send too long does (#2617).
     #[test]
     fn a_segmentation_refusal_uses_the_existing_base_exception() {

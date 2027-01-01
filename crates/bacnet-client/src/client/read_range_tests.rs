@@ -71,7 +71,7 @@ fn request() -> ReadRangeRequest {
 
 #[tokio::test]
 async fn strict_refuses_a_zero_first_sequence_page_with_the_rule_it_broke() {
-    let (mut client, device) = client_with_device(|_, _| Ok(wrapped_page())).await;
+    let (client, device) = client_with_device(|_, _| Ok(wrapped_page())).await;
     let request = request();
     let error = client
         .read_range(
@@ -101,7 +101,7 @@ async fn strict_refuses_a_zero_first_sequence_page_with_the_rule_it_broke() {
 
 #[tokio::test]
 async fn lenient_keeps_the_page_and_names_the_rule_in_one_request() {
-    let (mut client, device) = client_with_device(|_, _| Ok(wrapped_page())).await;
+    let (client, device) = client_with_device(|_, _| Ok(wrapped_page())).await;
     let reply = client
         .read_range_with(&DEVICE_MAC, &request(), ReadRangeValidation::Lenient)
         .await
@@ -118,7 +118,7 @@ async fn lenient_keeps_the_page_and_names_the_rule_in_one_request() {
 
 #[tokio::test]
 async fn lenient_still_refuses_an_answer_that_does_not_decode() {
-    let (mut client, _device) = client_with_device(|_, _| Ok(vec![0x0C, 0x00])).await;
+    let (client, _device) = client_with_device(|_, _| Ok(vec![0x0C, 0x00])).await;
     let error = client
         .read_range_with(&DEVICE_MAC, &request(), ReadRangeValidation::Lenient)
         .await

@@ -7,10 +7,12 @@ use bacnet_encoding::constructed::{
     encode_device_object_property_reference, encode_lighting_command,
 };
 use bacnet_types::constructed::BACnetLightingCommand;
-use bacnet_types::enums::{LightingOperation, ObjectType as T, PropertyIdentifier as P};
+use bacnet_types::enums::{
+    LightingOperation, NetworkPortCommand, ObjectType as T, PropertyIdentifier as P,
+};
 use bacnet_types::primitives::{Date, PropertyValue, Time};
 
-use crate::write_clocks::DATE;
+use crate::write_clocks::{DATE, extra_candidates};
 use crate::write_values::{av_present_value, encoded};
 
 /// One write of a scenario, or of the targeted pass.
@@ -72,6 +74,11 @@ impl Step {
             ..self
         }
     }
+}
+
+/// A write of `command` to a Network Port's Command.
+fn command(command: NetworkPortCommand) -> Step {
+    Step::new(P::COMMAND, PropertyValue::Enumerated(command.to_raw()))
 }
 
 fn boolean(value: bool) -> PropertyValue {
@@ -274,6 +281,25 @@ pub fn SCENARIOS() -> Vec<Scenario> {
                     P::EXECUTION_DELAY,
                     PropertyValue::List(vec![PropertyValue::Unsigned(5)]),
                 ),
+            ],
+        },
+        Scenario {
+            name: "a validation leaves its verdict, and a discard drops what waits",
+            object_type: T::NETWORK_PORT,
+            steps: vec![
+                Step::new(
+                    P::BBMD_BROADCAST_DISTRIBUTION_TABLE,
+                    extra_candidates(T::NETWORK_PORT, P::BBMD_BROADCAST_DISTRIBUTION_TABLE)
+                        .remove(0)
+                        .1,
+                ),
+                Step::new(P::BBMD_ACCEPT_FD_REGISTRATIONS, boolean(true)),
+                Step::new(
+                    P::BACNET_IP_MULTICAST_ADDRESS,
+                    PropertyValue::OctetString(vec![239, 255, 0, 2]),
+                ),
+                command(NetworkPortCommand::VALIDATE_CHANGES),
+                command(NetworkPortCommand::DISCARD_CHANGES),
             ],
         },
     ]);

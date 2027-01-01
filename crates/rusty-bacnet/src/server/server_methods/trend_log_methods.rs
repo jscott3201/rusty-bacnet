@@ -1,7 +1,7 @@
 //! Trend Log (#1480) and Trend Log Multiple (#1235) registration with the
 //! configuration the server's poller acts on.
 use super::super::*;
-use bacnet_objects::log_persistence::FileLogPersistence;
+use bacnet_objects::log_persistence::{FileLogStorage, LockPolicy};
 use bacnet_types::constructed::BACnetDeviceObjectPropertyReference;
 use bacnet_types::enums::LoggingType;
 use bacnet_types::error::Error;
@@ -28,8 +28,8 @@ impl BACnetServer {
     /// `add_trend_log_multiple`. `"polled"` with `log_interval=0` raises
     /// ValueError: the Clause 12.25.9 switch would make that a COV log.
     /// `log_interval=0` alone leaves the new log polled and idle.
-    /// `storage_path` (a `str`) keeps the log in `<storage_path>.slot0` and
-    /// `.slot1`, as on `add_trend_log_multiple`. A Client_COV_Increment or
+    /// `storage_path` (a `str`) keeps the log in files beside that path,
+    /// as on `add_trend_log_multiple`. A Client_COV_Increment or
     /// COV_Resubscription_Interval written over the network is saved too
     /// (#1952), refused if it can't be, and wins over `client_cov_increment`
     /// and `cov_resubscription_interval` at the next start;
@@ -134,9 +134,11 @@ impl BACnetServer {
     /// record; `write_property_local` writes it from the application.
     /// `total_record_count` seeds Total_Record_Count: the first record is
     /// numbered one past it, going from 2^32 - 1 on to 1 (#1537).
-    /// `storage_path` (a `str`) keeps the log in `<storage_path>.slot0` and
-    /// `.slot1` (#1541): it commits every 100 records or, while it changes,
-    /// once a minute, and once more at `stop()`. A log reopened from those
+    /// `storage_path` (a `str`) keeps the log in `<storage_path>.slot0`,
+    /// `.slot1`, `.journal` and `.lock` (#1541, #2921): each record is
+    /// appended to the journal, which is synchronized every 100 records
+    /// or, while the log changes, once a minute, and once more at
+    /// `stop()`. One process opens a log at a time. A log reopened from those
     /// files keeps its saved records, Total_Record_Count, BUFFER_READY
     /// counts, Notification_Threshold and the settings a peer can write,
     /// the reporting settings a write set among them (#1952), ignoring the
@@ -144,8 +146,10 @@ impl BACnetServer {
     /// `clear_written_reporting` drops those reporting settings first, as
     /// on `add_trend_log`.
     /// `buffer_size` wins over the saved Buffer_Size; a smaller one keeps the
-    /// newest records. A file that can't be read, or a `buffer_size` past
-    /// what a slot holds, raises BacnetError.
+    /// newest records. Files that can't be read or that another process
+    /// has open, or a `buffer_size` past what a slot holds, raise
+    /// BacnetError. Files 0.16 wrote are upgraded at the first open, and
+    /// 0.16 then refuses them.
     #[pyo3(signature = (
         instance,
         name,
@@ -245,11 +249,11 @@ fn trend_log_multiple(
     settings: TrendLogMultipleSettings,
 ) -> Result<TrendLogMultipleObject, Error> {
     let mut log = match storage_path {
-        Some(path) => TrendLogMultipleObject::with_persistence(
+        Some(path) => TrendLogMultipleObject::with_storage(
             instance,
             name,
             buffer_size,
-            Arc::new(FileLogPersistence::new(path)?),
+            Arc::new(FileLogStorage::new(path, LockPolicy::WarnIfUnsupported)?),
         )?,
         None => TrendLogMultipleObject::new(instance, name, buffer_size)?,
     };
@@ -316,11 +320,11 @@ fn trend_log(
     settings: TrendLogSettings,
 ) -> Result<TrendLogObject, Error> {
     let mut log = match storage_path {
-        Some(path) => TrendLogObject::with_persistence(
+        Some(path) => TrendLogObject::with_storage(
             instance,
             name,
             buffer_size,
-            Arc::new(FileLogPersistence::new(path)?),
+            Arc::new(FileLogStorage::new(path, LockPolicy::WarnIfUnsupported)?),
         )?,
         None => TrendLogObject::new(instance, name, buffer_size)?,
     };

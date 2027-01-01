@@ -4,19 +4,20 @@
 //! save. The octets are the format's, from its codec in [`crate::snapshot`].
 
 use crate::prelude::*;
-use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Read, Write};
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
+use bacnet_types::durable;
 use bacnet_types::error::{Error, Refusal};
 
-use super::sync_parent_dir;
+use super::log_directory_sync;
 
 /// Test support, not a stable API: the octets a file backend keeps in
 /// memory instead of on disk, so a fuzz target restores without the file
 /// system (#2233). Clones share the octets.
 ///
-/// Hand it to a backend's hidden `in_memory` constructor. A two-slot backend
+/// Hand it to a backend's `in_memory` constructor. A two-slot backend
 /// (the logs' and the Audit Log's) keeps its slots in entries 0 and 1, a
 /// one-file backend its file in entry 0; `None` is a missing file. Each
 /// backend reads and writes the entries where it would read and write its
@@ -24,7 +25,6 @@ use super::sync_parent_dir;
 /// them; only the file system calls are left out (open, read, write,
 /// synchronize, rename).
 #[cfg(feature = "test-support")]
-#[doc(hidden)]
 #[derive(Clone, Debug, Default)]
 pub struct MemoryFiles(alloc::sync::Arc<std::sync::Mutex<[Option<Vec<u8>>; 2]>>);
 
@@ -102,29 +102,38 @@ impl ObjectFile {
     }
 
     /// The file's octets, header and all, up to one past the size cap, or
-    /// `None` when there is no file.
+    /// `None` when there is no file. A program started again while the one
+    /// before it still saves may read just as that save ends, which on
+    /// Windows still has the file for a moment: the read is tried again for
+    /// that moment ([`durable::read_published`]).
     pub(crate) fn read_octets(&self) -> Result<Option<Vec<u8>>, Error> {
         #[cfg(feature = "test-support")]
         if let Some(memory) = &self.memory {
             return Ok(memory.read(0, (self.max_bytes + 1) as usize));
         }
-        let file = match File::open(&self.path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
+        let read = || {
+            let file = match File::open(&self.path) {
+                Ok(file) => file,
+                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            let mut bytes = Vec::new();
+            file.take(self.max_bytes + 1).read_to_end(&mut bytes)?;
+            Ok(Some(bytes))
         };
-        let mut bytes = Vec::new();
-        file.take(self.max_bytes + 1).read_to_end(&mut bytes)?;
-        Ok(Some(bytes))
+        Ok(durable::read_published(read)?)
     }
 
-    /// Durably replace the file with `bytes`, header and all.
+    /// Durably replace the file with `bytes`, header and all, creating its
+    /// directory if need be.
     ///
-    /// A sibling `.tmp` file is written and synchronized, renamed over the
-    /// old one, and then the directory is synchronized, so a failed save
-    /// leaves the previous file in place and a completed one survives a power
-    /// loss. Once the rename succeeds the save has landed: a directory sync
-    /// that fails is logged, not returned (see [`sync_parent_dir`]).
+    /// The file is published through a synchronized temporary file beside
+    /// it and a rename, and then the directory is synchronized, or on
+    /// Windows the rename is written through to the disk
+    /// ([`durable::publish`]), so a failed save leaves the previous file in
+    /// place and a completed one survives a power loss. Once the rename
+    /// succeeds the save has landed: a directory sync that fails is logged,
+    /// not returned (see [`log_directory_sync`]).
     pub(crate) fn save_octets(&self, bytes: Vec<u8>) -> Result<(), Error> {
         #[cfg(feature = "test-support")]
         if let Some(memory) = &self.memory {
@@ -138,25 +147,14 @@ impl ObjectFile {
         {
             fs::create_dir_all(parent)?;
         }
-        let temporary = self.temporary_path();
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&temporary)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temporary, &self.path)?;
-        // The new state is in place, so the save has landed whatever the
-        // directory sync finds.
-        sync_parent_dir(&self.path);
+        let synced = match durable::publish(&self.path, &bytes, durable::Options::replace()) {
+            Ok(synced) => Ok(synced),
+            // The new state is in place, so the save has landed whatever
+            // the directory sync found.
+            Err(error) if error.in_place() => Err(error.into_io_error()),
+            Err(error) => return Err(error.into_io_error().into()),
+        };
+        log_directory_sync(&self.path, synced);
         Ok(())
-    }
-
-    fn temporary_path(&self) -> PathBuf {
-        let mut temporary = self.path.as_os_str().to_os_string();
-        temporary.push(".tmp");
-        PathBuf::from(temporary)
     }
 }

@@ -5,10 +5,13 @@
 use std::io;
 use std::time::Duration;
 
+use bacnet_types::enums::ErrorCode;
 use bacnet_types::error::Error;
 use rustls::{AlertDescription, CertificateError};
 
+use super::ScSubjectAltName;
 use super::session::Local;
+use crate::peer_text::{bounded, quoted};
 use crate::sc::{
     ScAuthenticationFailure, ScAuthenticationPolicy, ScCertificateRejection, ScConnectError,
     ScHubNameCheck, ScKeyExchangeFailure, ScKeyExchangePolicy, ScTlsAlert, ScTlsFailure, ScTlsSide,
@@ -20,6 +23,27 @@ use crate::sc::{
 pub(crate) fn classify(error: &io::Error) -> Option<ScTlsFailure> {
     let tls = error.get_ref()?.downcast_ref::<rustls::Error>()?;
     Some(from_rustls(tls))
+}
+
+/// The BACnet error code for a TLS handshake this end accepted and that
+/// failed (Annex AB.7.5), for the record a hub or a direct listener keeps
+/// of it (#2852). This end is the TLS server, so a certificate it refused
+/// is the client's: outside its validity, revoked, vouched for by no
+/// configured CA, or otherwise unfit. Anything else, a failure that is not
+/// a TLS one included, is the layer's catch-all.
+pub(crate) fn accepted_code(error: &io::Error) -> ErrorCode {
+    use ScCertificateRejection as R;
+    match classify(error) {
+        Some(ScTlsFailure::PeerCertificate(rejection)) => match rejection {
+            R::Expired { .. } | R::NotYetValid { .. } => ErrorCode::TLS_CLIENT_CERTIFICATE_EXPIRED,
+            R::Revoked => ErrorCode::TLS_CLIENT_CERTIFICATE_REVOKED,
+            R::UnknownIssuer | R::BadSignature | R::KeyNotPinned { .. } => {
+                ErrorCode::TLS_CLIENT_AUTHENTICATION_FAILED
+            }
+            _ => ErrorCode::TLS_CLIENT_CERTIFICATE_ERROR,
+        },
+        _ => ErrorCode::TLS_ERROR,
+    }
 }
 
 /// The reason a failed dial carries, under the policies of `local`, this
@@ -72,37 +96,110 @@ pub(crate) fn classify_dial(
     })
 }
 
+/// The most characters of the TLS library's own text a dial's message
+/// keeps, escapes counted.
+pub(crate) const LIBRARY_CHARS: usize = 512;
+
+/// The most of a refused certificate's names a refused name lists; the
+/// rest are counted.
+const LISTED_NAMES: usize = 3;
+
+/// The most characters of one listed name kept, as the CLI's connection
+/// doctor keeps.
+const NAME_CHARS: usize = 64;
+
 /// The text a failed dial's message gives for `error`, which
 /// [`classify_dial`] sorted as `tls`: a refusal that one of this end's own
 /// settings made is told in this stack's words. `hub_name_check` is the
-/// setting a hub dial ran under, `None` for a direct dial.
+/// setting a hub dial ran under, `None` for a direct dial; `leaf_names`
+/// are the names the peer's first certificate carries, `None` when it was
+/// not seen or not read.
+///
+/// The library's own text can hold what the peer sent, so it is kept
+/// bounded and escaped (#2909). A refused name lists the first of the
+/// certificate's names from `leaf_names`, bounded the same way, in place
+/// of the library's list of every one; the refused chain
+/// ([`ScConnectError::untrusted_peer_info`]) has them all.
 pub(crate) fn dial_detail(
     tls: Option<ScTlsFailure>,
     error: &io::Error,
     hub_name_check: Option<ScHubNameCheck>,
+    leaf_names: Option<&[ScSubjectAltName]>,
 ) -> String {
     use ScCertificateRejection as R;
+    let library = || bounded(error, LIBRARY_CHARS);
     match tls {
-        Some(ScTlsFailure::KeyExchange(failure)) => format!("{failure} ({error})"),
-        Some(ScTlsFailure::Authentication(failure)) => format!("{failure} ({error})"),
+        Some(ScTlsFailure::KeyExchange(failure)) => format!("{failure} ({})", library()),
+        Some(ScTlsFailure::Authentication(failure)) => format!("{failure} ({})", library()),
         // The library prints these errors' inner values raw; the sentence
         // says all they hold.
         Some(ScTlsFailure::PeerCertificate(R::TooManyCertificates { .. })) => {
-            super::chain_limit::refusal(error)
-                .map_or_else(|| error.to_string(), |refused| refused.to_string())
+            super::chain_limit::refusal(error).map_or_else(library, |refused| refused.to_string())
         }
         Some(ScTlsFailure::PeerCertificate(R::KeyNotPinned { .. })) => {
-            super::hub_identity::refusal(error)
-                .map_or_else(|| error.to_string(), |refused| refused.to_string())
+            super::hub_identity::refusal(error).map_or_else(library, |refused| refused.to_string())
         }
-        // The setting that made it (#2855): only a hub dial has one.
-        Some(ScTlsFailure::PeerCertificate(R::NameMismatch))
-            if hub_name_check == Some(ScHubNameCheck::Required) =>
-        {
-            format!("{error} (this node's hub name check is required)")
+        Some(ScTlsFailure::PeerCertificate(R::NameMismatch)) => {
+            let mut refused = not_named(error, hub_name_check.is_some());
+            // The setting that made it (#2855): only a hub dial has one.
+            if hub_name_check == Some(ScHubNameCheck::Required) {
+                refused.push_str(" (this node's hub name check is required)");
+            }
+            if let Some(names) = leaf_names {
+                refused.push_str("; it names ");
+                refused.push_str(&carried(names));
+            }
+            refused
         }
-        _ => error.to_string(),
+        _ => library(),
     }
+}
+
+/// A refused name, told without the library's list of the names the
+/// peer's certificate carries: it gives every one as the peer wrote it.
+/// The name dialled, which this end chose, stays.
+fn not_named(error: &io::Error, hub: bool) -> String {
+    let dialled = match certificate_error(error) {
+        // A DNS name is at most 253 characters, so this never cuts one.
+        Some(CertificateError::NotValidForNameContext { expected, .. }) => {
+            format!(" {}", quoted(&expected.to_str(), 256))
+        }
+        _ => String::new(),
+    };
+    let whose = if hub { "the hub's" } else { "the peer's" };
+    format!(
+        "invalid peer certificate: certificate not valid for name{dialled}; {whose} certificate \
+         does not name the host dialled"
+    )
+}
+
+/// The first [`LISTED_NAMES`] DNS names and IP addresses of `names`, a DNS
+/// name cut at [`NAME_CHARS`] characters, quoted and escaped, and a count
+/// of the rest: the CLI's connection doctor's rules, so the two agree. The
+/// name check reads no URI or email name, so those are left out.
+fn carried(names: &[ScSubjectAltName]) -> String {
+    use ScSubjectAltName as San;
+    let mut checked = names
+        .iter()
+        .filter(|name| matches!(name, San::Dns(_) | San::Ip(_)));
+    let listed: Vec<String> = checked
+        .by_ref()
+        .take(LISTED_NAMES)
+        .filter_map(|name| match name {
+            San::Dns(text) => Some(quoted(text, NAME_CHARS)),
+            San::Ip(address) => Some(address.to_string()),
+            _ => None,
+        })
+        .collect();
+    if listed.is_empty() {
+        return "no DNS name or IP address".to_owned();
+    }
+    let mut text = listed.join(", ");
+    match checked.count() {
+        0 => {}
+        more => text.push_str(&format!(", and {more} more")),
+    }
+    text
 }
 
 /// The certificate error inside a failed handshake's I/O error, when it
@@ -290,6 +387,10 @@ fn alert_of(alert: AlertDescription) -> ScTlsAlert {
         other => ScTlsAlert::Other(u8::from(other)),
     }
 }
+
+#[cfg(test)]
+#[path = "dial_detail_tests.rs"]
+mod dial_detail_tests;
 
 #[cfg(test)]
 mod tests {

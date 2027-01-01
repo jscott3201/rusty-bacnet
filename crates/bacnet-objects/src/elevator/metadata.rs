@@ -6,6 +6,7 @@ use bacnet_types::enums::PropertyIdentifier as P;
 use crate::property_metadata::{
     PropertyConformance::{Optional, RequiredRead},
     PropertyMetadata,
+    PropertyPresenceCondition::LiftGroup,
     PropertyWriteCapability::{Always, ReadOnly, WhenOutOfService},
 };
 
@@ -55,9 +56,12 @@ use crate::property_metadata::{
 // application-owned in service and take simulation writes only while out
 // of service, as items (c) and (d) ask, so they are WhenOutOfService
 // (#1035, #1052). All of those are Table 12-77 O rows.
-// Presence is None throughout: the implementation models no
-// lift-group-conditional, intrinsic-reporting, or paired-text gating on this
-// family, and Car_Load and Car_Load_Units are always served together. The
+// Presence is None throughout but for the Elevator Group's Group_Mode,
+// Landing_Calls and Landing_Call_Control: Table 12-76 footnote 1 admits them
+// only for a group of lifts, and the footnote doesn't settle a mixed group,
+// so they carry LiftGroup and are served while at least one member is a Lift
+// (#2961). The family models no intrinsic-reporting or paired-text gating,
+// and Car_Load and Car_Load_Units are always served together. The
 // trio is not createable at runtime (the `creation` table has no
 // constructor for it) and remains deleteable (delete denies
 // only Device and NetworkPort, so the builtin_deleteable=true default holds);
@@ -75,9 +79,22 @@ const ELEVATOR_GROUP_BASE: &[PropertyMetadata] = &[
     PropertyMetadata::new(P::MACHINE_ROOM_ID, RequiredRead, None, ReadOnly),
     PropertyMetadata::new(P::GROUP_ID, RequiredRead, None, Always),
     PropertyMetadata::new(P::GROUP_MEMBERS, RequiredRead, None, ReadOnly),
-    PropertyMetadata::new(P::GROUP_MODE, Optional, None, Always),
-    PropertyMetadata::new(P::LANDING_CALLS, Optional, None, ReadOnly),
-    PropertyMetadata::new(P::LANDING_CALL_CONTROL, Optional, None, Always),
+    PropertyMetadata::new(P::PROPERTY_LIST, RequiredRead, None, ReadOnly),
+];
+
+/// [`ELEVATOR_GROUP_BASE`] with the three rows of a group of lifts, in table
+/// order before Property_List.
+const ELEVATOR_GROUP_LIFTS: &[PropertyMetadata] = &[
+    PropertyMetadata::new(P::OBJECT_IDENTIFIER, RequiredRead, None, ReadOnly),
+    PropertyMetadata::new(P::OBJECT_NAME, RequiredRead, None, ReadOnly),
+    PropertyMetadata::new(P::DESCRIPTION, Optional, None, Always),
+    PropertyMetadata::new(P::OBJECT_TYPE, RequiredRead, None, ReadOnly),
+    PropertyMetadata::new(P::MACHINE_ROOM_ID, RequiredRead, None, ReadOnly),
+    PropertyMetadata::new(P::GROUP_ID, RequiredRead, None, Always),
+    PropertyMetadata::new(P::GROUP_MEMBERS, RequiredRead, None, ReadOnly),
+    PropertyMetadata::new(P::GROUP_MODE, Optional, Some(LiftGroup), Always),
+    PropertyMetadata::new(P::LANDING_CALLS, Optional, Some(LiftGroup), ReadOnly),
+    PropertyMetadata::new(P::LANDING_CALL_CONTROL, Optional, Some(LiftGroup), Always),
     PropertyMetadata::new(P::PROPERTY_LIST, RequiredRead, None, ReadOnly),
 ];
 
@@ -137,9 +154,13 @@ const LIFT_BASE: &[PropertyMetadata] = &[
 ];
 
 pub(super) fn for_elevator_group_object(
-    _object: &ElevatorGroupObject,
+    object: &ElevatorGroupObject,
 ) -> Cow<'_, [PropertyMetadata]> {
-    Cow::Borrowed(ELEVATOR_GROUP_BASE)
+    Cow::Borrowed(if object.groups_lifts() {
+        ELEVATOR_GROUP_LIFTS
+    } else {
+        ELEVATOR_GROUP_BASE
+    })
 }
 
 pub(super) fn for_escalator_object(_object: &EscalatorObject) -> Cow<'_, [PropertyMetadata]> {

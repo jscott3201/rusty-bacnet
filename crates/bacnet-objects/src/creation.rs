@@ -51,6 +51,7 @@ use bacnet_types::error::Error;
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 
 use crate::database::ObjectDatabase;
+use crate::host::InitialValues;
 
 use crate::analog::{AnalogInputObject, AnalogOutputObject, AnalogValueObject};
 use crate::audit::{AuditPriorityPolicy, ObjectAuditPolicy};
@@ -170,14 +171,19 @@ impl CreationOnly {
         self.properties.contains(&property)
     }
 
-    /// Not public API yet (#2179): the bundled server's CreateObject calls it.
-    ///
-    /// Apply an initial value to the object `oid` names in `db`, through
-    /// [`Creatable::initialize_property`]. An object that isn't of the type
-    /// these answers came from, or isn't there, is refused with PROPERTY /
-    /// WRITE_ACCESS_DENIED, as the default refuses.
-    #[doc(hidden)]
-    pub fn initialize(
+    /// [`InitialValues::initialize`] on the stored object itself.
+    pub(crate) fn initialize_object(
+        &self,
+        object: &mut (dyn BACnetObject + 'static),
+        property: PropertyIdentifier,
+        value: PropertyValue,
+    ) -> Result<(), Error> {
+        (self.initialize)(object, property, value)
+    }
+}
+
+impl InitialValues for CreationOnly {
+    fn initialize(
         &self,
         db: &mut ObjectDatabase,
         oid: &ObjectIdentifier,
@@ -188,16 +194,6 @@ impl CreationOnly {
             .stored_object_mut(oid)
             .ok_or_else(crate::common::write_access_denied_error)?;
         self.initialize_object(object, property, value)
-    }
-
-    /// [`initialize`](Self::initialize) on the stored object itself.
-    pub(crate) fn initialize_object(
-        &self,
-        object: &mut (dyn BACnetObject + 'static),
-        property: PropertyIdentifier,
-        value: PropertyValue,
-    ) -> Result<(), Error> {
-        (self.initialize)(object, property, value)
     }
 }
 

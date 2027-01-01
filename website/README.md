@@ -31,8 +31,9 @@ npm run verify
 `verify` runs Astro checking, Node unit tests, the production build, and local
 Playwright/axe tests at 320, 360, 768, 1024 and 1440 CSS pixels, each page
 in the light and dark themes. It does not run Python
-tests or publish anything. The `Docs validation` CI job runs the same command on
-native Ubuntu with Node 24 and Chromium. Local results do not prove that a GitHub
+tests or publish anything. In CI the Docs workflow runs the same steps on
+native Ubuntu with Node 24 and Chromium, with the browser tests split over two
+jobs; its `Docs validation` job passes when all of them did. Local results do not prove that a GitHub
 Actions run or Pages deployment succeeded.
 
 The build regenerates plain Markdown exports for every navigation guide, `llms.txt`, and the example
@@ -46,6 +47,14 @@ rooted in this website. This avoids Astro 7's agent-detected background CLI mode
 Tests never reuse an existing server. Set `DOCS_TEST_PORT` to an unused port if
 the default `46327` is occupied; do not stop unrelated processes. Playwright owns
 server startup and shutdown.
+
+Tests run at all five widths unless a tag in the spec says the width can't
+change the result (`playwright.config.ts`). `@one-width` tests, which check
+links, exports and exact page text, run at 1440 only. The axe scans
+(`@outer-widths`) run at 1440 and 320; a cheaper test opens every tab at every
+width. Give a new test a tag only if a fault it looks for would also show at
+1440. The screenshots are taken only when `DOCS_SCREENSHOTS` names a
+directory for them.
 
 For local review:
 
@@ -223,15 +232,23 @@ text it waited for and the last shot taken, then prints the pane.
 ## Retained CI and publication reference
 
 `.github/workflows/docs-pages.yml` validates pull requests targeting `dev` or
-`main` when `website/**` (including the workflow guard tests) or the workflow
-itself changes. It also accepts manual dispatches. There is no push, schedule,
+`main` when `website/**` (including the workflow guard tests), the workflow
+itself or an input of its checks (the workspace manifests, the Python stub, the
+firmware budgets) changes. It also accepts manual dispatches. There is no push, schedule,
 merge-triggered publication, or privileged pull-request workflow. The existing
-Rust CI gates remain separate and unchanged; this job runs no BACnet, Python or
+Rust CI gates remain separate and unchanged; this workflow runs no BACnet, Python or
 equipment tests. WebKit remains an optional local second-engine check.
 
-The validation job has only `contents: read`, checks out the fixed event SHA
-without persisting credentials, runs `npm ci`, installs Chromium with Linux
-dependencies, and runs the entire `npm run verify`. `npm test` includes maintained
+The build and browser jobs have only `contents: read` and check out the fixed
+event SHA without persisting credentials. `Build and unit tests` runs
+`npm run verify:site` (everything in `verify` before the browser tests) and
+keeps the built site as an artifact. Two `Browser tests` jobs each install
+Chromium with Linux dependencies and run half of the Playwright tests
+against that one build. A pull request that changes neither `website/` nor the
+workflow, such as a manifest change, skips them, since the site is built from
+`website/` alone. `Docs validation` passes only when the build and every
+browser job it needs did. To rerun one job's tests locally, build and then run
+`npm run test:e2e -- --shard=2/2`. `npm test` includes maintained
 YAML contract guards and Bash expected-SHA cases; these and local `actionlint`
 are static/local evidence, not a substitute for an actual Linux Actions run.
 When editing the workflow, also run from the repository root:

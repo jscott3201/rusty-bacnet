@@ -169,11 +169,7 @@ fn enrollment() -> bacnet_objects::event_enrollment::EventEnrollmentObject {
 }
 
 fn encoded(hex: &str) -> PropertyValue {
-    let octets = (0..hex.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
-        .collect();
-    PropertyValue::ApplicationData(octets)
+    PropertyValue::ApplicationData(bacnet_types::hex::decode_vec(hex).unwrap())
 }
 
 /// The Event Enrollment keywords go the way a `write_property_local`

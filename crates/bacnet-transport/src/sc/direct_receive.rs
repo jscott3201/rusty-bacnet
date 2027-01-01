@@ -32,7 +32,7 @@ pub(crate) fn direct_must_understand_decision(msg: &ScMessage, wire: &[u8]) -> D
     if msg
         .dest_options
         .iter()
-        .all(|option| !option.must_understand)
+        .all(|option| !option.must_understand())
     {
         return DirectMuDecision::Pass;
     }
@@ -101,5 +101,11 @@ pub(crate) fn direct_npdu(msg: &ScMessage, max_npdu: u16) -> Option<Bytes> {
     if msg.payload.len() > max_npdu as usize {
         return None;
     }
-    Some(msg.payload.clone())
+    // Its own allocation, as on the hub connection: the payload is a slice
+    // of the socket's receive buffer, which the queued NPDU must not hold.
+    Some(Bytes::copy_from_slice(&msg.payload))
 }
+
+#[cfg(test)]
+#[path = "npdu_retention_tests.rs"]
+mod npdu_retention_tests;

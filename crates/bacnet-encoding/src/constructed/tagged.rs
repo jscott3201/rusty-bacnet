@@ -196,7 +196,8 @@ fn closes_open_frame(data: &[u8], at: usize, number: u8) -> bool {
             depth += 1;
             next
         } else if tag.is_closing {
-            if depth == 0 || open[depth - 1] != tag.number {
+            let innermost = depth.checked_sub(1).and_then(|top| open.get(top));
+            if innermost != Some(&tag.number) {
                 return false;
             }
             depth -= 1;
@@ -207,7 +208,8 @@ fn closes_open_frame(data: &[u8], at: usize, number: u8) -> bool {
             next.saturating_add(tag.length as usize)
         };
     }
-    pos == at && depth > 0 && open[depth - 1] == number
+    let innermost = depth.checked_sub(1).and_then(|top| open.get(top));
+    pos == at && innermost == Some(&number)
 }
 
 /// The error for the tag `found`, at `offset` in `data`, where a required
@@ -342,7 +344,10 @@ pub(crate) fn decode_framed_value(
     what: &'static str,
 ) -> Result<(PropertyValue, usize), Error> {
     let (inner, end) = tags::extract_context_value(data, content, tag)?;
-    let body = &data[..content + inner.len()];
+    // `inner` is the part of `data` that starts at `content`.
+    let body = data
+        .get(..content + inner.len())
+        .ok_or_else(|| Error::buffer_too_short(end, data.len()))?;
     let mut values = Vec::new();
     let mut offset = content;
     while offset < body.len() {
@@ -404,10 +409,11 @@ pub fn expect_end(data: &[u8], end: usize, at: usize, what: &'static str) -> Res
 #[inline]
 pub(crate) fn contents(data: &[u8], start: usize, length: u32) -> Result<(&[u8], usize), Error> {
     let end = usize::try_from(length).map_or(usize::MAX, |length| start.saturating_add(length));
-    if end > data.len() {
-        return Err(Error::buffer_too_short(end, data.len()));
+    // `end` is at or past `start`, so only the data's end can refuse.
+    match data.get(start..end) {
+        Some(contents) => Ok((contents, end)),
+        None => Err(Error::buffer_too_short(end, data.len())),
     }
-    Ok((&data[start..end], end))
 }
 
 /// Require a primitive context tag `tag` at `offset`; return its header and
@@ -565,9 +571,9 @@ pub fn decode_ctx_boolean(
     what: &'static str,
 ) -> Result<(bool, usize), Error> {
     let (octets, end) = decode_ctx_fixed(data, offset, tag, Fixed::BOOLEAN, what)?;
-    match octets[0] {
-        0 => Ok((false, end)),
-        1 => Ok((true, end)),
+    match octets.first() {
+        Some(0) => Ok((false, end)),
+        Some(1) => Ok((true, end)),
         _ => Err(DecodeError::new(
             DecodingKind::InvalidEncoding,
             end - 1,
@@ -813,7 +819,7 @@ pub fn decode_canonical_unsigned(
         .with_value(octets.len() as u64)
         .into());
     }
-    if octets.len() > 1 && octets[0] == 0 {
+    if octets.len() > 1 && octets.first() == Some(&0) {
         return Err(DecodeError::new(
             DecodingKind::InvalidEncoding,
             offset,

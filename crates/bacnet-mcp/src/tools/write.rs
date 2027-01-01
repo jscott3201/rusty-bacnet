@@ -21,11 +21,13 @@ use bacnet_ops::DeviceAddress;
 use bacnet_ops::parse::{parse_object_specifier, parse_property, parse_value_for};
 use bacnet_ops::target::AddressStyle;
 use bacnet_tool::safety::audit::{Audit, Context};
-use bacnet_tool::safety::desk::{self, Caller};
-use bacnet_tool::safety::ledger::Ledger;
-use bacnet_tool::safety::{FrontEnd, Gate, Preview, Tier, WriteSpec, item_json};
+use bacnet_tool::safety::desk::{self, Caller, Unplanned};
+use bacnet_tool::safety::ledger::{Ledger, Origin};
+use bacnet_tool::safety::{
+    FrontEnd, Gate, Outcome, Preview, Tier, WriteSpec, item_json, text, tiers, write_json,
+};
 use bacnet_transport::port::TransportPort;
-use bacnet_types::enums::PropertyIdentifier;
+use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::ObjectIdentifier;
 use rmcp::RoleServer;
 use rmcp::model::{InputRequest, InputRequests, InputRequiredResult, InputResponses};
@@ -37,12 +39,27 @@ use super::{Spec, schema};
 use crate::context::{Call, Ctx, DeviceArg};
 use crate::errors::ToolError;
 use crate::policy::{MAX_WRITES, Workspace};
+use crate::writes::seal::State;
 use crate::writes::{Approval, Approver, ClientElicitation, Deny, McpCaller, Via, preview_digest};
 
 pub(crate) const NAME: &str = "bacnet_write";
 
 /// The key of the confirmation form in `inputRequests`.
 pub(crate) const CONFIRM: &str = "confirm";
+
+/// The longest `reason`, in characters: what its schema says, and what is
+/// refused past (#2969).
+const MAX_REASON: usize = 200;
+
+/// What the descriptions say of the strongest group (#2973): a person
+/// sends it from the bacnet TUI, and no other way is named to an agent.
+macro_rules! person_only_note {
+    () => {
+        "A Command object's present-value, a Program's program-change, a Network Port's \
+         command and file-size of a File a BACnet/SC port keeps a certificate in are refused \
+         (person-only): a person sends them from the bacnet TUI."
+    };
+}
 
 /// `bacnet_write`'s description on a session attached to the TUI.
 pub(super) fn attached() -> String {
@@ -52,23 +69,30 @@ pub(super) fn attached() -> String {
          type:instance objects); values are numbers, booleans, null (relinquish a commandable \
          slot) or the value grammar. The person at the TUI confirms each write in its preview \
          dialog, at any tier; the call waits for that answer (declined after {} s), and requests \
-         queue one at a time. Each applied write is kept in the ledger with its pre-image for \
-         bacnet_revert.",
-        bacnet_tool::safety::PREVIEW_LIFETIME.as_secs()
+         queue one at a time. {} Each applied write is kept in the ledger with its pre-image \
+         for bacnet_revert.",
+        bacnet_tool::safety::PREVIEW_LIFETIME.as_secs(),
+        person_only_note!(),
     )
 }
 
 pub(super) const SPEC: Spec = Spec {
     name: NAME,
     title: "Write BACnet properties",
-    description: "Write properties of one device's objects, through the same preview tiers, \
-                  ledger and audit log as the bacnet TUI. Targets are numeric (device instance, \
-                  type:instance objects); values are numbers, booleans, null (relinquish a \
-                  commandable slot) or the bacnet value grammar. A T1 write (priority 9 to 16, or \
-                  a property that isn't commandable) asks the user to confirm through the client; \
-                  T2 and T3 writes are refused (needs-verified-approver) unless a plan grant covers \
-                  them. Each applied write is kept in the ledger with its pre-image for \
-                  bacnet_revert.",
+    description: concat!(
+        "Write properties of one device's objects, through the same preview tiers, ledger and \
+         audit log as the bacnet TUI. Targets are numeric (device instance, type:instance \
+         objects); values are numbers, booleans, null (relinquish a commandable slot) or the \
+         bacnet value grammar. A T1 write (a plain value of an input, output or value object, \
+         most names and other text, or units, at priority 9 to 16 or with none) asks the user \
+         to confirm through the client. Any other write off that list is T3 here at any \
+         priority. T2 and T3 writes are refused (needs-verified-approver) unless a plan grant \
+         covers them; a plan never covers one whose tier comes from the object type, nor a \
+         property whose value is a priority, an address, a place to write or report to, or \
+         what an object writes at its own priority (a schedule's contents, say). ",
+        person_only_note!(),
+        " Each applied write is kept in the ledger with its pre-image for bacnet_revert."
+    ),
     input,
     output,
     idempotent: false,
@@ -108,7 +132,7 @@ fn input() -> Value {
                 "type": "boolean",
                 "description": "Send as one WritePropertyMultiple (a T2 change)",
             },
-            "reason": { "type": "string", "maxLength": 200 },
+            "reason": { "type": "string", "maxLength": MAX_REASON },
         }),
         &["device", "writes"],
     )
@@ -133,6 +157,11 @@ fn output() -> Value {
                     "outcome": { "type": "object" },
                     "applied": { "type": ["boolean", "null"] },
                     "ledger_id": { "type": ["integer", "null"] },
+                    "audit": {
+                        "type": "string",
+                        "description": "Why the audit log doesn't hold this outcome; left out \
+                                        when it does",
+                    },
                 },
                 "required": ["target", "outcome", "applied", "ledger_id"],
             },
@@ -198,7 +227,7 @@ pub(crate) enum Step {
     Sending(Handoff),
     /// An attached session's write, previewed at its tier over MCP, or its
     /// revert of these ledger entries, for the TUI to approve (#2185).
-    Wait(Box<Preview>, Tier, Option<std::collections::BTreeSet<u64>>),
+    Wait(Box<Preview>, Tier, Option<Box<super::revert::Reverting>>),
 }
 
 /// A value as the value grammar's text; `None` relinquishes.
@@ -221,10 +250,36 @@ fn value_text(value: &Value) -> Result<Option<String>, ToolError> {
     }
 }
 
-/// The writes, checked: numeric targets, values in the grammar.
-/// The writes `args` asks for, to `device` at `address`, the address the
-/// call's handle is pinned to (#2560).
-fn specs(address: &DeviceAddress, device: u32, args: &Args) -> Result<Vec<WriteSpec>, ToolError> {
+/// One write the call asks for, checked before the device is looked up.
+struct Checked {
+    object: ObjectIdentifier,
+    property: PropertyIdentifier,
+    index: Option<u32>,
+    value: Option<String>,
+    priority: Option<u8>,
+}
+
+impl Checked {
+    /// The write, to `device` at `address`, the address the call's handle
+    /// is pinned to (#2560).
+    fn at(self, address: &DeviceAddress, device: u32) -> WriteSpec {
+        WriteSpec {
+            address: address.clone(),
+            device,
+            object: self.object,
+            property: self.property,
+            index: self.index,
+            value: self.value,
+            priority: self.priority,
+        }
+    }
+}
+
+/// The writes `args` asks for, checked before anything is looked up, read
+/// or sent, or a person asked: a reason that fits, numeric targets, values
+/// in the grammar, and neither a Priority_Array element nor the strongest
+/// group (#2973), which the server never sends.
+fn checked(args: &Args) -> Result<Vec<Checked>, ToolError> {
     if args.writes.is_empty() || args.writes.len() > MAX_WRITES {
         return Err(ToolError::invalid(
             "writes",
@@ -235,6 +290,14 @@ fn specs(address: &DeviceAddress, device: u32, args: &Args) -> Result<Vec<WriteS
         return Err(ToolError::invalid(
             "writes",
             "several writes go as one batch: set batch",
+        ));
+    }
+    // Refused rather than cut, so the log never holds half a reason.
+    let length = args.reason.as_ref().map_or(0, |r| r.chars().count());
+    if length > MAX_REASON {
+        return Err(ToolError::invalid(
+            "reason",
+            format!("at most {MAX_REASON} characters, and this one has {length}"),
         ));
     }
     args.writes
@@ -257,14 +320,15 @@ fn specs(address: &DeviceAddress, device: u32, args: &Args) -> Result<Vec<WriteS
                      present-value with that priority (null relinquishes)",
                 ));
             }
+            if let Some(why) = tiers::reach(object_type, property).person_only() {
+                return Err(person_only(object, property, why));
+            }
             let value = value_text(&item.value)?;
             if let Some(text) = &value {
                 parse_value_for(object_type, property, index, text)
                     .map_err(|e| ToolError::invalid("value", e))?;
             }
-            Ok(WriteSpec {
-                address: address.clone(),
-                device,
+            Ok(Checked {
                 object,
                 property,
                 index,
@@ -273,6 +337,34 @@ fn specs(address: &DeviceAddress, device: u32, args: &Args) -> Result<Vec<WriteS
             })
         })
         .collect()
+}
+
+/// The refusal of a write to the strongest group (#2973): an agent never
+/// sends it, whatever approves it; a person may, at T3.
+fn person_only(object: ObjectIdentifier, property: PropertyIdentifier, why: &str) -> ToolError {
+    let target = format!(
+        "{} {}",
+        bacnet_ops::label::object_label(object),
+        bacnet_ops::label::kebab(property),
+    );
+    ToolError::refused("person-only", person_only_text(&target, why))
+}
+
+/// The refusal of a write `preview` holds for a person only (#3117): one
+/// to a File its device's BACnet/SC ports name, or to any File when they
+/// couldn't be learned, refused as the strongest group is before anything
+/// is read ([`checked`]), whatever would approve it.
+pub(super) fn for_a_person(preview: &Preview) -> Option<ToolError> {
+    let (item, why) = preview.person_only()?;
+    Some(person_only(item.spec.object, item.spec.property, why))
+}
+
+/// What an agent is told of a write to the strongest group at `target`:
+/// that a person sends it from the bacnet TUI, and no other way (#2973).
+pub(super) fn person_only_text(target: &str, why: &str) -> String {
+    format!(
+        "{target} is not sent over MCP: {why}. A person sends it from the bacnet TUI, at T3; nothing was sent"
+    )
 }
 
 /// The audit log's context for this server's workspace.
@@ -322,6 +414,41 @@ pub(crate) async fn audit_refusal(
     }
 }
 
+/// Record each write of `preview` as not sent, and why, without the
+/// workspace's lock: the records
+/// [`Desk::not_sent`](bacnet_tool::safety::desk::Desk::not_sent) makes.
+async fn audit_unsent(workspace: &Workspace, caller: &McpCaller<'_>, preview: &Preview, why: &str) {
+    let audit = match Audit::open(&workspace.dir, context(workspace)) {
+        Ok(audit) => audit.written_by(FrontEnd::Mcp, None),
+        Err(error) => return tracing::error!("{error}"),
+    };
+    let outcome = Outcome::NotSent(why.into());
+    for item in &preview.items {
+        let mut fields = write_json(preview, item, Some(&outcome));
+        if let Value::Object(map) = &mut fields {
+            for (key, value) in caller.fields() {
+                map.entry(key).or_insert(value);
+            }
+        }
+        if let Err(error) = audit.record(caller.level(), "write", fields).await {
+            tracing::error!("{error}");
+        }
+    }
+}
+
+/// The refusal of writes the ledger couldn't record as planned (#3332).
+pub(super) fn unrecordable(why: &str) -> ToolError {
+    ToolError::refused("unrecordable", format!("{why}; nothing was sent"))
+}
+
+/// Give `preview` the tier it takes over MCP ([`over_mcp`]), when it isn't
+/// blocked, so its records name that one.
+pub(super) fn raise(preview: &mut Preview) {
+    if let Gate::Allowed(tier) = preview.gate {
+        over_mcp(preview, tier);
+    }
+}
+
 pub(super) fn items(preview: &Preview) -> Value {
     json!({
         "items": preview.items.iter().map(item_json).collect::<Vec<_>>(),
@@ -344,18 +471,24 @@ pub(crate) async fn run<T: TransportPort + 'static>(
         ctx.policy.writes.workspace.clone().ok_or_else(|| {
             ToolError::refused("write-not-granted", "no workspace for the ledger")
         })?;
-    let device = ctx.device(call, &args.device).await?;
     let fields = fields(&ctx.principal, peer, raw);
     let refusing = McpCaller::new(&ctx.writes, &ctx.policy.writes, None, fields.clone());
-    let specs = match specs(&device.handle.address(), device.instance, &args) {
-        Ok(specs) => specs,
+    let checked = match checked(&args) {
+        Ok(checked) => checked,
         Err(error @ ToolError::Refused { .. }) => {
-            // A policy refusal (Priority_Array), recorded like the others.
+            // A policy refusal (Priority_Array, the strongest group),
+            // recorded like the others, before the device is looked up.
             audit_refusal(&workspace, &refusing, "write", &error, json!({})).await;
             return Err(error);
         }
         Err(error) => return Err(error),
     };
+    let device = ctx.device(call, &args.device).await?;
+    let address = device.handle.address();
+    let specs: Vec<WriteSpec> = checked
+        .into_iter()
+        .map(|write| write.at(&address, device.instance))
+        .collect();
     let account = Arc::clone(&call.account);
     match retry.state {
         None if ctx.writes.plan(&ctx.policy.writes).is_some() => {
@@ -373,37 +506,8 @@ pub(crate) async fn run<T: TransportPort + 'static>(
             )))
         }
         None => preview(ctx, &workspace, &refusing, &specs, &args, raw, peer).await,
-        Some(token) => {
-            let opened = match ctx.writes.sealer.open(&token, &ctx.principal, NAME) {
-                Ok(state) if state.args == crate::cursor::digest(raw) => Ok(state),
-                Ok(_) => Err(ToolError::refused(
-                    "confirmation-mismatch",
-                    "the retry's arguments differ from the ones confirmed; nothing was sent",
-                )),
-                Err(why) => Err(ToolError::refused(
-                    why.reason(),
-                    "the confirmation state isn't one this server issued to this caller and \
-                     tool, has expired, or was used before; nothing was sent",
-                )),
-            };
-            let state = match opened {
-                Ok(state) => state,
-                Err(error) => {
-                    audit_refusal(&workspace, &refusing, "write", &error, json!({})).await;
-                    return Err(error);
-                }
-            };
-            let via = if retry.server {
-                Via::ServerElicitation
-            } else {
-                Via::Elicitation
-            };
-            if let Some(why) = declined(retry.responses.as_ref()) {
-                let error = ToolError::refused("declined", format!("the user {why}"));
-                let fields = json!({ "why": why, "asked_via": via.name() });
-                audit_refusal(&workspace, &refusing, "declined", &error, fields).await;
-                return Err(error);
-            }
+        Some(_) => {
+            let (state, via) = redeem(ctx, (NAME, "write"), &refusing, raw, retry).await?;
             let sending = write_task::sending();
             let work = write_task::confirmed(
                 Arc::clone(ctx),
@@ -420,6 +524,55 @@ pub(crate) async fn run<T: TransportPort + 'static>(
     }
 }
 
+/// The confirmation a retry of `tool` brings (audited as `event` when
+/// refused): the sealed state, opened once for this caller and tool and
+/// these arguments, and the form's answer, a yes; with how it was asked.
+/// Anything else is refused and audited, with nothing sent.
+pub(crate) async fn redeem<T: TransportPort + 'static>(
+    ctx: &Ctx<T>,
+    (tool, event): (&str, &str),
+    refusing: &McpCaller<'_>,
+    raw: &Map<String, Value>,
+    retry: Retry,
+) -> Result<(State, Via), ToolError> {
+    let workspace =
+        ctx.policy.writes.workspace.as_ref().ok_or_else(|| {
+            ToolError::refused("write-not-granted", "no workspace for the ledger")
+        })?;
+    let token = retry.state.unwrap_or_default();
+    let opened = match ctx.writes.sealer.open(&token, &ctx.principal, tool) {
+        Ok(state) if state.args == crate::cursor::digest(raw) => Ok(state),
+        Ok(_) => Err(ToolError::refused(
+            "confirmation-mismatch",
+            "the retry's arguments differ from the ones confirmed; nothing was sent",
+        )),
+        Err(why) => Err(ToolError::refused(
+            why.reason(),
+            "the confirmation state isn't one this server issued to this caller and tool, has \
+             expired, or was used before; nothing was sent",
+        )),
+    };
+    let state = match opened {
+        Ok(state) => state,
+        Err(error) => {
+            audit_refusal(workspace, refusing, event, &error, json!({})).await;
+            return Err(error);
+        }
+    };
+    let via = if retry.server {
+        Via::ServerElicitation
+    } else {
+        Via::Elicitation
+    };
+    if let Some(why) = declined(retry.responses.as_ref()) {
+        let error = ToolError::refused("declined", format!("the user {why}"));
+        let fields = json!({ "why": why, "asked_via": via.name() });
+        audit_refusal(workspace, refusing, "declined", &error, fields).await;
+        return Err(error);
+    }
+    Ok((state, via))
+}
+
 /// The refusal of a write the server asked, or would have asked, an
 /// older client to confirm (#2158) with no answer to go on: none in time,
 /// the call cancelled, the session ending (`confirmation-expired`), or
@@ -428,7 +581,7 @@ pub(crate) async fn run<T: TransportPort + 'static>(
 /// nothing can redeem it.
 pub(crate) async fn unconfirmed<T: TransportPort + 'static>(
     ctx: &Ctx<T>,
-    raw: &Map<String, Value>,
+    (tool, raw): (&str, &Map<String, Value>),
     peer: &Peer,
     (reason, why): (&'static str, &str),
 ) -> ToolError {
@@ -437,7 +590,8 @@ pub(crate) async fn unconfirmed<T: TransportPort + 'static>(
         format!("the write wasn't confirmed: {why}; nothing was sent"),
     );
     if let Some(workspace) = &ctx.policy.writes.workspace {
-        let fields = fields(&ctx.principal, peer, raw);
+        let mut fields = fields(&ctx.principal, peer, raw);
+        fields.insert("tool".into(), json!(tool));
         let caller = McpCaller::new(&ctx.writes, &ctx.policy.writes, None, fields);
         // Nothing was asked for a write refused as pending.
         let fields = if reason == "confirmation-pending" {
@@ -445,7 +599,8 @@ pub(crate) async fn unconfirmed<T: TransportPort + 'static>(
         } else {
             json!({ "why": why, "asked_via": Via::ServerElicitation.name() })
         };
-        audit_refusal(workspace, &caller, "write", &error, fields).await;
+        let event = if tool == NAME { "write" } else { "revert" };
+        audit_refusal(workspace, &caller, event, &error, fields).await;
     }
     error
 }
@@ -482,23 +637,50 @@ async fn preview<T: TransportPort + 'static>(
 ) -> Result<Step, ToolError> {
     let client = ctx.client()?;
     // Without the workspace's lock: the ledger file says which slots are
-    // ours, and the retry reads everything again under the lock.
-    let ledger = Ledger::open(&workspace.dir).ok();
-    let preview = desk::prepare(
+    // this principal's (another writer's are another commander's, #2988),
+    // and the retry reads everything again under the lock. A file that
+    // can't be used refuses the write before anything is read or asked
+    // (#2985): no write could be recorded in it.
+    let ledger = match Ledger::open(&workspace.dir) {
+        Ok(ledger) => Some(ledger),
+        Err(error) => {
+            let error = ToolError::ledger(&error);
+            audit_refusal(workspace, caller, "write", &error, json!({})).await;
+            return Err(error);
+        }
+    };
+    let writer = Origin::mcp(ctx.principal.clone());
+    let prepared = desk::prepare(
         client.low_level(),
         client.limits(),
         caller,
         specs,
         args.batch,
         false,
-        ledger.as_ref(),
+        ledger.as_ref().map(|ledger| (ledger, &writer)),
     )
-    .await
-    .map_err(ToolError::Failed)?;
-    let tier = match &preview.gate {
-        Gate::Allowed(tier) => mcp_tier(&preview, *tier),
+    .await;
+    let mut preview = match prepared {
+        Ok(preview) => preview,
+        Err(Unplanned::Unrecordable { mut preview, why }) => {
+            raise(&mut preview);
+            audit_unsent(workspace, caller, &preview, &why).await;
+            return Err(unrecordable(&why));
+        }
+        Err(unplanned) => return Err(ToolError::Failed(unplanned.into())),
+    };
+    // Before the TUI or a client is asked: neither may approve it.
+    if let Some(error) = for_a_person(&preview) {
+        audit_refusal(workspace, caller, "write", &error, items(&preview)).await;
+        return Err(error);
+    }
+    let tier = match preview.gate.clone() {
+        // Raised before the approver and the audit see it; an ask is only
+        // ever made at T1, which this leaves as planned, so the sealed
+        // digest is the planner's, as the retry computes it.
+        Gate::Allowed(tier) => over_mcp(&mut preview, tier),
         Gate::Blocked(why) => {
-            let error = blocked(&preview, why);
+            let error = blocked(&preview, &why);
             audit_refusal(workspace, caller, "write", &error, items(&preview)).await;
             return Err(error);
         }
@@ -540,15 +722,42 @@ async fn preview<T: TransportPort + 'static>(
     }
 }
 
-/// The tier a change takes over MCP: the planner's, except that a write
-/// to Relinquish_Default, the value a point falls back to when every slot
-/// is empty, is T3, so a client's confirmation can't approve it.
-pub(super) fn mcp_tier(preview: &Preview, tier: Tier) -> Tier {
-    let fallback = preview
+/// Raise `preview`, planned at `tier`, to the tier it takes over MCP, and
+/// return that tier (#2973): the planner's, except that a write off the
+/// allow-list is T3 at any priority (Out_Of_Service, an Accumulator's
+/// Present_Value at 16, an alarm limit), so a client's confirmation can't
+/// approve it. The preview's tier and reason, the table's for the first
+/// write it raises, say so, for the audit log and the TUI.
+pub(super) fn over_mcp(preview: &mut Preview, tier: Tier) -> Tier {
+    if tier == Tier::T3 {
+        return tier;
+    }
+    let raised = preview
         .items
         .iter()
-        .any(|item| item.spec.property == PropertyIdentifier::RELINQUISH_DEFAULT);
-    if fallback { Tier::T3 } else { tier }
+        .find_map(|item| raised(item.spec.object.object_type(), item.spec.property));
+    let Some(why) = raised else {
+        return tier;
+    };
+    preview.gate = Gate::Allowed(Tier::T3);
+    preview.why = Some(why);
+    Tier::T3
+}
+
+/// Why a write to `property` of an object of `object_type` is T3 over MCP
+/// whatever its planned tier, when it is: it is off the allow-list (#2973).
+pub(super) fn raised(
+    object_type: ObjectType,
+    property: PropertyIdentifier,
+) -> Option<&'static str> {
+    let reach = tiers::reach(object_type, property);
+    let off_list = reach.tier() > Tier::T1;
+    // `commanding()` never decides: the planner makes the group T3 first.
+    if off_list || reach.commanding() {
+        reach.why()
+    } else {
+        None
+    }
 }
 
 /// The `input_required` result: the confirmation form and the state. The
@@ -559,28 +768,20 @@ fn ask(
     (arm, style): (Option<u32>, AddressStyle),
     state: String,
 ) -> InputRequiredResult {
-    // The address too: the confirmation is bound to it (#2560).
-    let mut message = format!(
-        "Confirm this {tier:?} BACnet write ({}) to device {} at {}:\n",
-        preview.service(),
-        preview.device,
-        preview.address.styled(style)
-    );
-    for item in &preview.items {
-        let before = item.before.as_ref().map_or("NULL", |b| b.text.as_str());
-        let (now, _) = crate::untrusted::clean(before, 80);
-        let (to, _) = crate::untrusted::clean(&item.value.text, 80);
-        message.push_str(&format!("- {}: {now} -> {to}\n", item.label()));
-        if let bacnet_tool::safety::Effect::Changes { from, to } = &item.effect {
-            let (from, _) = crate::untrusted::clean(from, 80);
-            let (to, _) = crate::untrusted::clean(to, 80);
-            message.push_str(&format!("  present value: {from} -> {to}\n"));
-        }
-        for note in &item.notes {
-            message.push_str(&format!("  note: {note}\n"));
-        }
-    }
-    message.push_str("Values are as the device reports them.");
+    form(message(preview, tier, style), arm, state)
+}
+
+/// What the confirmation of `preview` at `tier` says: the shared text
+/// ([`text::confirmation`], which the one-shot CLI shows too), each value
+/// cleaned and cut to its line as device text is over MCP.
+pub(super) fn message(preview: &Preview, tier: Tier, style: AddressStyle) -> String {
+    text::confirmation(preview, tier, style, crate::untrusted::on_a_line)
+}
+
+/// The `input_required` result of a write or revert (#2968): the form
+/// asking to confirm what `message` says, arming a session for `arm`
+/// minutes too if set, and the sealed `state`.
+pub(super) fn form(mut message: String, arm: Option<u32>, state: String) -> InputRequiredResult {
     let properties = json!({
         "confirm": { "type": "boolean", "title": "Send this write", "default": false },
     });

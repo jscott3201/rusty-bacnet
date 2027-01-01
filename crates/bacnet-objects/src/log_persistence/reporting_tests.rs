@@ -5,13 +5,10 @@
 //! makes it.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use bacnet_encoding::constructed::encode_object_property_reference;
 use bacnet_types::bitstring::EventTransitionBits;
-use bacnet_types::constructed::{
-    BACnetEventLogRecord, BACnetLogMultipleRecord, BACnetLogRecord, BACnetObjectPropertyReference,
-};
+use bacnet_types::constructed::{BACnetLogRecord, BACnetObjectPropertyReference};
 use bacnet_types::enums::{ErrorClass, ErrorCode, NotifyType, ObjectType, PropertyIdentifier as P};
 use bacnet_types::error::{Error, RemoteError};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
@@ -19,7 +16,7 @@ use bytes::BytesMut;
 
 use super::store::DurableLog;
 #[cfg_attr(not(feature = "durable-writes"), allow(unused_imports))]
-use super::tests::{MemoryLog, trend_record};
+use super::tests::{Counted, trend_record};
 use super::*;
 #[cfg_attr(not(feature = "durable-writes"), allow(unused_imports))]
 use crate::durable::{DurableWrites, PendingWrite, STAGED_WRITE_LIFETIME, SaveWait, StageStep};
@@ -27,8 +24,13 @@ use crate::event_log::EventLogObject;
 use crate::traits::BACnetObject;
 use crate::trend::{TrendLogMultipleObject, TrendLogObject};
 
-fn trend_log(storage: &Arc<MemoryLog<BACnetLogRecord>>) -> TrendLogObject {
-    TrendLogObject::with_persistence(1, "TL", 8, storage.clone()).unwrap()
+/// What a start would serve from the Trend Log's storage.
+fn stored(storage: &Counted) -> LogSnapshot<BACnetLogRecord> {
+    storage.stored(ObjectIdentifier::new(ObjectType::TREND_LOG, 1).unwrap())
+}
+
+fn trend_log(storage: &Arc<Counted>) -> TrendLogObject {
+    TrendLogObject::with_storage(1, "TL", 8, storage.clone()).unwrap()
 }
 
 fn written_reference() -> PropertyValue {
@@ -124,19 +126,19 @@ fn covered() -> Vec<(P, Option<u32>, PropertyValue, bool)> {
 
 /// One covered write on a log `open` builds over `storage`: it commits once,
 /// before it answers, and the log reopened on the storage serves it.
-fn written_then_reopened<R: Clone + Send + Sync + 'static>(
-    storage: &Arc<MemoryLog<R>>,
+fn written_then_reopened(
+    storage: &Arc<Counted>,
     open: impl Fn() -> Box<dyn BACnetObject>,
     (property, index, value): (P, Option<u32>, PropertyValue),
 ) {
     let mut log = open();
     let before = log.read_property(property, None).unwrap();
     log.write_property(property, index, value, None).unwrap();
-    assert_eq!(storage.commits(), 1, "{property:?} {index:?}");
+    assert_eq!(storage.syncs(), 1, "{property:?} {index:?}");
     let written = log.read_property(property, None).unwrap();
     assert_ne!(written, before, "{property:?} {index:?} changed nothing");
     drop(log);
-    assert_eq!(storage.commits(), 1, "{property:?}: the drop committed");
+    assert_eq!(storage.syncs(), 1, "{property:?}: the drop committed");
     let reopened = open();
     assert_eq!(
         reopened.read_property(property, None).unwrap(),
@@ -149,25 +151,25 @@ fn written_then_reopened<R: Clone + Send + Sync + 'static>(
 fn each_written_setting_survives_a_reopen_on_each_log() {
     for (property, index, value, trend_only) in covered() {
         let case = (property, index, value);
-        let storage = MemoryLog::<BACnetLogRecord>::new();
+        let storage = Counted::new();
         written_then_reopened(&storage, || Box::new(trend_log(&storage)), case.clone());
         if trend_only {
             continue;
         }
-        let storage = MemoryLog::<BACnetLogMultipleRecord>::new();
+        let storage = Counted::new();
         written_then_reopened(
             &storage,
             || {
                 Box::new(
-                    TrendLogMultipleObject::with_persistence(1, "TLM", 8, storage.clone()).unwrap(),
+                    TrendLogMultipleObject::with_storage(1, "TLM", 8, storage.clone()).unwrap(),
                 )
             },
             case.clone(),
         );
-        let storage = MemoryLog::<BACnetEventLogRecord>::new();
+        let storage = Counted::new();
         written_then_reopened(
             &storage,
-            || Box::new(EventLogObject::with_persistence(1, "EL", 8, storage.clone()).unwrap()),
+            || Box::new(EventLogObject::with_storage(1, "EL", 8, storage.clone()).unwrap()),
             case,
         );
     }
@@ -181,10 +183,10 @@ fn operational_problem(result: &Result<(), Error>) -> bool {
 #[test]
 fn a_write_whose_commit_fails_is_refused_and_the_old_value_stays() {
     for (property, index, value, _) in covered() {
-        let storage = MemoryLog::<BACnetLogRecord>::new();
+        let storage = Counted::new();
         let mut log = trend_log(&storage);
         let before = log.read_property(property, None).unwrap();
-        storage.fail_next.store(true, Ordering::SeqCst);
+        storage.fail_next();
         let result = log.write_property(property, index, value, None);
         assert!(operational_problem(&result), "{property:?}: {result:?}");
         assert_eq!(log.read_property(property, None).unwrap(), before);
@@ -195,7 +197,7 @@ fn a_write_whose_commit_fails_is_refused_and_the_old_value_stays() {
 /// A write the log refuses commits nothing.
 #[test]
 fn a_refused_write_commits_nothing() {
-    let storage = MemoryLog::<BACnetLogRecord>::new();
+    let storage = Counted::new();
     let mut log = trend_log(&storage);
     let refused = log.write_property(
         P::COV_RESUBSCRIPTION_INTERVAL,
@@ -208,12 +210,12 @@ fn a_refused_write_commits_nothing() {
         log.write_property(P::NOTIFY_TYPE, None, PropertyValue::Enumerated(9), None)
             .is_err()
     );
-    assert_eq!(storage.commits(), 0);
+    assert_eq!(storage.syncs(), 0);
 }
 
 #[test]
 fn a_written_setting_wins_over_its_setter_until_cleared() {
-    let storage = MemoryLog::<BACnetLogRecord>::new();
+    let storage = Counted::new();
     let mut log = trend_log(&storage);
     log.write_property(
         P::NOTIFICATION_CLASS,
@@ -248,10 +250,10 @@ fn a_written_setting_wins_over_its_setter_until_cleared() {
 
     // Clearing commits the log without them; the values served stay until
     // the setters change them.
-    let commits = storage.commits();
+    let commits = storage.syncs();
     log.clear_written_reporting().unwrap();
-    assert_eq!(storage.commits(), commits + 1);
-    let stored = storage.stored.lock().unwrap().clone().unwrap();
+    assert_eq!(storage.syncs(), commits + 1);
+    let stored = stored(&storage);
     assert_eq!(stored.reporting, LogReportingSettings::default());
     assert_eq!(
         read(&log, P::NOTIFICATION_CLASS),
@@ -278,7 +280,7 @@ fn a_written_setting_wins_over_its_setter_until_cleared() {
 
 #[test]
 fn a_clear_whose_commit_fails_keeps_the_written_settings() {
-    let storage = MemoryLog::<BACnetLogRecord>::new();
+    let storage = Counted::new();
     let mut log = trend_log(&storage);
     log.write_property(
         P::NOTIFICATION_CLASS,
@@ -287,7 +289,7 @@ fn a_clear_whose_commit_fails_keeps_the_written_settings() {
         None,
     )
     .unwrap();
-    storage.fail_next.store(true, Ordering::SeqCst);
+    storage.fail_next();
     assert!(log.clear_written_reporting().is_err());
     assert_eq!(log.written_reporting().notification_class, Some(9));
     log.set_notification_class(3);
@@ -314,8 +316,8 @@ fn the_setter_rule_needs_storage_and_holds_on_each_log() {
     plain.clear_written_reporting().unwrap();
     assert_eq!(plain.written_reporting(), LogReportingSettings::default());
 
-    let storage = MemoryLog::<BACnetLogMultipleRecord>::new();
-    let mut multiple = TrendLogMultipleObject::with_persistence(1, "TLM", 8, storage).unwrap();
+    let storage = Counted::new();
+    let mut multiple = TrendLogMultipleObject::with_storage(1, "TLM", 8, storage).unwrap();
     write(&mut multiple);
     multiple.set_notification_class(3);
     assert_eq!(class(&multiple), nine);
@@ -323,8 +325,8 @@ fn the_setter_rule_needs_storage_and_holds_on_each_log() {
     multiple.set_notification_class(3);
     assert_eq!(class(&multiple), PropertyValue::Unsigned(3));
 
-    let storage = MemoryLog::<BACnetEventLogRecord>::new();
-    let mut event = EventLogObject::with_persistence(1, "EL", 8, storage).unwrap();
+    let storage = Counted::new();
+    let mut event = EventLogObject::with_storage(1, "EL", 8, storage).unwrap();
     write(&mut event);
     event.set_event_enable(EventTransitionBits::empty());
     event.set_notification_class(3);
@@ -352,13 +354,8 @@ fn staged(step: StageStep) -> SaveWait {
 }
 
 #[cfg_attr(not(feature = "durable-writes"), allow(dead_code))]
-fn stored_class(storage: &MemoryLog<BACnetLogRecord>) -> Option<u32> {
-    storage
-        .stored
-        .lock()
-        .unwrap()
-        .as_ref()
-        .and_then(|snapshot| snapshot.reporting.notification_class)
+fn stored_class(storage: &Counted) -> Option<u32> {
+    stored(storage).reporting.notification_class
 }
 
 /// Wait for the commits the log has queued.
@@ -372,15 +369,16 @@ fn settled(log: &TrendLogObject) {
 #[cfg(feature = "durable-writes")]
 #[test]
 fn a_staged_write_commits_first_and_the_cadence_waits_for_it() {
-    let storage = MemoryLog::<BACnetLogRecord>::new();
+    let storage = Counted::new();
     let mut log = trend_log(&storage);
     log.set_commit_cadence(LogCommitCadence {
         records: 1,
         interval: core::time::Duration::from_secs(1),
-    });
+    })
+    .unwrap();
     let wait = staged(log.stage_writes(&[class_write(9)]));
     wait.block();
-    assert_eq!(storage.commits(), 1);
+    assert_eq!(storage.syncs(), 1);
     assert_eq!(stored_class(&storage), Some(9));
     assert_eq!(
         log.read_property(P::NOTIFICATION_CLASS, None).unwrap(),
@@ -397,7 +395,7 @@ fn a_staged_write_commits_first_and_the_cadence_waits_for_it() {
         );
     }
     settled(&log);
-    assert_eq!(storage.commits(), 1);
+    assert_eq!(storage.syncs(), 1);
 
     log.write_property(
         P::NOTIFICATION_CLASS,
@@ -408,13 +406,13 @@ fn a_staged_write_commits_first_and_the_cadence_waits_for_it() {
     .unwrap();
     log.release_staged_write(&wait);
     settled(&log);
-    assert_eq!(storage.commits(), 1);
+    assert_eq!(storage.syncs(), 1);
     assert!(!log.has_staged_write());
     // The cadence goes on, keeping the written setting.
     log.add_record(trend_record(2)).unwrap();
     settled(&log);
-    assert_eq!(storage.commits(), 2);
-    let stored = storage.stored.lock().unwrap().clone().unwrap();
+    assert_eq!(storage.syncs(), 2);
+    let stored = stored(&storage);
     assert_eq!(stored.total_record_count, 2);
     assert_eq!(stored.reporting.notification_class, Some(9));
 }
@@ -427,12 +425,13 @@ fn a_staged_write_commits_first_and_the_cadence_waits_for_it() {
 #[cfg(feature = "durable-writes")]
 #[test]
 fn a_setter_between_a_stage_and_its_commit_commits_at_the_next_look() {
-    let storage = MemoryLog::<BACnetLogRecord>::new();
+    let storage = Counted::new();
     let mut log = trend_log(&storage);
     log.set_commit_cadence(LogCommitCadence {
         records: 0,
         interval: core::time::Duration::from_secs(1),
-    });
+    })
+    .unwrap();
     let wait = staged(log.stage_writes(&[class_write(9)]));
     wait.block();
     log.set_notification_threshold(7);
@@ -445,8 +444,8 @@ fn a_setter_between_a_stage_and_its_commit_commits_at_the_next_look() {
     .unwrap();
     log.release_staged_write(&wait);
     settled(&log);
-    let stored = || storage.stored.lock().unwrap().clone().unwrap();
-    assert_eq!(storage.commits(), 1);
+    let stored = || stored(&storage);
+    assert_eq!(storage.syncs(), 1);
     assert_eq!(stored().notification_threshold, 0);
     for seconds in [10, 20] {
         crate::traits::Timed::advance_monotonic_time(
@@ -455,7 +454,7 @@ fn a_setter_between_a_stage_and_its_commit_commits_at_the_next_look() {
         );
     }
     settled(&log);
-    assert_eq!(storage.commits(), 2);
+    assert_eq!(storage.syncs(), 2);
     assert_eq!(stored().notification_threshold, 7);
     assert_eq!(stored().reporting.notification_class, Some(9));
 }
@@ -464,7 +463,7 @@ fn a_setter_between_a_stage_and_its_commit_commits_at_the_next_look() {
 #[cfg(feature = "durable-writes")]
 #[test]
 fn a_requests_writes_to_one_log_commit_once() {
-    let storage = MemoryLog::<BACnetLogRecord>::new();
+    let storage = Counted::new();
     let mut log = trend_log(&storage);
     let alarm = PendingWrite {
         property: P::NOTIFY_TYPE,
@@ -479,8 +478,8 @@ fn a_requests_writes_to_one_log_commit_once() {
     }
     log.release_staged_write(&wait);
     settled(&log);
-    assert_eq!(storage.commits(), 1);
-    let stored = storage.stored.lock().unwrap().clone().unwrap();
+    assert_eq!(storage.syncs(), 1);
+    let stored = stored(&storage);
     assert_eq!(stored.reporting.notification_class, Some(9));
     assert_eq!(stored.reporting.notify_type, Some(NotifyType::ALARM));
 }
@@ -488,9 +487,9 @@ fn a_requests_writes_to_one_log_commit_once() {
 #[cfg(feature = "durable-writes")]
 #[test]
 fn a_staged_write_whose_commit_fails_is_refused() {
-    let storage = MemoryLog::<BACnetLogRecord>::new();
+    let storage = Counted::new();
     let mut log = trend_log(&storage);
-    storage.fail_next.store(true, Ordering::SeqCst);
+    storage.fail_next();
     let wait = staged(log.stage_writes(&[class_write(9)]));
     wait.block();
     let result = log.write_property(
@@ -512,7 +511,7 @@ fn a_staged_write_whose_commit_fails_is_refused() {
 #[cfg(feature = "durable-writes")]
 #[test]
 fn a_second_request_waits_for_a_staged_write() {
-    let storage = MemoryLog::<BACnetLogRecord>::new();
+    let storage = Counted::new();
     let mut log = trend_log(&storage);
     let wait = staged(log.stage_writes(&[class_write(9)]));
     wait.block();
@@ -533,7 +532,7 @@ fn a_second_request_waits_for_a_staged_write() {
 #[test]
 fn a_staged_write_never_made_puts_storage_back() {
     // Released by its request.
-    let storage = MemoryLog::<BACnetLogRecord>::new();
+    let storage = Counted::new();
     let mut log = trend_log(&storage);
     let wait = staged(log.stage_writes(&[class_write(9)]));
     wait.block();
@@ -541,10 +540,10 @@ fn a_staged_write_never_made_puts_storage_back() {
     log.release_staged_write(&wait);
     settled(&log);
     assert_eq!(stored_class(&storage), None);
-    assert_eq!(storage.commits(), 2);
+    assert_eq!(storage.syncs(), 2);
 
     // Outlived on the operation task's clock.
-    let storage = MemoryLog::<BACnetLogRecord>::new();
+    let storage = Counted::new();
     let mut log = trend_log(&storage);
     staged(log.stage_writes(&[class_write(9)])).block();
     let start = core::time::Duration::from_secs(5);
@@ -556,14 +555,14 @@ fn a_staged_write_never_made_puts_storage_back() {
     assert_eq!(stored_class(&storage), None);
 
     // Dropped with the log.
-    let storage = MemoryLog::<BACnetLogRecord>::new();
+    let storage = Counted::new();
     let mut log = trend_log(&storage);
     staged(log.stage_writes(&[class_write(9)])).block();
     drop(log);
     assert_eq!(stored_class(&storage), None);
 
     // Settled as the server stops.
-    let storage = MemoryLog::<BACnetLogRecord>::new();
+    let storage = Counted::new();
     let mut log = trend_log(&storage);
     staged(log.stage_writes(&[class_write(9)])).block();
     log.settle_forgotten_writes().unwrap().block();
@@ -576,7 +575,7 @@ fn a_staged_write_never_made_puts_storage_back() {
 #[cfg(feature = "durable-writes")]
 #[test]
 fn only_kept_settings_stage() {
-    let storage = MemoryLog::<BACnetLogRecord>::new();
+    let storage = Counted::new();
     let mut log = trend_log(&storage);
     let threshold = PendingWrite {
         property: P::NOTIFICATION_THRESHOLD,
@@ -591,9 +590,9 @@ fn only_kept_settings_stage() {
         value: PropertyValue::Unsigned(3),
     };
     assert!(matches!(log.stage_writes(&[refused]), StageStep::Skip));
-    assert_eq!(storage.commits(), 0);
-    let storage = MemoryLog::<BACnetLogMultipleRecord>::new();
-    let mut multiple = TrendLogMultipleObject::with_persistence(1, "TLM", 8, storage).unwrap();
+    assert_eq!(storage.syncs(), 0);
+    let storage = Counted::new();
+    let mut multiple = TrendLogMultipleObject::with_storage(1, "TLM", 8, storage).unwrap();
     let increment = PendingWrite {
         property: P::CLIENT_COV_INCREMENT,
         array_index: None,
@@ -610,7 +609,7 @@ fn only_kept_settings_stage() {
 #[cfg(feature = "durable-writes")]
 #[test]
 fn detection_turned_back_on_commits_the_restarted_counts() {
-    let storage = MemoryLog::<BACnetLogRecord>::new();
+    let storage = Counted::new();
     let mut log = trend_log(&storage);
     log.write_property(
         P::EVENT_DETECTION_ENABLE,
@@ -628,7 +627,7 @@ fn detection_turned_back_on_commits_the_restarted_counts() {
         value: PropertyValue::Boolean(true),
     };
     staged(log.stage_writes(&[on])).block();
-    let stored = storage.stored.lock().unwrap().clone().unwrap();
+    let stored = stored(&storage);
     assert_eq!(stored.reporting.event_detection_enable, Some(true));
     assert_eq!(
         (
@@ -645,7 +644,7 @@ fn detection_turned_back_on_commits_the_restarted_counts() {
 #[cfg(feature = "durable-writes")]
 #[test]
 fn a_write_nobody_staged_supersedes_a_staged_one() {
-    let storage = MemoryLog::<BACnetLogRecord>::new();
+    let storage = Counted::new();
     let mut log = trend_log(&storage);
     let wait = staged(log.stage_writes(&[class_write(9)]));
     wait.block();
@@ -656,8 +655,11 @@ fn a_write_nobody_staged_supersedes_a_staged_one() {
         None,
     )
     .unwrap();
-    // The staged commit, the one putting storage back, and the new write's.
-    assert_eq!(storage.commits(), 3);
+    // The staged transaction's sync, then the one putting storage back
+    // and the new write's: one sync for both when the writer takes them
+    // in one pass, two when it had already taken the first.
+    let syncs = storage.syncs();
+    assert!((2..=3).contains(&syncs), "{syncs}");
     assert_eq!(stored_class(&storage), Some(4));
     assert!(!log.has_staged_write());
     log.write_property(
@@ -669,7 +671,7 @@ fn a_write_nobody_staged_supersedes_a_staged_one() {
     .unwrap();
     log.release_staged_write(&wait);
     settled(&log);
-    assert_eq!(storage.commits(), 4);
+    assert_eq!(storage.syncs(), syncs + 1);
     assert_eq!(stored_class(&storage), Some(9));
     assert_eq!(
         log.read_property(P::NOTIFICATION_CLASS, None).unwrap(),
@@ -690,7 +692,7 @@ fn an_over_long_message_text_is_refused_with_any_storage() {
     let long = "x".repeat(16 * 1024 + 1);
     let fits = "y".repeat(16 * 1024);
     let texts_property = P::EVENT_MESSAGE_TEXTS_CONFIG;
-    let storage = MemoryLog::<BACnetLogRecord>::new();
+    let storage = Counted::new();
     let mut log = trend_log(&storage);
     let whole = texts([long.as_str(), "", ""]);
     assert!(no_space(&log.write_property(
@@ -715,7 +717,7 @@ fn an_over_long_message_text_is_refused_with_any_storage() {
         };
         assert!(matches!(log.stage_writes(&[staged_write]), StageStep::Skip));
     }
-    assert_eq!(storage.commits(), 0);
+    assert_eq!(storage.syncs(), 0);
     let fitting = PropertyValue::CharacterString(fits);
     log.write_property(texts_property, Some(1), fitting.clone(), None)
         .unwrap();
@@ -726,12 +728,13 @@ fn an_over_long_message_text_is_refused_with_any_storage() {
         fitting
     );
 
-    // std: the file backend gives the same answer.
+    // std: storage in files gives the same answer.
     #[cfg(feature = "std")]
     {
         let base = super::tests::TempBase::new("long-text");
-        let files = Arc::new(FileLogPersistence::new(base.path()).unwrap());
-        let mut log = EventLogObject::with_persistence(1, "EL", 8, files).unwrap();
+        let files =
+            Arc::new(FileLogStorage::new(base.path(), LockPolicy::WarnIfUnsupported).unwrap());
+        let mut log = EventLogObject::with_storage(1, "EL", 8, files).unwrap();
         let element = PropertyValue::CharacterString(long);
         assert!(no_space(&log.write_property(
             texts_property,

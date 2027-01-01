@@ -44,7 +44,7 @@ A named terminal UI profile keeps the same settings as `multicast`, `multicast_t
 
 ## Join from Python
 
-`BACnetClient`, `BACnetServer` and `BipEndpoint` take `multicast=`:
+`BACnetClient.bip`, `BACnetServer.bip` and `BACnetNode.bip` take `multicast=`:
 
 ```python
 import asyncio
@@ -53,7 +53,7 @@ from rusty_bacnet import BACnetClient, Multicast
 
 async def main():
     group = Multicast("239.255.66.1", ttl=2)
-    async with BACnetClient(interface="192.0.2.20", multicast=group) as client:
+    async with BACnetClient.bip(interface="192.0.2.20", multicast=group) as client:
         devices = await client.discover(wait=3.0)
         print([device.instance for device in devices])
 
@@ -61,14 +61,14 @@ async def main():
 asyncio.run(main())
 ```
 
-`Multicast(group, *, ttl=1, port=None)` takes the group's UDP port as `port`, by default the client's, server's or endpoint's own UDP port. Its constructor raises `ValueError` for `interface="0.0.0.0"`, `share_port_by_address=True`, `port=0` without `Multicast(port=...)`, another transport, or `foreign_device=`. See <a href={`${repository}/blob/v${release}/docs/python-api.md#bip-multicast`}>B/IP multicast</a> in the Python reference.
+`Multicast(group, *, ttl=1, port=None)` takes the group's UDP port as `port`, by default the client's, server's or node's own UDP port. `.bip` raises `ValueError` when it is combined with `interface="0.0.0.0"`, `share_port_by_address=True`, `port=0` without `Multicast(port=...)`, or `foreign_device=`. See <a href={`${repository}/blob/v${release}/docs/python-api.md#bip-multicast`}>B/IP multicast</a> in the Python reference.
 
 </TabItem>
 <TabItem label="Rust">
 
 ## Join from Rust
 
-Build the group with `BipMulticast::new(group)?`, then `with_ttl` and `with_port` as needed, and pass it to `.multicast(Some(group))` on the client, server or endpoint builder. On a `BipTransport` built by hand, `set_multicast` refuses a `0.0.0.0` interface at once. The <a href={`${repository}/blob/v${release}/docs/rust-api.md#bip-multicast-bip-m`}>B/IP multicast</a> section covers the sockets each OS uses.
+Build the group with `BipMulticast::new(group)?`, then `with_ttl` and `with_port` as needed, and pass it to `.multicast(Some(group))` on the client or server builder, or on a node's `BipLink`. On a `BipTransport` built by hand, `set_multicast` refuses a `0.0.0.0` interface at once. The <a href={`${repository}/blob/v${release}/docs/rust-api.md#bip-multicast-bip-m`}>B/IP multicast</a> section covers the sockets each OS uses.
 
 </TabItem>
 </Tabs>
@@ -80,7 +80,7 @@ A BBMD with a group serves it (J.8.3): broadcasts from the group go on to its BD
 ```python
 from rusty_bacnet import BACnetServer, Bbmd, Multicast
 
-server = BACnetServer(
+server = BACnetServer.bip(
     1234, interface="192.0.2.10",
     bbmd=Bbmd(["192.0.2.10:47808", "198.51.100.2:47808"], accept_foreign_devices=True),
     multicast=Multicast("239.255.66.1"),

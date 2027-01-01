@@ -100,7 +100,7 @@ async fn unsupported_local_confirmed_request_receives_reject() {
     let (client_transport, mut peer_transport) =
         LoopbackTransport::pair(client_mac.clone(), peer_mac);
     let mut peer_rx = peer_transport.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .build()
         .await
@@ -139,7 +139,7 @@ async fn unsupported_routed_confirmed_request_receives_routed_reject() {
     let (client_transport, mut router_transport) =
         LoopbackTransport::pair(client_mac.clone(), router_mac);
     let mut router_rx = router_transport.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .build()
         .await
@@ -173,7 +173,7 @@ async fn unknown_confirmed_service_receives_unrecognized_service_reject() {
     let (client_transport, mut peer_transport) =
         LoopbackTransport::pair(client_mac.clone(), vec![0x22]);
     let mut peer_rx = peer_transport.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .build()
         .await
@@ -208,7 +208,7 @@ async fn segmented_confirmed_request_is_aborted_by_responding_client() {
     let (client_transport, mut peer_transport) =
         LoopbackTransport::pair(client_mac.clone(), vec![0x32]);
     let mut peer_rx = peer_transport.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .segmentation(bacnet_types::enums::Segmentation::SEGMENTED_TRANSMIT)
         .build()
@@ -247,7 +247,7 @@ async fn malformed_confirmed_cov_receives_reject_without_delivery() {
     let (client_transport, mut peer_transport) =
         LoopbackTransport::pair(client_mac.clone(), vec![0x42]);
     let mut peer_rx = peer_transport.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .build()
         .await
@@ -293,7 +293,7 @@ async fn partial_confirmed_cov_reports_missing_required_parameter() {
     let (client_transport, mut peer_transport) =
         LoopbackTransport::pair(client_mac.clone(), vec![0x44]);
     let mut peer_rx = peer_transport.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .build()
         .await
@@ -339,7 +339,7 @@ async fn invalid_confirmed_cov_representation_reports_invalid_data_encoding() {
     let (client_transport, mut peer_transport) =
         LoopbackTransport::pair(client_mac.clone(), vec![0x46]);
     let mut peer_rx = peer_transport.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .build()
         .await
@@ -381,7 +381,7 @@ async fn unsupported_confirmed_group_delivery_remains_silent() {
     let client_mac = vec![0x51];
     let (client_transport, mut peer_transport) = LoopbackTransport::pair(client_mac, vec![0x52]);
     let mut peer_rx = peer_transport.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .build()
         .await
@@ -419,7 +419,7 @@ async fn unsupported_confirmed_request_uses_immediate_reply_channel() {
     let (inbound_tx, inbound_rx) = mpsc::channel(1);
     let fallback_sends = Arc::new(Mutex::new(Vec::new()));
     let transport = immediate_reply_transport(local_mac, inbound_rx, Arc::clone(&fallback_sends));
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(transport)
         .build()
         .await
@@ -466,7 +466,7 @@ async fn global_broadcast_confirmed_request_remains_silent() {
     let (client_transport, mut peer_transport) =
         LoopbackTransport::pair(client_mac.clone(), vec![0x62]);
     let mut peer_rx = peer_transport.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .build()
         .await

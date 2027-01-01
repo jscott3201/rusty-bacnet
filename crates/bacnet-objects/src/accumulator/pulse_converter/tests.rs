@@ -319,8 +319,8 @@ fn datetime(frame: ClockFrame) -> PropertyValue {
 
 fn unspecified() -> PropertyValue {
     PropertyValue::List(vec![
-        PropertyValue::Date(UNSPECIFIED_DATETIME.0),
-        PropertyValue::Time(UNSPECIFIED_DATETIME.1),
+        PropertyValue::Date(UNSPECIFIED_DATE_TIME.0),
+        PropertyValue::Time(UNSPECIFIED_DATE_TIME.1),
     ])
 }
 

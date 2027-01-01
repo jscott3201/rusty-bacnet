@@ -5,8 +5,8 @@ import unittest
 from pathlib import Path
 
 from rusty_bacnet import (
-    BACnetClient, BACnetRouter, BACnetServer, BacnetError, BacnetTransportError, BipRouterPort,
-    ScEndpoint, ScHub, ScReconnect,
+    BACnetClient, BACnetNode, BACnetServer, BacnetError, BacnetTransportError,
+    ScHub, ScReconnect,
 )
 from sc_client_fixture import ClientScFixture, mtls
 
@@ -20,22 +20,20 @@ def over(presented, limit):
 
 class PeerChainLimitKeywordTests(unittest.TestCase):
     """Construction reads no file and dials nothing."""
-    # Each class, its keyword, its default, and settings for BACnet/SC. The
-    # classes that also run other transports default to None, so a limit
-    # given off BACnet/SC can be refused.
+    # Each class, its keyword, its default, and settings for BACnet/SC.
     CASES = (
-        (BACnetClient, "sc_peer_chain_limit", None, dict(
-            transport="sc", sc_hub="wss://localhost:1", sc_vmac=b"\x02\0\0\0\0\2",
-            sc_device_uuid=b"a" * 16, sc_ca_cert="/no/ca", sc_client_cert="/no/cert",
-            sc_client_key="/no/key")),
-        (BACnetServer, "sc_peer_chain_limit", None, dict(
-            device_instance=1, transport="sc", sc_hub="wss://localhost:1",
-            sc_vmac=b"\x02\0\0\0\0\4", sc_device_uuid=b"b" * 16, sc_ca_cert="/no/ca",
-            sc_client_cert="/no/cert", sc_client_key="/no/key")),
-        (ScEndpoint, "sc_peer_chain_limit", 4, dict(
-            device_instance=1, sc_hub="wss://localhost:1", sc_vmac=ENDPOINT_VMAC,
-            sc_ca_cert="/no/ca", sc_client_cert="/no/cert", sc_client_key="/no/key",
-            sc_device_uuid=b"c" * 16)),
+        (BACnetClient.sc, "peer_chain_limit", 4, dict(
+            hub="wss://localhost:1", vmac=b"\x02\0\0\0\0\2",
+            device_uuid=b"a" * 16, ca_cert="/no/ca", client_cert="/no/cert",
+            client_key="/no/key")),
+        (BACnetServer.sc, "peer_chain_limit", 4, dict(
+            device_instance=1, hub="wss://localhost:1",
+            vmac=b"\x02\0\0\0\0\4", device_uuid=b"b" * 16, ca_cert="/no/ca",
+            client_cert="/no/cert", client_key="/no/key")),
+        (BACnetNode.sc, "peer_chain_limit", 4, dict(
+            device_instance=1, hub="wss://localhost:1", vmac=ENDPOINT_VMAC,
+            ca_cert="/no/ca", client_cert="/no/cert", client_key="/no/key",
+            device_uuid=b"c" * 16)),
         (ScHub, "peer_chain_limit", 4, dict(
             listen="127.0.0.1:0", cert="/no/cert", key="/no/key", vmac=mtls.HUB_VMAC,
             ca_cert="/no/ca", device_uuid=mtls.HUB_UUID)),
@@ -43,7 +41,7 @@ class PeerChainLimitKeywordTests(unittest.TestCase):
 
     def test_every_sc_class_takes_one_to_sixteen_and_refuses_anything_else(self):
         for cls, keyword, default, settings in self.CASES:
-            with self.subTest(cls=cls.__name__):
+            with self.subTest(cls=cls.__qualname__):
                 parameter = inspect.signature(cls).parameters[keyword]
                 self.assertEqual(parameter.kind, inspect.Parameter.KEYWORD_ONLY)
                 self.assertEqual(parameter.default, default)
@@ -58,33 +56,8 @@ class PeerChainLimitKeywordTests(unittest.TestCase):
                     cls(**settings, **{keyword: -1})
                 with self.assertRaises(TypeError):
                     cls(**settings, **{keyword: "4"})
-                if default is None:
+                with self.assertRaises(TypeError):
                     cls(**settings, **{keyword: None})
-                else:
-                    with self.assertRaises(TypeError):
-                        cls(**settings, **{keyword: None})
-
-    def test_a_limit_on_another_transport_is_refused(self):
-        """A limit given off BACnet/SC would do nothing, so any value is
-        refused, the default's included; None, the default, is not."""
-        port = BipRouterPort(1, interface="127.0.0.1", port=0)
-        for cls, settings, application in (
-                (BACnetClient, {}, "client"),
-                (BACnetServer, {"device_instance": 1}, "client_and_server")):
-            router = {"router": BACnetRouter([port], application=application)}
-            for transport, extra in (("bip", {}), ("ipv6", {}), ("mstp", {}),
-                                     ("router", router)):
-                keywords = dict(settings, transport=transport, **extra)
-                with self.subTest(cls=cls.__name__, transport=transport):
-                    cls(**keywords, sc_peer_chain_limit=None)
-                    for count in (1, 4, 16):
-                        with self.assertRaises(ValueError) as caught:
-                            cls(**keywords, sc_peer_chain_limit=count)
-                        self.assertEqual(str(caught.exception),
-                                         "sc_peer_chain_limit applies only to transport='sc'")
-                    # A value out of range is refused for that first.
-                    with self.assertRaisesRegex(ValueError, RANGE):
-                        cls(**keywords, sc_peer_chain_limit=0)
 
 
 class PeerChainLimitTests(ClientScFixture):
@@ -131,11 +104,11 @@ class PeerChainLimitTests(ClientScFixture):
         hub = self.sc_hub()
         await asyncio.wait_for(hub.start(), 5)
         url = await hub.url()
-        within = self.client(url, sc_client_cert=self.chain("client", 3))
+        within = self.client(url, client_cert=self.chain("client", 3))
         await asyncio.wait_for(within.__aenter__(), 5)
 
-        longer = self.client(url, sc_client_cert=self.chain("client", 4),
-                             sc_vmac=b"\x02\0\0\0\0\7", sc_device_uuid=b"\x07" * 16)
+        longer = self.client(url, client_cert=self.chain("client", 4),
+                             vmac=b"\x02\0\0\0\0\7", device_uuid=b"\x07" * 16)
         with self.assertRaises(BacnetTransportError) as caught:
             await asyncio.wait_for(longer.__aenter__(), 5)
         # Only the refusing end learns the count: this node reads an alert.
@@ -152,8 +125,8 @@ class PeerChainLimitTests(ClientScFixture):
         roomy = self.sc_hub(peer_chain_limit=5, vmac=b"\x02\0\0\0\0\x0b",
                             device_uuid=b"\x0b" * 16)
         await asyncio.wait_for(roomy.start(), 5)
-        taken = self.client(await roomy.url(), sc_client_cert=self.chain("client", 4),
-                            sc_vmac=b"\x02\0\0\0\0\x08", sc_device_uuid=b"\x08" * 16)
+        taken = self.client(await roomy.url(), client_cert=self.chain("client", 4),
+                            vmac=b"\x02\0\0\0\0\x08", device_uuid=b"\x08" * 16)
         await asyncio.wait_for(taken.__aenter__(), 5)
         self.assertEqual((await roomy.status())["outcomes"]["peer_chain_refusals"], 0)
         sessions = await roomy.sessions()
@@ -166,7 +139,7 @@ class PeerChainLimitTests(ClientScFixture):
         hub = self.sc_hub(cert=self.chain("hub", 1))
         await asyncio.wait_for(hub.start(), 5)
         url = await hub.url()
-        client = self.client(url, sc_peer_chain_limit=1)
+        client = self.client(url, peer_chain_limit=1)
         with self.assertRaises(BacnetTransportError) as caught:
             await asyncio.wait_for(client.__aenter__(), 5)
         self.assertIn(over(2, 1), str(caught.exception))
@@ -174,22 +147,22 @@ class PeerChainLimitTests(ClientScFixture):
         self.assert_refusal(caught.exception, 2, 1)
         self.assertIsNone(caught.exception.sc_key_exchange_failure)
 
-        server = BACnetServer(
-            3000, transport="sc", sc_hub=url, sc_vmac=b"\x02\0\0\0\0\4",
-            sc_device_uuid=mtls.SERVER_UUID, sc_ca_cert=self.path("site.pem"),
-            sc_client_cert=self.path("server.pem"), sc_client_key=self.path("server.key"),
-            sc_peer_chain_limit=1)
+        server = BACnetServer.sc(
+            3000, hub=url, vmac=b"\x02\0\0\0\0\4",
+            device_uuid=mtls.SERVER_UUID, ca_cert=self.path("site.pem"),
+            client_cert=self.path("server.pem"), client_key=self.path("server.key"),
+            peer_chain_limit=1)
         self.addAsyncCleanup(self.stop_server, server)
         with self.assertRaises(BacnetError) as caught:
             await asyncio.wait_for(server.start(), 5)
         self.assertIn(over(2, 1), str(caught.exception))
         self.assert_refusal(caught.exception, 2, 1)
 
-        endpoint = ScEndpoint(
-            device_instance=4105, sc_hub=url, sc_vmac=ENDPOINT_VMAC,
-            sc_ca_cert=self.path("site.pem"), sc_client_cert=self.path("server.pem"),
-            sc_client_key=self.path("server.key"), sc_device_uuid=b"\x5e" * 16,
-            sc_peer_chain_limit=1)
+        endpoint = BACnetNode.sc(
+            device_instance=4105, hub=url, vmac=ENDPOINT_VMAC,
+            ca_cert=self.path("site.pem"), client_cert=self.path("server.pem"),
+            client_key=self.path("server.key"), device_uuid=b"\x5e" * 16,
+            peer_chain_limit=1)
         self.addAsyncCleanup(self.close_endpoint, endpoint)
         with self.assertRaises(BacnetError) as caught:
             await asyncio.wait_for(endpoint.start(), 10)
@@ -197,7 +170,7 @@ class PeerChainLimitTests(ClientScFixture):
         self.assert_refusal(caught.exception, 2, 1)
 
         # The default takes it, and the hub refused nothing.
-        default = self.client(url, sc_vmac=b"\x02\0\0\0\0\x09", sc_device_uuid=b"\x09" * 16)
+        default = self.client(url, vmac=b"\x02\0\0\0\0\x09", device_uuid=b"\x09" * 16)
         await asyncio.wait_for(default.__aenter__(), 5)
         self.assertEqual((await hub.status())["outcomes"]["peer_chain_refusals"], 0)
 
@@ -205,7 +178,7 @@ class PeerChainLimitTests(ClientScFixture):
         first = self.sc_hub()
         await asyncio.wait_for(first.start(), 5)
         relay = await self.relay(await first.url())
-        client = self.client(relay.url, sc_peer_chain_limit=1,
+        client = self.client(relay.url, peer_chain_limit=1,
                              reconnect=ScReconnect(initial_delay_ms=20, max_delay_ms=20))
         await asyncio.wait_for(client.__aenter__(), 5)
         events = await client.connection_events()

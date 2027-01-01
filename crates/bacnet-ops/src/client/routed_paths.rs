@@ -12,9 +12,9 @@
 //! [`Client::set_routed_path_limit`] and [`Client::clear_routed_path_limit`]
 //! change one, and [`Device::routed_path`] names the path a device behind a
 //! router is reached by. None of them sends anything to a device, and a
-//! change applies at once, also to a request waiting out the hold a request
-//! with no answer left on the path. The client does not shrink a request by
-//! itself after a timeout: setting a limit is the caller's step.
+//! change applies at once, also to a request waiting its turn on the path.
+//! The client does not shrink a request by itself after a timeout: setting
+//! a limit is the caller's step.
 
 use bacnet_client::client::{BACnetClient, RoutedPathLimitSource};
 use bacnet_transport::port::TransportPort;

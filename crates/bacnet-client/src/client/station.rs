@@ -18,6 +18,7 @@ use std::future::Future;
 
 use super::*;
 use bacnet_types::constructed::BACnetAddress;
+use bacnet_types::mac_text::StationText;
 
 /// One station a typed call goes to, and how it is reached: the one address
 /// type every typed call takes in its [`ToStation`] form.
@@ -809,7 +810,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         if self.network.transport().is_group_destination(mac) {
             return Err(Error::InvalidArgument(Refusal::text(format!(
                 "{} names this network's broadcast or a group, not one station",
-                station_text(network, mac)
+                StationText::new(network, mac)
             ))));
         }
         self.unconfirmed_local(mac, service_choice, service_data)
@@ -841,9 +842,12 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 "a directed Who-Is needs a unicast router on this link",
             ));
         }
-        self.ask_before(service_choice).await?;
+        self.ask_before(service_choice, service_data).await?;
         let priority = NetworkPriority::Normal;
-        match router {
+        // A group address names no one router, as the broadcast doesn't.
+        let one = router.filter(|mac| !self.network.transport().is_group_destination(mac));
+        let noted = self.routed_path_limits.sending_other(one, network);
+        let sent = match router {
             Some(router) => {
                 self.network
                     .send_apdu_routed(&buf, network, mac, router, false, priority)
@@ -854,7 +858,17 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     .send_apdu_routed_via_local_broadcast(&buf, network, mac, false, priority)
                     .await
             }
+        };
+        drop(noted);
+        if self.outcomes.is_some() {
+            let to = outcome::SentTo::Routed {
+                router,
+                network,
+                mac,
+            };
+            self.unconfirmed_ended(to, service_choice, service_data.len(), &sent);
         }
+        sent
     }
 
     /// The checks every address takes before any request state: a MAC that
@@ -900,10 +914,18 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         }
         match self.device_table.lock().get(network, mac) {
             Some(row) => Ok(Route::Via(MacAddr::from_slice(&row.mac_address))),
-            None => Err(Error::UnknownDevice {
-                device: station_text(network, mac),
-            }),
+            None => Err(unknown_station(network, mac)),
         }
+    }
+}
+
+/// `route_to`'s refusal of a station with no known router, out of line
+/// from the request path.
+#[cold]
+#[inline(never)]
+fn unknown_station(network: u16, mac: &[u8]) -> Error {
+    Error::UnknownDevice {
+        device: StationText::new(network, mac).to_string(),
     }
 }
 
@@ -925,12 +947,6 @@ fn check_station(network: u16, mac: &[u8]) -> Result<(), Error> {
         check_routed_unicast(network, mac.len())?;
     }
     Ok(())
-}
-
-/// `2:0x05`: a station as the CLI's target grammar writes it.
-pub(super) fn station_text(network: u16, mac: &[u8]) -> String {
-    let hex: String = mac.iter().map(|octet| format!("{octet:02X}")).collect();
-    format!("{network}:0x{hex}")
 }
 
 #[cfg(test)]

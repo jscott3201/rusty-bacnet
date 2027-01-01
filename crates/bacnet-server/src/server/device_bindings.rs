@@ -4,6 +4,7 @@ use super::*;
 use bacnet_encoding::primitives::{
     encode_app_object_id, encode_app_octet_string, encode_app_unsigned,
 };
+use bacnet_types::hex::Hex;
 use tokio::time::Instant as TokioInstant;
 
 /// Maximum number of configured and observed device bindings held by a server.
@@ -384,7 +385,7 @@ impl DeviceBindingTable {
                     "invalid device binding: Device {} is bound at {} as {role}, a broadcast \
                      or group address of this link; bind the device's unicast address",
                     binding.device.instance_number(),
-                    colon_hex(mac)
+                    Hex::lower(mac).separated(':')
                 ),
             )));
         }
@@ -760,14 +761,6 @@ fn group_hop(
             is_group(router_mac).then_some(("its router's MAC", router_mac))
         }
     }
-}
-
-/// `mac` as colon-separated hex octets, the form the address parsers take.
-fn colon_hex(mac: &[u8]) -> String {
-    mac.iter()
-        .map(|octet| format!("{octet:02x}"))
-        .collect::<Vec<_>>()
-        .join(":")
 }
 
 /// Whether a binding names one device this link can reach. A binding never

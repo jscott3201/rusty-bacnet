@@ -59,7 +59,7 @@ async fn ingress_canceled_stop_retains_join_and_actual_post_start_bip_fact() {
             if text.to_string() == "endpoint ingress is not running"
     ));
     let receivers = endpoint.start().await.unwrap();
-    assert_eq!(receivers.bip_broadcast_endpoint.unwrap().port(), 30001);
+    assert_eq!(receivers.link.bip_broadcast_endpoint.unwrap().port(), 30001);
     {
         let stop = endpoint.stop();
         tokio::pin!(stop);

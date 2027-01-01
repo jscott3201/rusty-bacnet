@@ -27,6 +27,7 @@ const COMMANDS: &[(&[&str], &[&str])] = &[
     (&["subscribe", "10.0.0.1", "ai:1"], TABLE_JSON),
     (&["control", "10.0.0.1", "enable"], TABLE_JSON),
     (&["reinit", "10.0.0.1", "warmstart"], TABLE_JSON),
+    (&["sc-cert", "validate", "10.0.0.1", "2"], TABLE_JSON),
     (&["alarms", "10.0.0.1"], TABLE_JSON),
     (&["alarm-summary", "10.0.0.1"], TABLE_JSON),
     (&["enrollment-summary", "10.0.0.1"], TABLE_JSON),

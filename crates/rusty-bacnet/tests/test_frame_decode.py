@@ -6,7 +6,7 @@ import socket
 import unittest
 
 from rusty_bacnet import (
-    BACnetClient, BipEndpoint, FrameSummary, ObjectIdentifier, ObjectType,
+    BACnetClient, BACnetNode, FrameSummary, ObjectIdentifier, ObjectType,
     PropertyIdentifier, decode_frame, decode_frame_tree,
 )
 
@@ -125,10 +125,10 @@ class FrameDecodeTests(unittest.TestCase):
 
 class TrapTranscriptTests(unittest.IsolatedAsyncioTestCase):
     async def test_existing_socket_records_responses_malformed_and_forwarded_frames(self):
-        async with BipEndpoint(715, interface="127.0.0.1", port=0) as endpoint:
-            frames = await endpoint.frames()
+        async with BACnetNode.bip(715, interface="127.0.0.1", port=0) as endpoint:
+            frames = await endpoint.client.frames()
             try:
-                async with BACnetClient(interface="127.0.0.1", port=0) as client:
+                async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                     await client.read_property(
                         await endpoint.local_address(), ObjectIdentifier(ObjectType.DEVICE, 715),
                         PropertyIdentifier.OBJECT_IDENTIFIER,

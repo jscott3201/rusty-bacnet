@@ -1,6 +1,6 @@
 //! Paired optional delay capability and object-owned flush command state.
 use super::*;
-use crate::device::AuditWriteSource;
+use crate::host::{AuditReporterState, AuditWriteSource};
 
 /// Audit Reporter Maximum_Send_Delay, in whole seconds (0 through 3600).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,7 +23,7 @@ impl AuditReporterObject {
     /// Author the optional delay/Send_Now pair, or change a live delay value.
     /// Presence is fixed throughout an active target ownership lifetime.
     pub fn set_maximum_send_delay(&mut self, delay: Option<AuditSendDelay>) -> Result<(), Error> {
-        let mut next = self.configuration_internal();
+        let mut next = self.configuration();
         next.maximum_send_delay = delay;
         self.change_configuration(next, None)
     }
@@ -34,12 +34,12 @@ impl AuditReporterObject {
         self.command_send_now(value, None)
     }
 
-    fn command_send_now(
+    pub(super) fn command_send_now(
         &mut self,
         value: bool,
         source: Option<&AuditWriteSource>,
     ) -> Result<(), Error> {
-        if self.configuration_internal().maximum_send_delay.is_none() {
+        if self.configuration().maximum_send_delay.is_none() {
             return Err(crate::common::unknown_property_error());
         }
         if let Some(sink) = self
@@ -67,68 +67,20 @@ impl AuditReporterObject {
     }
 }
 
-impl AuditReporterAuthority<'_> {
-    /// Write one of the concrete writable Reporter fields with original provenance.
-    pub fn write_property(
-        &mut self,
-        property: PropertyIdentifier,
-        value: PropertyValue,
-        index: Option<u32>,
-        source: Option<&AuditWriteSource>,
-    ) -> Result<(), Error> {
-        if property == PropertyIdentifier::DESCRIPTION {
-            return self.write_description(value, index, source);
-        }
-        if !matches!(
-            property,
-            PropertyIdentifier::MAXIMUM_SEND_DELAY | PropertyIdentifier::SEND_NOW
-        ) {
-            return Err(crate::common::write_access_denied_error());
-        }
-        let mut next = self.0.configuration_internal();
-        if next.maximum_send_delay.is_none() {
-            return Err(crate::common::unknown_property_error());
-        }
-        if index.is_some() {
-            return Err(crate::common::property_is_not_an_array_error());
-        }
-        if matches!(value, PropertyValue::Null) {
-            // Equal configuration still checks sealed ownership before no-op success.
-            return self.0.change_configuration(next, source);
-        }
-        match (property, value) {
-            (PropertyIdentifier::MAXIMUM_SEND_DELAY, PropertyValue::Unsigned(seconds)) => {
-                let seconds = u32::try_from(seconds)
-                    .map_err(|_| crate::common::value_out_of_range_error())?;
-                next.maximum_send_delay = Some(AuditSendDelay::new(seconds)?);
-                self.0.change_configuration(next, source)
-            }
-            (PropertyIdentifier::SEND_NOW, PropertyValue::Boolean(value)) => {
-                self.0.command_send_now(value, source)
-            }
-            _ => Err(crate::common::invalid_data_type_error()),
-        }
-    }
-}
-
 impl AuditReporterStatus {
     /// Current external capture evidence; internal command reset never changes it.
-    #[doc(hidden)]
     pub fn capture_revision(&self) -> u64 {
         self.0.lock().capture_revision
     }
     /// Monotonic configuration identity, independently of summary filtering.
-    #[doc(hidden)]
     pub fn configuration_epoch(&self) -> u64 {
         self.0.lock().configuration_epoch
     }
     /// Object-owned command readback; FALSE also represents terminal failure quiescence.
-    #[doc(hidden)]
     pub fn send_now(&self) -> bool {
         self.0.lock().send_now
     }
     /// Check command identity before preparing any external consequence.
-    #[doc(hidden)]
     pub fn validate_send_now(&self, captured: bool) -> Result<(), Error> {
         let state = self.0.lock();
         if state.command_revision == u64::MAX || (captured && state.capture_revision == u64::MAX) {
@@ -137,7 +89,6 @@ impl AuditReporterStatus {
         Ok(())
     }
     /// Commit one validated command after resource preparation, before queue publication.
-    #[doc(hidden)]
     pub fn commit_send_now(&self, value: bool, fence: u64, captured: bool) -> Result<(), Error> {
         let mut state = self.0.lock();
         let revision = state
@@ -161,7 +112,6 @@ impl AuditReporterStatus {
         Ok(())
     }
     /// Queue owns ordering: a later TRUE fence cannot be cleared by older work.
-    #[doc(hidden)]
     pub fn settle_send_now(&self, first_unsent: Option<u64>) {
         let mut state = self.0.lock();
         if first_unsent.is_none_or(|first| first > state.command_fence) {

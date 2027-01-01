@@ -17,6 +17,8 @@ mod points;
 mod preview;
 mod priorities;
 mod readings;
+mod sc_port_errors;
+mod sc_port_steps;
 mod specs;
 mod value;
 mod walk;
@@ -38,10 +40,13 @@ pub(crate) use device::PyDevice;
 pub(crate) use discovered::PyDiscovered;
 pub(crate) use errors::ops_err;
 pub(crate) use priorities::{PyPriorityView, PyWritePolicy};
+pub(crate) use sc_port_errors::{BacnetScPortError, port_refused as sc_port_refused};
+pub(crate) use sc_port_steps::{PyScPortVerdict, pem_arg, slot_arg};
 pub(crate) use specs::target_arg;
 pub(crate) use value::json_to_py;
 pub(crate) use watch::{
-    Ended, WatchShared, client_settings, watch_lifetime_arg, watch_poll_arg, watch_subscribe_arg,
+    Ended, WatchShared, client_settings, watch_lifetime_ms_arg, watch_poll_ms_arg,
+    watch_subscribe_arg,
 };
 
 /// The high-level client over the binding's transport.
@@ -98,7 +103,7 @@ pub(crate) fn resolve_scope_arg(scope: Option<&Bound<'_, PyAny>>) -> PyResult<Re
 
 /// A refusal as Python shows it: where the operations core says only
 /// which link reaches an address (it names no front end's option), the
-/// keyword that picks that link here.
+/// constructor for that link here.
 pub(crate) fn link_hint(reason: String) -> String {
     use bacnet_ops::target::{NEEDS_BIP6, NEEDS_MSTP};
     let transport = match () {
@@ -106,7 +111,7 @@ pub(crate) fn link_hint(reason: String) -> String {
         () if reason.ends_with(NEEDS_MSTP) => "mstp",
         () => return reason,
     };
-    format!("{reason} (BACnetClient(transport='{transport}'))")
+    format!("{reason} (BACnetClient.{transport})")
 }
 
 /// Why a router's application can't reach the station a local address
@@ -115,8 +120,8 @@ pub(crate) fn link_hint(reason: String) -> String {
 /// the send itself would fail with the router's refusal.
 fn no_one_network(shown: &str) -> PyErr {
     PyValueError::new_err(format!(
-        "a client on transport='router' is on each of the router's networks, so the local \
-         address {shown} names no one station: name the station with its network \
+        "a client on a router is on each of the router's networks, so the local address \
+         {shown} names no one station: name the station with its network \
          ('5:0x0A000001BAC0'), or the device by its network and instance ('5:1234')"
     ))
 }
@@ -187,6 +192,9 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<watch_update::PyWatchUpdate>()?;
     m.add_class::<watch_update::PyWatchReason>()?;
     m.add_class::<watch_update::PyWatchMove>()?;
+    m.add_class::<watch_update::PyWatchRestart>()?;
+    sc_port_steps::register(m)?;
+    sc_port_errors::register(m)?;
     errors::register(m)
 }
 

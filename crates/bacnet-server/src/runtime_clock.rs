@@ -17,26 +17,16 @@
 //! An unsynchronized Device clock still reads wall time from `SystemTime`.
 
 use std::sync::OnceLock;
-use std::time::Instant;
 
 use bacnet_time::HostClock;
 
-/// Now, on tokio's clock.
-///
-/// In production this is exactly `Instant::now()`: only tokio's `test-util`
-/// feature can pause the clock, and it is a dev-dependency, so a release
-/// build reads the system's monotonic clock with or without a runtime. Under
-/// `#[tokio::test(start_paused = true)]` it reads the paused clock, so a test
-/// steps these windows with `tokio::time::advance` and a runner stall can't
-/// move one.
-///
-/// Each of these windows takes every instant it stores or compares from
-/// here, never from `Instant::now()` directly: under a paused clock the two
-/// differ, and a window measured between them would be wrong. A paused test
-/// that hands one of them an instant builds it from here too.
-pub(crate) fn now() -> Instant {
-    tokio::time::Instant::now().into_std()
-}
+/// Now, on tokio's clock: in production exactly `Instant::now()`, since
+/// tokio's `test-util` feature, which alone can pause the clock, is a
+/// dev-dependency here. Under `#[tokio::test(start_paused = true)]` a test
+/// steps these windows with `tokio::time::advance`, and a runner stall
+/// can't move one. A paused test that hands one of them an instant builds
+/// it from here too.
+pub(crate) use bacnet_transport::runtime_clock::now;
 
 /// Tokio's clock as the cores' timeline (#2303): the one map from the
 /// server's instants to the `bacnet_time::Instant`s the COV table stores

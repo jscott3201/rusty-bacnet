@@ -2,6 +2,7 @@
 use std::time::Duration;
 
 use bacnet_types::error::Error;
+use bytes::Bytes;
 
 /// The close status for a connection this node ends on purpose: an RFC 6455
 /// normal closure, which the peer maps to `WEBSOCKET_CLOSED_BY_PEER` (Annex
@@ -23,10 +24,20 @@ pub(crate) const CLOSE_GRACE: Duration = Duration::from_secs(1);
 /// Implementations wrap the platform WebSocket driver (e.g. `tokio-tungstenite`).
 /// A loopback implementation is provided for testing.
 pub trait WebSocketPort: Send + Sync + 'static {
-    /// Send a binary WebSocket message.
-    fn send(&self, data: &[u8]) -> impl std::future::Future<Output = Result<(), Error>> + Send;
+    /// Send a binary WebSocket message. The port takes the buffer the
+    /// transport encoded the message into, so handing it to a driver that
+    /// takes `Bytes`, as `tokio-tungstenite` does, needs no copy of its own
+    /// (#2919). The driver may still copy: tungstenite writes each frame's
+    /// payload into its write buffer once per send.
+    fn send(&self, data: Bytes) -> impl std::future::Future<Output = Result<(), Error>> + Send;
     /// Receive a binary WebSocket message. Blocks until a message is available.
-    fn recv(&self) -> impl std::future::Future<Output = Result<Vec<u8>, Error>> + Send;
+    ///
+    /// The transport reads the message out of the returned buffer and keeps
+    /// no slice of it afterwards: an NPDU it hands on is copied to its own
+    /// allocation. A port may therefore return a slice of a larger receive
+    /// buffer without that buffer being held any longer than the message
+    /// takes to handle.
+    fn recv(&self) -> impl std::future::Future<Output = Result<Bytes, Error>> + Send;
     /// Send a WebSocket close frame carrying `status`, or one with no status
     /// for `None`, and return once it is written. The transport calls this
     /// when it ends a connection (#2520): 1000 when it means to, such as on

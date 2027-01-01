@@ -1,6 +1,7 @@
 use super::*;
 use crate::analog::AnalogValueObject;
 use crate::clock::{ClockFrame, ClockReader};
+use crate::host::HostedDatabase;
 use crate::property_metadata::PropertyMetadata;
 use crate::trend::TrendLogObject;
 use bacnet_types::constructed::BACnetDeviceObjectPropertyReference;
@@ -273,6 +274,19 @@ impl BACnetObject for ConfigurableTrend {
     }
     fn property_metadata(&self) -> std::borrow::Cow<'_, [PropertyMetadata]> {
         self.inner.property_metadata()
+    }
+    fn check_claim(
+        &self,
+        claimed: bacnet_types::protocol_revision::ProtocolRevision,
+    ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
+        self.inner.check_claim(claimed)
+    }
+    fn tell_claim(
+        &mut self,
+        claimed: bacnet_types::protocol_revision::ProtocolRevision,
+        token: &crate::traits::ClaimToken,
+    ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
+        self.inner.tell_claim(claimed, token)
     }
     fn read_property(&self, property: P, index: Option<u32>) -> Result<PropertyValue, Error> {
         if property == P::LOG_DEVICE_OBJECT_PROPERTY {
@@ -557,7 +571,7 @@ fn a_reference_naming_the_bound_device_stays_local_beside_a_lower_one() {
         ),
     ] {
         let (mut db, oid) = qualified_fixture(&[100], Some(named));
-        db.bind_local_device_internal(Some(device_100));
+        db.bind_local_device(Some(device_100));
         lower(&mut db);
         db.poll_trend_logs();
         assert_eq!(last_datum(&db, oid), logged, "naming Device {named}");

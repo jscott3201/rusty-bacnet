@@ -13,8 +13,8 @@ use bacnet_types::enums::{
 
 #[tokio::test(start_paused = true)]
 async fn answers_nobody_asked_for_and_octets_that_are_no_apdu_are_counted_and_dropped() {
-    let lab = lab(SessionRole::Both).await;
-    let client = lab.session.client().unwrap();
+    let lab = lab(Kind::Device).await;
+    let client = lab.node.client().unwrap();
     let (node, peer) = (Wire::mac(NODE), Wire::mac(PEER));
     let service_choice = ConfirmedServiceChoice::READ_PROPERTY;
     let stray = [
@@ -66,8 +66,8 @@ async fn answers_nobody_asked_for_and_octets_that_are_no_apdu_are_counted_and_dr
         lab.wire
             .deliver(&node, wire::frame(&peer, Bytes::from(npdu), false));
     }
-    eventually(WAIT, "each stray answer counted", async || {
-        let counters = lab.session.policy_counters();
+    wait_until_for(WAIT, "each stray answer counted", async || {
+        let counters = lab.node.policy_counters();
         (counters.unclaimed_terminal, counters.ingress_policy) == (4, 2)
     })
     .await;
@@ -77,11 +77,11 @@ async fn answers_nobody_asked_for_and_octets_that_are_no_apdu_are_counted_and_dr
     // #2617). The other strays, a server's Abort among them, which an idle
     // client would only drop, stay with the endpoint, which counts them, and
     // the node says nothing back to them.
-    eventually(WAIT, "the client's two Aborts", async || {
+    wait_until_for(WAIT, "the client's two Aborts", async || {
         lab.node_sent.len() == sent + 2
     })
     .await;
-    assert_eq!(lab.session.client_seat_counters().apdus, 2);
+    assert_eq!(lab.node.client_seat_counters().apdus, 2);
     let aborts: Vec<_> = lab.node_sent.frames()[sent..]
         .iter()
         .map(|frame| {
@@ -170,20 +170,20 @@ async fn ask_the_old_device(client: &BACnetClient<TestTransport>) -> [String; 2]
 
 #[tokio::test(start_paused = true)]
 async fn a_device_with_no_rpm_and_no_segmentation_fails_a_seated_client_as_a_standalone_one() {
-    let lab = lab(SessionRole::Both).await;
+    let lab = lab(Kind::Device).await;
     let device = old_device(&lab.wire).await;
     let standalone = other_client(&lab.wire).await;
     let expected = ask_the_old_device(&standalone).await;
     assert!(expected[0].contains("Reject"), "{expected:?}");
     assert!(expected[1].contains("Abort"), "{expected:?}");
 
-    let client = lab.session.client().unwrap();
+    let client = lab.node.client().unwrap();
     let asked = tokio::time::Instant::now();
     assert_eq!(ask_the_old_device(&client).await, expected);
     // Each refusal ended its request at once, not at a timeout.
     assert_eq!(asked.elapsed(), Duration::ZERO);
-    assert_eq!(lab.session.active_leases(), 0);
-    assert_eq!(lab.session.policy_counters().unclaimed_terminal, 0);
+    assert_eq!(lab.node.active_leases(), 0);
+    assert_eq!(lab.node.policy_counters().unclaimed_terminal, 0);
 
     device.abort();
     drop((client, standalone));

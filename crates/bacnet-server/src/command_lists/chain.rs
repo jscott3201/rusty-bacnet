@@ -19,7 +19,7 @@
 
 use std::sync::Arc;
 
-use bacnet_objects::command::CommandRun;
+use bacnet_objects::host::CommandRun;
 use bacnet_types::enums::{ErrorClass, ErrorCode};
 use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
@@ -103,7 +103,7 @@ async fn end_refused<H: RunHost>(host: &H, refused: TakenRuns) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bacnet_objects::command::RunPlan;
+    use bacnet_objects::host::RunPlan;
     use bacnet_types::enums::ObjectType;
 
     fn ch(instance: u32) -> ObjectIdentifier {

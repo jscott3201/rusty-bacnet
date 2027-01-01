@@ -1,14 +1,19 @@
 use super::*;
-use crate::session::bus_port::bus_port;
+use crate::node::bus_port::bus_port;
 use crate::source_audit::slots::SLOTS;
+
+/// How long the absolute deadlines may take to reclaim every invoke ID: the
+/// bound this test had before the shared helpers (#2917). The end awaited
+/// is those timers' own.
+const PAST_THE_DEADLINES: Duration = Duration::from_secs(4);
 
 #[tokio::test(start_paused = true)]
 async fn source_read_filters_priority_independence_and_unsupported_destinations() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::Both, &sink);
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(database(false), &sink).await;
+    node.start().await.unwrap();
+    let client = client_of(&node);
     for (level, bits, property, reports) in [
         (AuditLevel::NONE, 1, PropertyIdentifier::OBJECT_NAME, false),
         (
@@ -36,8 +41,7 @@ async fn source_read_filters_priority_independence_and_unsupported_destinations(
             true,
         ),
     ] {
-        session
-            .database
+        node.database
             .as_ref()
             .unwrap()
             .write()
@@ -94,8 +98,8 @@ async fn source_read_filters_priority_independence_and_unsupported_destinations(
     }
     assert!(requests.try_recv().is_err());
     assert!(records.try_recv().is_err());
-    assert_eq!(session.coordinator.active_count().unwrap(), 0);
-    session.stop().await.unwrap();
+    assert_eq!(node.coordinator.active_count().unwrap(), 0);
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -110,11 +114,11 @@ async fn source_read_filters_priority_independence_and_unsupported_destinations(
 async fn source_read_whole_operation_capacity_bounds_prelease_waiters_and_stop() {
     let (peer, mut requests) = network().await;
     let (sink, _records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
-    session.start().await.unwrap();
-    let client = client_of(&session);
-    let source = Arc::clone(session.source_audit.as_ref().unwrap());
-    let database = Arc::clone(session.database.as_ref().unwrap());
+    let mut node = node(database(false), &sink).await;
+    node.start().await.unwrap();
+    let client = client_of(&node);
+    let source = Arc::clone(node.source_audit.as_ref().unwrap());
+    let database = Arc::clone(node.database.as_ref().unwrap());
     let guard = database.write().await;
     let mut tasks = Vec::new();
     for n in 0..SLOTS {
@@ -125,11 +129,11 @@ async fn source_read_whole_operation_capacity_bounds_prelease_waiters_and_stop()
             None,
         ));
     }
-    eventually(WAIT, "every source operation is in use", async || {
+    wait_until_for(WAIT, "every source operation is in use", async || {
         source.available_operations() == 0
     })
     .await;
-    assert_eq!(session.coordinator.active_count().unwrap(), 0);
+    assert_eq!(node.coordinator.active_count().unwrap(), 0);
     // One more waits for a slot, in its caller's task (#2617).
     let waiter = start_read(
         &client,
@@ -140,17 +144,17 @@ async fn source_read_whole_operation_capacity_bounds_prelease_waiters_and_stop()
     tokio::time::sleep(Duration::from_millis(10)).await;
     assert!(!waiter.is_finished());
     tasks.push(waiter);
-    // Seal while the admitted ones wait for the DB in the session's tasks
+    // Seal while the admitted ones wait for the DB in the node's tasks
     // (#2755): no lease or egress yet.
-    let coordinator = Arc::clone(&session.coordinator);
-    let stop = session.stop();
+    let coordinator = Arc::clone(&node.coordinator);
+    let stop = node.stop();
     tokio::pin!(stop);
     assert!(timeout(Duration::from_millis(10), &mut stop).await.is_err());
     assert!(source.sealed());
     drop(guard);
     stop.await.unwrap();
     for task in tasks {
-        assert!(timeout(WAIT, task).await.unwrap().unwrap().is_err());
+        assert!(bounded_for(WAIT, task).await.unwrap().is_err());
     }
     assert!(requests.try_recv().is_err());
     assert_eq!(coordinator.active_count().unwrap(), 0);
@@ -162,9 +166,9 @@ async fn source_read_whole_operation_capacity_bounds_prelease_waiters_and_stop()
 async fn source_read_audit_capacity_deadline_health_and_later_recovery() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(true), SessionRole::ClientOnly, &sink);
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(database(true), &sink).await;
+    node.start().await.unwrap();
+    let client = client_of(&node);
     let mut first_notification = None;
     for _ in 0..64 {
         let read = start_read(
@@ -183,7 +187,7 @@ async fn source_read_audit_capacity_deadline_health_and_later_recovery() {
             first_notification = Some(envelope);
         }
     }
-    assert_eq!(session.coordinator.active_count().unwrap(), 64);
+    assert_eq!(node.coordinator.active_count().unwrap(), 64);
     let read = start_read(
         &client,
         peer.local_mac(),
@@ -198,7 +202,7 @@ async fn source_read_audit_capacity_deadline_health_and_later_recovery() {
         "delivery exhaustion cannot replace RP result"
     );
     assert_eq!(
-        reliability(&session).await,
+        reliability(&node).await,
         Reliability::COMMUNICATION_FAILURE.to_raw()
     );
     assert!(
@@ -217,23 +221,22 @@ async fn source_read_audit_capacity_deadline_health_and_later_recovery() {
         }),
     )
     .await;
-    eventually(WAIT, "63 invoke IDs are active", async || {
-        session.coordinator.active_count().unwrap() == 63
+    wait_until_for(WAIT, "63 invoke IDs are active", async || {
+        node.coordinator.active_count().unwrap() == 63
     })
     .await;
     assert_eq!(
-        reliability(&session).await,
+        reliability(&node).await,
         Reliability::COMMUNICATION_FAILURE.to_raw(),
         "earlier success cannot erase later overload"
     );
     // Absolute deadlines reclaim all shared IDs without audit retries or backlog.
-    timeout(Duration::from_secs(4), async {
-        while session.coordinator.active_count().unwrap() != 0 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    wait_until_for(
+        PAST_THE_DEADLINES,
+        "the deadlines to reclaim every ID",
+        async || node.coordinator.active_count().unwrap() == 0,
+    )
+    .await;
     assert!(records.try_recv().is_err());
     let read = start_read(
         &client,
@@ -256,11 +259,11 @@ async fn source_read_audit_capacity_deadline_health_and_later_recovery() {
         }),
     )
     .await;
-    eventually(WAIT, "Reliability is NO_FAULT_DETECTED", async || {
-        reliability(&session).await == Reliability::NO_FAULT_DETECTED.to_raw()
+    wait_until_for(WAIT, "Reliability is NO_FAULT_DETECTED", async || {
+        reliability(&node).await == Reliability::NO_FAULT_DETECTED.to_raw()
     })
     .await;
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -270,12 +273,15 @@ async fn source_read_stop_and_drop_cancel_owned_work_with_held_client_clones() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     for stop in [true, false] {
-        let mut session = session(database(true), SessionRole::Both, &sink);
-        session.client_config.apdu_timeout_ms = 60_000;
-        session.start().await.unwrap();
-        let client = client_of(&session);
-        let weak_db = Arc::downgrade(session.database.as_ref().unwrap());
-        let coordinator = Arc::clone(&session.coordinator);
+        let mut node = node(database(true), &sink).await;
+        node.client_config.requests = node
+            .client_config
+            .requests
+            .with_apdu_timeout(std::time::Duration::from_secs(60));
+        node.start().await.unwrap();
+        let client = client_of(&node);
+        let weak_db = Arc::downgrade(node.database.as_ref().unwrap());
+        let coordinator = Arc::clone(&node.coordinator);
         let pending = start_read(
             &client,
             peer.local_mac(),
@@ -285,10 +291,10 @@ async fn source_read_stop_and_drop_cancel_owned_work_with_held_client_clones() {
         let request = receive(&mut requests).await;
         let (invoke, rp) = read_request(&request);
         if stop {
-            session.stop().await.unwrap();
+            node.stop().await.unwrap();
         }
-        drop(session);
-        assert!(timeout(WAIT, pending).await.unwrap().unwrap().is_err());
+        drop(node);
+        assert!(bounded_for(WAIT, pending).await.unwrap().is_err());
         send(&peer, &request.source_mac, ack(invoke, &rp)).await;
         assert!(
             client
@@ -301,7 +307,7 @@ async fn source_read_stop_and_drop_cancel_owned_work_with_held_client_clones() {
                 .await
                 .is_err()
         );
-        eventually(
+        wait_until_for(
             WAIT,
             "invoke IDs are free and the database is dropped",
             async || coordinator.active_count().unwrap() == 0 && weak_db.upgrade().is_none(),
@@ -347,7 +353,7 @@ async fn source_read_and_target_reporting_remain_independent() {
     db.add(Box::new(reporter)).unwrap();
     db.get_mut(&oid(ObjectType::DEVICE, 456))
         .unwrap()
-        .device_authority_internal()
+        .device_authority()
         .unwrap()
         .provision_audit_recipient(bacnet_types::constructed::BACnetRecipient::Device(oid(
             ObjectType::DEVICE,
@@ -368,9 +374,9 @@ async fn source_read_and_target_reporting_remain_independent() {
         .build()
         .await
         .unwrap();
-    let mut session = session(database(false), SessionRole::Both, &sink);
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(database(false), &sink).await;
+    node.start().await.unwrap();
+    let client = client_of(&node);
     assert!(
         client
             .read_property(
@@ -400,7 +406,7 @@ async fn source_read_and_target_reporting_remain_independent() {
     );
     assert_eq!(source.result, None);
     assert_eq!(target_record.result, None);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     target_server.stop().await.unwrap();
     sink.stop().await.unwrap();
 }

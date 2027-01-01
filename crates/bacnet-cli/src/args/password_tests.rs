@@ -244,6 +244,38 @@ fn every_source_refuses_an_empty_or_over_long_password() {
     }
 }
 
+/// `sc-cert activate` is confirmed at a terminal, so `--password-stdin`
+/// could never work there: it is refused before standard input is read,
+/// and `--password` is taken as for `reinit`.
+#[test]
+fn sc_cert_activate_refuses_password_stdin_before_reading_it() {
+    let head = [
+        "bacnet",
+        "sc-cert",
+        "activate",
+        "--profile",
+        "lab",
+        "100",
+        "2",
+    ];
+    let line = |option: &'static str| head.iter().copied().chain([option]).collect::<Vec<_>>();
+    let mut cli = parse(line("--password-stdin")).unwrap();
+    let mut sources = Fake::with_stdin("lab-pass\n");
+    let refusal = resolve(&mut cli, &mut sources).unwrap_err().to_string();
+    assert_eq!(refusal, STDIN_AT_A_TERMINAL);
+    assert_eq!(sources.stdin.position(), 0, "standard input was not read");
+
+    let mut cli = parse(line("--password")).unwrap();
+    resolve(&mut cli, &mut Fake::with_env("lab-pass")).unwrap();
+    let Some(Command::ScCert {
+        step: crate::args::ScCertStep::Activate { password, .. },
+    }) = cli.command
+    else {
+        panic!("sc-cert activate");
+    };
+    assert_eq!(password.value(), Some("lab-pass"));
+}
+
 #[test]
 fn password_stdin_refuses_input_that_ends_first() {
     for result in resolved(&["--password-stdin"], || Fake::with_stdin("")) {

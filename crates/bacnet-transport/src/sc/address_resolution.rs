@@ -159,9 +159,9 @@ pub(super) async fn maybe_answer<W: WebSocketPort>(
     let mut bytes = BytesMut::new();
     encode_sc_message(&mut bytes, &reply);
     let sent = if supported {
-        ws.send(&bytes).await
+        ws.send(bytes.freeze()).await
     } else {
-        budget.send(ws, &bytes).await?
+        budget.send(ws, bytes.freeze()).await?
     };
     if let Err(e) = sent {
         warn!("BACnet/SC address-resolution reply send error: {}", e);
@@ -219,7 +219,7 @@ pub(super) async fn reject<W: WebSocketPort>(
     );
     let mut bytes = BytesMut::new();
     encode_sc_message(&mut bytes, &nak);
-    if let Err(e) = budget.send(ws, &bytes).await? {
+    if let Err(e) = budget.send(ws, bytes.freeze()).await? {
         warn!("BACnet/SC address-resolution NAK send error: {}", e);
     }
     Ok(true)

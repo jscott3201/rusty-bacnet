@@ -16,8 +16,10 @@
 /// The characters dropped from device text: every format character
 /// (general category Cf, Unicode 16: the bidirectional embeddings,
 /// overrides, isolates and marks, the zero-width ones, the tag characters
-/// and the rest), the variation selectors, the Hangul fillers, and a few
-/// others that show as nothing. Inclusive ranges.
+/// and the rest), every default-ignorable code point (Unicode 16's
+/// Default_Ignorable_Code_Point, assigned or not: a renderer draws none
+/// of them), the variation selectors, the Hangul fillers, and a few others
+/// that show as nothing. Inclusive ranges.
 pub const HIDDEN: &[(char, char)] = &[
     // Format characters (Cf).
     ('\u{00AD}', '\u{00AD}'),
@@ -30,8 +32,8 @@ pub const HIDDEN: &[(char, char)] = &[
     ('\u{180E}', '\u{180E}'),
     ('\u{200B}', '\u{200F}'),
     ('\u{202A}', '\u{202E}'),
-    ('\u{2060}', '\u{2064}'),
-    ('\u{2066}', '\u{206F}'),
+    // U+2065 among them is unassigned and default ignorable.
+    ('\u{2060}', '\u{206F}'),
     ('\u{FEFF}', '\u{FEFF}'),
     ('\u{FFF9}', '\u{FFFB}'),
     ('\u{110BD}', '\u{110BD}'),
@@ -39,13 +41,13 @@ pub const HIDDEN: &[(char, char)] = &[
     ('\u{13430}', '\u{1343F}'),
     ('\u{1BCA0}', '\u{1BCA3}'),
     ('\u{1D173}', '\u{1D17A}'),
-    // The tag block, Cf and unassigned alike.
-    ('\u{E0000}', '\u{E007F}'),
+    // Plane 14's first 4,096 code points, all default ignorable: the tag
+    // characters, variation selectors 17 to 256, and the unassigned rest.
+    ('\u{E0000}', '\u{E0FFF}'),
     // Variation selectors, Mongolian ones included.
     ('\u{180B}', '\u{180D}'),
     ('\u{180F}', '\u{180F}'),
     ('\u{FE00}', '\u{FE0F}'),
-    ('\u{E0100}', '\u{E01EF}'),
     // Hangul fillers.
     ('\u{115F}', '\u{1160}'),
     ('\u{3164}', '\u{3164}'),
@@ -100,6 +102,42 @@ mod tests {
         assert!(!is_hidden_on_screen('\u{200D}'));
         for ch in ['a', ' ', '\u{1F468}', '\u{00AC}', '\u{00AE}', '\u{FFFC}'] {
             assert!(!is_hidden(ch), "U+{:04X}", u32::from(ch));
+        }
+    }
+
+    /// Unicode 16.0's Default_Ignorable_Code_Point ranges, from the UCD's
+    /// DerivedCoreProperties.txt: code points a renderer may draw as
+    /// nothing, assigned or not.
+    const DEFAULT_IGNORABLE: [(char, char); 17] = [
+        ('\u{00AD}', '\u{00AD}'),
+        ('\u{034F}', '\u{034F}'),
+        ('\u{061C}', '\u{061C}'),
+        ('\u{115F}', '\u{1160}'),
+        ('\u{17B4}', '\u{17B5}'),
+        ('\u{180B}', '\u{180F}'),
+        ('\u{200B}', '\u{200F}'),
+        ('\u{202A}', '\u{202E}'),
+        ('\u{2060}', '\u{206F}'),
+        ('\u{3164}', '\u{3164}'),
+        ('\u{FE00}', '\u{FE0F}'),
+        ('\u{FEFF}', '\u{FEFF}'),
+        ('\u{FFA0}', '\u{FFA0}'),
+        ('\u{FFF0}', '\u{FFF8}'),
+        ('\u{1BCA0}', '\u{1BCA3}'),
+        ('\u{1D173}', '\u{1D17A}'),
+        ('\u{E0000}', '\u{E0FFF}'),
+    ];
+
+    /// Every default-ignorable code point is hidden, the unassigned ones
+    /// (U+2065, U+E0080 to U+E00FF, U+E01F0 to U+E0FFF) included: a
+    /// renderer draws none of them, so `"ad\u{2065}min"` would show as
+    /// `"admin"`.
+    #[test]
+    fn every_default_ignorable_code_point_is_hidden() {
+        for (low, high) in DEFAULT_IGNORABLE {
+            for ch in low..=high {
+                assert!(is_hidden(ch), "U+{:04X}", u32::from(ch));
+            }
         }
     }
 

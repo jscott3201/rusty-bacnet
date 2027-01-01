@@ -7,7 +7,9 @@ Portable BACnet/IP behaviour from Annex J of ASHRAE 135, for
 - `#![no_std]`, no allocator, no dependencies besides `bacnet-bip-codec`,
   `bacnet-npdu` (for `MAX_NPDU`, the longest NPDU B/IP carries) and
   `bacnet-time`. The codec is re-exported as `bacnet_bip_core::codec`,
-  since the API speaks its types.
+  since the API speaks its types. One module, `bip6`, needs an allocator
+  and sits behind the `alloc` feature, off by default; it adds no
+  dependency and no std.
 - Tables live in arrays whose size you pick with a const generic.
 - Time is an `Instant` you pass to each call; the crate reads no clock. It
   is `bacnet-time`'s, in nanoseconds, re-exported here, the same type
@@ -80,6 +82,24 @@ into your socket's buffer.
 
 The Tokio B/IP transport in `bacnet-transport` runs its node and its BBMD on
 this crate.
+
+The `bip6` module (feature `alloc`) is a B/IPv6 node's neighbour state, from
+Annex U.5: `Neighbours` keeps the table that maps each peer's VMAC to its
+B/IPv6 address, resolves the VMACs it lacks, and checks an address on file
+before a claim from another address may take its VMAC. It is plain state:
+
+- a send asks `route` where its NPDU goes, and for an unknown VMAC waits
+  under a `ResolutionId` or leaves a copy of the NPDU queued;
+- each datagram that names a peer goes to `learn`;
+- `poll(now)` says which requests to send, which queued NPDUs are ready,
+  and when to call again;
+- `poll_action()` says how each wait ended, and `take_counters()` drains
+  the counts.
+
+`random_vmac` shapes a random VMAC from octets you draw; the crate has no
+random source. The Tokio B/IPv6 transport runs on this module; the B/IPv6
+node's receive rules and foreign-device registration are still in that
+transport.
 
 ## Example
 

@@ -485,6 +485,7 @@ async fn loop_rules_keep_copies_off_the_receiving_network_and_global_broadcast()
     let broadcast = Reception {
         group: true,
         global: false,
+        port: None,
     };
     assert_eq!(
         forwarding.receive(&notification(9), broadcast).await,
@@ -497,6 +498,7 @@ async fn loop_rules_keep_copies_off_the_receiving_network_and_global_broadcast()
     let global = Reception {
         group: true,
         global: true,
+        port: None,
     };
     assert!(
         forwarding

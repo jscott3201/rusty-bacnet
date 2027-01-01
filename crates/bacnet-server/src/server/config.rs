@@ -36,7 +36,8 @@ pub struct ServerConfig {
     pub broadcast_address: Ipv4Addr,
     /// B/IP only: bind the interface address itself, so devices on other
     /// addresses of this host can share the port (#1538). Off by default.
-    /// Needs an explicit interface and a nonzero port; see
+    /// Needs an explicit interface; with port 0 the system picks a port free
+    /// on that address (#3153). See
     /// `BipTransport::set_share_port_by_address` for what changes. Only the
     /// B/IP builder reads it; a transport passed to `start` has its own.
     pub share_port_by_address: bool,
@@ -113,12 +114,16 @@ pub struct ServerConfig {
     /// with [`Error::protocol`]: a panic or an [`Error::reject`] is answered
     /// SERVICES / OTHER.
     pub on_reinitialize: Option<ReinitializeHandler>,
-    /// Told of each ReinitializeDevice the server accepts, after its own
-    /// Audit record, under the same database guard: a node's source Audit
-    /// on its seat records it too (#2617). Set by the node, not by an
-    /// application.
-    #[doc(hidden)]
-    pub accepted_reinitialize_audit: Option<super::reinitialize::EndpointReinitializeAudit>,
+    /// Storage for the certificates and direct-connect settings activated
+    /// on this server's BACnet/SC port (#2852; default: none). A
+    /// BACnet/SC port takes changes only on a server with both this and
+    /// [`on_reinitialize`](Self::on_reinitialize): an activation saves
+    /// what it puts into effect here, durably, before it takes effect, and
+    /// with no storage a written value could not survive a restart. A server
+    /// whose BACnet/SC port claims revision 24 is refused at its start
+    /// without it, and with storage that can never make a save durable. See
+    /// [`ScPortPersistence`](bacnet_objects::network_port::ScPortPersistence).
+    pub sc_port_persistence: Option<Arc<dyn bacnet_objects::network_port::ScPortPersistence>>,
     /// Local mutation authorization mode (default: permissive). SC mTLS channel/peer
     /// authentication is not service authorization. See [`MutationPolicy`].
     /// `DenyAll` denies every covered mutation without asking
@@ -150,7 +155,9 @@ pub struct ServerConfig {
     pub dcc_source_restriction: Option<DccSourceRestriction>,
     /// Optional global DISABLE_INITIATION budget; does not enable DCC authorization.
     pub dcc_disable_rate_limit: Option<DccDisableRateLimit>,
-    /// Optional password required for ReinitializeDevice.
+    /// Optional password required for ReinitializeDevice. A start refuses
+    /// it without [`on_reinitialize`](Self::on_reinitialize), which every
+    /// accepted request needs: the password would never be compared.
     pub reinit_password: Option<String>,
     /// The throttle on wrong DeviceCommunicationControl and
     /// ReinitializeDevice passwords, per source and for the whole server
@@ -273,6 +280,10 @@ impl std::fmt::Debug for ServerConfig {
                 &self.on_reinitialize.as_ref().map(|_| "<callback>"),
             )
             .field("policy", &self.policy.as_ref().map(|_| "<policy>"))
+            .field(
+                "sc_port_persistence",
+                &self.sc_port_persistence.as_ref().map(|_| "<storage>"),
+            )
             .field("audit_notification_sink", &self.audit_notification_sink)
             .field("dcc_password", &self.dcc_password.as_ref().map(|_| "***"))
             .field("dcc_policy", &self.dcc_policy)
@@ -321,6 +332,15 @@ impl ServerConfig {
             .filter(|policy| policy.decides_mutations())
     }
 
+    /// The policy asked about each change to a BACnet/SC port (#2852), the
+    /// one rule for the gate and the PICS: the installed policy, when it
+    /// decides such changes and [`MutationPolicy`] lets writes reach it.
+    /// `None` refuses every change unasked.
+    pub(crate) fn sc_port_change_decider(&self) -> Option<&Arc<dyn ServerPolicy>> {
+        let reached = self.mutation_policy == crate::mutation::MutationPolicy::Permissive;
+        (self.policy.as_ref()).filter(|policy| reached && policy.decides_sc_port_changes())
+    }
+
     /// How the COV table times confirmed notifications: this config's retry
     /// timeout and the server's retries, which the notification workers use.
     pub(crate) fn cov_flight_timing(&self) -> bacnet_device_core::cov::FlightTiming {
@@ -328,6 +348,41 @@ impl ServerConfig {
             bacnet_time::Duration::from_millis(self.cov_retry_timeout_ms),
             self.notification_retries,
         )
+    }
+
+    /// The storage this server's start probes and its activations save
+    /// to (#2852): its `sc_port_persistence`, when it also answers
+    /// ReinitializeDevice. Without both, no BACnet/SC port takes changes.
+    pub(crate) fn sc_port_storage(
+        &self,
+    ) -> Option<&Arc<dyn bacnet_objects::network_port::ScPortPersistence>> {
+        self.on_reinitialize
+            .as_ref()
+            .and(self.sc_port_persistence.as_ref())
+    }
+
+    /// The one rule for whether this server puts changes to its BACnet/SC
+    /// ports into effect (#2852, design note §6.6): it answers
+    /// ReinitializeDevice, has storage ([`sc_port_storage`](Self::sc_port_storage)),
+    /// and `probed`, its start's save of each port that can take a change,
+    /// saved them all. `None` when no port can take one: then nothing was
+    /// saved, and nothing is activated.
+    pub(crate) fn sc_port_activation(
+        &self,
+        probed: Option<Result<(), (ObjectIdentifier, Error)>>,
+    ) -> crate::sc_port_change::ScPortActivation {
+        use crate::sc_port_change::ScPortActivation;
+        if self.sc_port_storage().is_none() {
+            return ScPortActivation::NotConfigured;
+        }
+        match probed {
+            None => ScPortActivation::NoPortTakesChanges,
+            Some(Ok(())) => ScPortActivation::Activates,
+            Some(Err((port, error))) => ScPortActivation::StorageRefused {
+                port,
+                error: error.to_string(),
+            },
+        }
     }
 }
 
@@ -354,7 +409,7 @@ impl Default for ServerConfig {
             time_sync_policy: TimeSyncPolicy::default(),
             on_time_sync: None,
             on_reinitialize: None,
-            accepted_reinitialize_audit: None,
+            sc_port_persistence: None,
             mutation_policy: MutationPolicy::default(),
             policy: None,
             audit_notification_sink: None,
@@ -409,6 +464,10 @@ impl BipServerBuilder {
     }
 
     /// Set the directed broadcast address.
+    ///
+    /// If this is the interface's own address, no broadcast sent to it is
+    /// heard on Windows: see
+    /// [`BipTransport::new`](bacnet_transport::bip::BipTransport::new).
     pub fn broadcast_address(mut self, addr: Ipv4Addr) -> Self {
         self.config.broadcast_address = addr;
         self
@@ -454,7 +513,8 @@ impl BipServerBuilder {
     /// Bind the interface address itself, so devices on other addresses of
     /// this host can share the port, each getting only its own unicast
     /// (#1538). Off by default, which binds `0.0.0.0`. Needs an explicit
-    /// [`interface`](Self::interface) and a nonzero port, or `build` fails.
+    /// [`interface`](Self::interface), or `build` fails; with port 0 the
+    /// system picks a port free on that address (#3153).
     /// See [`BipTransport::set_share_port_by_address`] for what changes.
     pub fn share_port_by_address(mut self, enabled: bool) -> Self {
         self.config.share_port_by_address = enabled;

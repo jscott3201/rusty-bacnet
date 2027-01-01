@@ -61,33 +61,26 @@ fn beside(width: u16, app: &App, search: &WhoHasSearch) -> Option<u16> {
     (least <= room).then_some(content.min(room) as u16)
 }
 
-/// The panel's title: what was searched for, how many answered, when.
+/// The panel's title: what was searched for, in quotes and escaped as a
+/// string value shows (#2993), how many answered, when.
 fn title(search: &WhoHasSearch, age: &str, listening: bool) -> String {
+    let name = bacnet_ops::quoted::quote(&search.name);
     let found = match search.found.len() {
         1 => "1 found".to_string(),
         n => format!("{n} found"),
     };
     if search.passive {
         if !listening {
-            return format!(
-                " Stopped \"{}\" | {found} overheard | no live input | :find closes ",
-                search.name
-            );
+            return format!(" Stopped {name} | {found} overheard | no live input | :find closes ");
         }
-        return format!(
-            " Listening for \"{}\" | {found} overheard | :find closes ",
-            search.name
-        );
+        return format!(" Listening for {name} | {found} overheard | :find closes ");
     }
     let to = match &search.scope {
         Scope::Network(network) => format!(" on network {network}"),
         Scope::Global => " on every network".into(),
         _ => String::new(),
     };
-    format!(
-        " Who-Has \"{}\"{to} | {found} | sent {age} ago | :find closes ",
-        search.name
-    )
+    format!(" Who-Has {name}{to} | {found} | sent {age} ago | :find closes ")
 }
 
 /// What the panel shows with no result: for a Who-Has on this network

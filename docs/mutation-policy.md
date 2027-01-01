@@ -13,6 +13,7 @@ it decides:
 | `authorize_device_communication_control` | DeviceCommunicationControl, once the static DCC checks pass | allow |
 | `authorize_audit_notification` | storing a ConfirmedAuditNotification in the configured sink | deny |
 | `authorize_unconfirmed_audit_notification` | storing an UnconfirmedAuditNotification there | deny |
+| `authorize_sc_port_change` | a write to a BACnet/SC Network Port's direct-connect enables or Command, and the activation of what waits (#2852) | deny |
 
 With no policy installed (`ServerConfig::policy` is `None`) the server decides as
 those defaults do, except that it allows a covered mutation without decoding it
@@ -63,7 +64,7 @@ example one `FnPolicy` chain. The `MutationAuthorizer`,
 `LifeSafetyOperationAuthorizer`, `AuditNotificationAuthorizer` and
 `UnconfirmedAuditNotificationAuthorizer` aliases are gone. The shared endpoint's
 Device-write callback (`mutation::DeviceWriteAuthorizer` in 0.14 and 0.15) is gone
-too (#2617): an endpoint session runs this server, so its policy decides those
+too (#2617): an endpoint node runs this server, so its policy decides those
 writes as well. Decision counters behave as before: only a policy that decides
 mutations makes the server decode a mutation for authorization first, as an
 installed mutation authorizer did.
@@ -290,22 +291,26 @@ SERVICES / SERVICE_REQUEST_DENIED.
   `set_present_value_local`, life-safety arming) stay ungated by design — the
   same documented bypass contract as the RB-09 precedent. No raw
   server-receive path skips `mutations::Request`.
-- An endpoint session with a server role runs a full server, which takes
-  the policy of the builder given to `with_server`, and without one is
-  read-only (#2617). Python endpoints take `mutation_policy` with the
-  values above; without one their server is read-only too.
+- A node with a Device runs a full server, which takes the policy of the
+  builder given to `NodeBuilder::server`, and without one the full server's
+  default, permissive (#2617). Python's `BACnetNode` takes `mutation_policy`
+  with the values and the default above.
 
 - DeviceCommunicationControl and ReinitializeDevice keep their separate
   configuration paths.
 
 ## Python configuration
 
-`BACnetServer(..., mutation_policy="permissive")` selects the same native default.
-Set the keyword-only option to `"deny_all"` to deny valid inbound WriteProperty,
+`mutation_policy="permissive"`, on any of `BACnetServer`'s constructors, selects
+the same native default. Set it to `"deny_all"` to deny valid inbound WriteProperty,
 WritePropertyMultiple, CreateObject, DeleteObject, AddListElement,
 RemoveListElement, AtomicWriteFile, SubscribeCOV, SubscribeCOVProperty and
 SubscribeCOVPropertyMultiple decisions through the existing Rust gate. Denials
 use SERVICES / SERVICE_REQUEST_DENIED (with WPM's existing failed-reference shape).
+`"read_only"` (#2617) installs the policy of `read_only_server()`: the same
+denials but for the three COV subscription services, which it allows. It
+decides inline, as that policy does, and leaves time synchronization to
+`time_sync_policy`.
 
 The keyword also takes a callable (#1966), installed as the mutation decision of
 the server's `ServerPolicy`, so it is asked exactly where `authorize_mutation`
@@ -331,6 +336,40 @@ I/O. Reads and trusted local `write_property_local` calls remain available under
 `"deny_all"`. It also denies each Channel write of an inbound WriteGroup to a Channel
 added with `add_channel`. The option does not configure DCC, ReinitializeDevice, LifeSafety,
 Audit or endpoint authorization.
+
+## BACnet/SC port changes
+
+A BACnet/SC port's connection settings decide whom the device connects to and
+whom it accepts, so `authorize_sc_port_change` is asked about them on top of
+`authorize_mutation`, and independently of it: with no policy, with one that
+allows every mutation, and under `MutationPolicy::DenyAll`, these changes are
+refused with SERVICES / SERVICE_REQUEST_DENIED until that method allows them.
+The context names the port and the kind of change (`ScPortChangeKind`), never
+a setting's value (the value written to Command, which names the operation
+asked for, is part of the kind). The policy is asked with nothing of the
+server's locked, so one that takes its time holds up that request alone. A written value waits for a ReinitializeDevice ACTIVATE_CHANGES or
+WARMSTART, which is asked about too, with kind `Activate`, after its password:
+the password alone activates nothing, and while such values wait a requester
+the policy refuses cannot warm-start the device either. Allow only a requester
+whose `principal()` is a certificate you trust with the device's identity; a
+request a hub relayed carries none. Objects that write for a peer (Command,
+Channel, Schedule, Timer) and the local write API cannot change these rows.
+The rows take writes only on a server with a ReinitializeDevice handler and
+storage for what it activates (`sc_port_persistence`), which an activation
+saves before the change takes effect.
+`BACnetServer::sc_port_decision_counters()` counts the decisions by kind.
+
+A peer reaches this decision only on a device that claims Protocol_Revision 24,
+which a device with a BACnet/SC port can once it has what
+[the claim needs](rust-api.md#the-claimed-protocol_revision-2846) (#2852). Below
+24 the port has no such rows and no certificate Files.
+
+Python's form is `port_change_policy` on `BACnetServer.sc` and
+`BACnetNode.sc`: `"deny_all"`, the default, or a callable
+that gets an `ScPortChangeContext`. A Python server has no direct BACnet/SC
+listener, so its requests carry no principal: a callable that goes by
+`source_mac` trusts the hub, and every node the hub admits, with the device's
+identity. See [Certificates a peer can change](python-api.md#certificates-a-peer-can-change).
 
 ## Decision counters (Rust)
 

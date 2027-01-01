@@ -6,7 +6,8 @@
 //!
 //! One ReadProperty of the Device object's Object_Identifier by the
 //! wildcard instance names the device ([`Answer::Is`]). A device that
-//! refused that read before is asked for one instance's Device object
+//! refused that read within the last hour, or answers it without a name, is
+//! asked for one instance's Device object
 //! instead ([`Answer::Has`]), which names nothing for certain, as a gateway
 //! may answer for any instance.
 //!
@@ -25,14 +26,14 @@ use std::task::Poll;
 use bacnet_client::client::BACnetClient;
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::{ErrorCode, ObjectType, PropertyIdentifier};
-use bacnet_types::error::{Error, RemoteError};
+use bacnet_types::error::{Error, RemoteError, TogetherError};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use bytes::Bytes;
 
 use super::DeviceAddress;
 use crate::client::{Client, Reader, device_error, failed_locally, timed_out, unreachable};
 use crate::error::OpsError;
-use crate::format::RawRow;
+use crate::format::{PropertyError, RawRow};
 use crate::limits::RequestLimits;
 
 /// The most addresses a handle's first placement asks which device
@@ -61,6 +62,15 @@ pub enum Answer {
     Failed,
     /// It didn't answer.
     Silent,
+    /// It wasn't asked: it announced itself as this instance, another than
+    /// the one a write was for, while that waited for its turn there
+    /// (#3268). No question ends so.
+    Announced(u32),
+    /// The question wasn't sent: it was held back from the requests its
+    /// caller keeps [`together`](super::Device::together) (#3231), so
+    /// nothing is known of the device. A placement ([`placed`]), and a read
+    /// or a write that asked first, ends with it: nothing more is sent.
+    Together(TogetherError),
 }
 
 impl Answer {
@@ -84,7 +94,15 @@ impl Answer {
     /// answer, or the client's own failure). Silence, another instance, or
     /// no such Device object rule it out.
     fn open(self, instance: u32) -> bool {
-        self.confirms(instance) || matches!(self, Self::Unclear | Self::Failed)
+        self.confirms(instance) || matches!(self, Self::Unclear | Self::Failed | Self::Together(_))
+    }
+
+    /// Why the question was held back, if it was.
+    fn held_back(self) -> Option<TogetherError> {
+        match self {
+            Self::Together(held) => Some(held),
+            _ => None,
+        }
     }
 }
 
@@ -99,8 +117,13 @@ impl Answer {
 /// [`OpsError::NotConfirmed`] for one claim whose device didn't confirm
 /// the instance, naming it; [`OpsError::Ambiguous`] for several when none
 /// confirms (naming them all), or two or more are left open (naming
-/// those); [`OpsError::UnknownDevice`] for no claim at all.
+/// those); [`OpsError::UnknownDevice`] for no claim at all. Before any of
+/// these, [`OpsError::Together`] when a question was held back
+/// ([`Answer::Together`]): the answers say nothing without it.
 pub fn placed(instance: u32, asked: &[(DeviceAddress, Answer)]) -> Result<DeviceAddress, OpsError> {
+    if let Some(held) = asked.iter().find_map(|(_, answer)| answer.held_back()) {
+        return Err(OpsError::Together(held));
+    }
     let mut open: Vec<DeviceAddress> = asked
         .iter()
         .filter(|(_, answer)| answer.open(instance))
@@ -187,7 +210,8 @@ pub(crate) fn over_cap(
 /// remembered. Each request takes its turn at the device's gate under
 /// `limits`. Only a timeout is the device's silence ([`Answer::Silent`]):
 /// a router's reject or the link failing the send says nothing of it
-/// ([`Answer::Failed`]).
+/// ([`Answer::Failed`]), and nor does a question held back
+/// ([`Answer::Together`]).
 pub async fn identify<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     limits: &RequestLimits,
@@ -275,7 +299,9 @@ pub(crate) type Quiet = fn(&Error) -> Option<Answer>;
 /// The answer `error` makes when the device said nothing: none, or the
 /// client's own failure, which says nothing of it.
 pub(crate) fn silence(error: &Error) -> Option<Answer> {
-    if unreachable(error) {
+    if let Error::Together(held) = error {
+        Some(Answer::Together(*held))
+    } else if unreachable(error) {
         Some(Answer::Silent)
     } else if failed_locally(error) {
         Some(Answer::Failed)
@@ -289,7 +315,9 @@ pub(crate) fn silence(error: &Error) -> Option<Answer> {
 /// path can send), the link failing the send, or another of the client's
 /// own failures says nothing of the device ([`Answer::Failed`]).
 pub(crate) fn left_silence(error: &Error) -> Option<Answer> {
-    if timed_out(error) {
+    if let Error::Together(held) = error {
+        Some(Answer::Together(*held))
+    } else if timed_out(error) {
         Some(Answer::Silent)
     } else if unreachable(error) || failed_locally(error) {
         Some(Answer::Failed)
@@ -314,11 +342,23 @@ pub(crate) fn named(rows: &[RawRow]) -> Option<u32> {
     }
 }
 
+/// What came of a read that `rows` answer though they name no device
+/// ([`named`]): the error in them, or that they can't be read as a name. So
+/// is an error kept as text ([`PropertyError::Other`]): of a read this small,
+/// that is an answer that doesn't decode, as the client's, the link's and a
+/// router's failures are no answer and come another way.
+pub(crate) fn unnamed(rows: &[RawRow]) -> Error {
+    match rows.first() {
+        Some((_, Err(PropertyError::Remote(error)))) => Error::Remote(*error),
+        _ => Error::decoding(0, "the answer names no device"),
+    }
+}
+
 impl<T: TransportPort + 'static> Client<T> {
     /// Ask the device at `address` which instance it is: one ReadProperty
     /// of its Device object's Object_Identifier by the wildcard instance,
-    /// or, for a device that refused that before (or refuses it now), of
-    /// `instance`'s Device object, which only that device has. Through the
+    /// or, for a device that refused that within the hour, or doesn't name
+    /// itself now, of `instance`'s Device object, which only that device has. Through the
     /// device's gate and the client's rate, as any request; `quiet` says
     /// which errors are no answer.
     pub(crate) async fn which_at(

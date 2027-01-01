@@ -15,8 +15,10 @@ LegacyPermissive does **not** bypass a configured password. Without one, any
 requester whose request reaches the handler can change communications. Do not
 mistake this compatibility option, a shared password, a routed address, or an SC
 VMAC for authenticated source identity. Exact address restriction below is not
-principal authentication. Full auditing and broader abuse protection remain future work under
-the partial, separate #522 scope.
+principal authentication. Wrong passwords are throttled
+([Password throttle](#password-throttle)), a rate limit on DISABLE_INITIATION is
+optional, and a server with target Audit configured reports each change it
+carries out ([Audit records](#audit-records)).
 
 ## Migration
 
@@ -26,9 +28,7 @@ alongside `.dcc_password(...)` on the generic, B/IP or SC builder. Exhaustive
 The default is DenyAll, even for applications already setting `dcc_password`.
 
 Python: pass `dcc_policy="require_password"` alongside `dcc_password=...` to
-`BACnetServer`. The new argument is keyword-only; existing positional password
-and ReinitializeDevice arguments retain their positions. Exact lower-case values
-above are accepted; unknown strings raise `ValueError`, nonstrings `TypeError`.
+one of `BACnetServer`'s constructors. Exact lower-case values above are accepted; unknown strings raise `ValueError`, nonstrings `TypeError`.
 RequirePassword with absent or empty configuration fails before startup/dial
 (Python constructor: `ValueError`; Rust startup/build: configuration error).
 Under every policy, a configured `dcc_password` (or `reinit_password`) that is
@@ -43,11 +43,15 @@ below covers both services.
 
 Wrong DCC and ReinitializeDevice passwords are throttled (#2915), always, by
 two token buckets both services share: one per source and one for the whole
-server. A source is the address a request claims: the routed source when it
-names a valid one, else the link address (on BACnet/SC, the VMAC). It is not
-[request admission](request-admission.md#admission-and-overload)'s key, which
-counts a direct BACnet/SC peer by its certificate. Each wrong or
-missing password spends a token from both buckets; while either is empty, the
+server. A source is
+[request admission](request-admission.md#admission-and-overload)'s logical
+peer (#2954): the routed source when the request names a valid one; otherwise,
+for a direct BACnet/SC peer, the certificate its TLS handshake verified (the
+`ScPrincipal`, the SHA-256 of the leaf certificate); otherwise the link
+address, which for a BACnet/SC peer behind a hub is the VMAC the hub relayed.
+A direct BACnet/SC peer's bucket therefore follows its certificate across
+VMACs and reconnections, and a renewed certificate is a new source. Each wrong
+or missing password spends a token from both buckets; while either is empty, the
 request gets SECURITY/PASSWORD_FAILURE whatever its password, so the right
 password is refused too until a token comes back. The reply is the one a wrong
 password gets. A throttled refusal still runs the constant-time compare against
@@ -74,7 +78,7 @@ one back every 6 s; a table of 256 sources, where a new source replaces the one
 whose last wrong password is oldest. Out-of-range settings fail before startup.
 
 The global bucket is there because source addresses are claims anyone can
-forge: per-source buckets alone would let an attacker guess from ever new
+forge, and a direct BACnet/SC peer can name routed sources as a router does: per-source buckets alone would let an attacker guess from ever new
 addresses. Its price is that while an attacker keeps it empty, an operator's
 right password is refused too; raise its capacity where that matters more. In
 the same way, forging one operator's address can keep that operator out:
@@ -175,7 +179,7 @@ budget; this policy does not constrain that authority.
 This is not all-attempt, ingress, CPU, flood or password-guessing protection:
 decoding/password checks and earlier authorization denials remain unthrottled by
 this policy (the separate [password throttle](#password-throttle) covers
-password guessing). It does not authenticate sources, provide fair allocation, or complete #522.
+password guessing). It does not authenticate sources or provide fair allocation.
 
 ### Validation and timer order
 
@@ -260,15 +264,14 @@ the BACnet server**. The server receives claimed VMAC/NPDU source addresses;
 these tests do not bind them to certificates. Matching routed claims through
 different certified peers demonstrate address-policy behavior, not principal
 authentication. This evidence does not qualify reconnect/failover, external
-interoperability, a combined endpoint, full auditing or completion of #522.
+interoperability, a combined endpoint or full auditing.
 
 Local licensed ASHRAE 135-2020 §16.1 (printed 759–760) supplies the existing
 optional-password and deprecated-DISABLE rules; §18.6 (printed 795) describes
 SERVICE_REQUEST_DENIED for lack of authorization. The three configuration modes,
 nonempty startup requirement, deny-all default and optional rate limits are operator policy, not new
-normative claims. This does not expand authenticated-SC, physical-transport,
-full-conformance, Audit/#125, EventLog integration, additional #181 fault-family
-or GATE0007 qualification.
+normative claims. This does not expand authenticated-SC, physical-transport or
+full-conformance qualification.
 
 ## Audit records
 
@@ -337,5 +340,5 @@ events exclude duplicates, pre-handler admission/shutdown/Abort-fallback
 rejections, handlers cancelled before completion, timer expiry, and response
 delivery failures after commit. Existing admission counters cover their separate
 admission boundary. Source mismatch reuses `policy_denied_total` and the existing
-`policy_denied` DEBUG event/schema, without new counters. This remains partial
-#522 work, not full auditing, general abuse protection or principal authentication; #521 remains closed.
+`policy_denied` DEBUG event/schema, without new counters. This is not full
+auditing, general abuse protection or principal authentication.

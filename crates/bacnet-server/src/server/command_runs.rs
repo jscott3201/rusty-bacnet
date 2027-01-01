@@ -42,12 +42,12 @@ use super::request_tasks::RequestTaskSpawner;
 use super::*;
 use crate::command_lists::{RunHost, TakenRuns};
 use bacnet_device_core::write::Unfinished;
-use bacnet_objects::command::{CommandRun, WriteFailure};
+use bacnet_objects::host::{CommandRun, WriteFailure};
 use bacnet_services::read_property::ReadPropertyRequest;
 use bacnet_types::constructed::{BACnetActionCommand, BACnetDeviceObjectPropertyReference};
 
 /// The server handles a run owns while it waits out post delays. It is a
-/// host type, distinct from the `bacnet_objects::traits::CommandRunner`
+/// host type, distinct from the `bacnet_objects::host::CommandRunner`
 /// capability that objects lend it.
 pub(super) struct CommandRunner<T: TransportPort + 'static> {
     db: Arc<RwLock<ObjectDatabase>>,

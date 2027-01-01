@@ -15,7 +15,11 @@ fn decode_event_transition_bits(
     field: &'static str,
 ) -> Result<(EventTransitionBits, usize), Error> {
     let (content, end) = decode_ctx_primitive(data, offset, expected_tag, field)?;
-    if content.len() != 2 || content[0] != 5 || content[1] & 0x1f != 0 {
+    // Five unused bits, then one octet whose low five bits are clear.
+    let Some(bits) = content
+        .strip_prefix(&[5])
+        .filter(|bits| matches!(bits, [octet] if octet & 0x1f == 0))
+    else {
         return Err(DecodeError::new(
             DecodingKind::InvalidEncoding,
             offset,
@@ -23,8 +27,8 @@ fn decode_event_transition_bits(
         )
         .within(field)
         .into());
-    }
-    Ok((EventTransitionBits::from_bacnet(&content[1..]), end))
+    };
+    Ok((EventTransitionBits::from_bacnet(bits), end))
 }
 
 // GetEventInformation
@@ -280,3 +284,6 @@ impl GetEventInformationAck {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod transition_bits_tests;

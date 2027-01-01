@@ -3,18 +3,26 @@ use super::*;
 use crate::port_ownership::connect_loopback;
 use crate::sc_tls::TlsWebSocket;
 
+/// Connect as the CA's usual node, with its one certificate.
 async fn connect_claim(
     listener: &DirectListener,
     ca: &TestCa,
     vmac: [u8; 6],
     uuid: [u8; 16],
 ) -> (TlsWebSocket, ScMessage) {
+    connect_claim_as(listener, ca.node(), vmac, uuid).await
+}
+
+/// Connect with the certificate in `tls`, claiming `vmac` and `uuid`.
+async fn connect_claim_as(
+    listener: &DirectListener,
+    tls: ScNodeTlsConfig,
+    vmac: [u8; 6],
+    uuid: [u8; 16],
+) -> (TlsWebSocket, ScMessage) {
     let ws = tokio::time::timeout(
         Duration::from_secs(3),
-        TlsWebSocket::connect_direct(
-            &direct_url(&listener.local_addr()),
-            ca.node_config(vec!["node".into()]),
-        ),
+        TlsWebSocket::connect_direct(&direct_url(&listener.local_addr()), tls),
     )
     .await
     .unwrap()
@@ -23,7 +31,7 @@ async fn connect_claim(
     let req = conn.build_connect_request();
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &req);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
     let reply = tokio::time::timeout(Duration::from_secs(3), ws.recv())
         .await
         .unwrap()
@@ -52,7 +60,7 @@ async fn assert_routable(
     let msg = conn.build_direct_encapsulated_npdu(NPDU, &[]).unwrap();
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &msg);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
     let received = tokio::time::timeout(Duration::from_secs(3), rx.recv())
         .await
         .unwrap()
@@ -131,6 +139,9 @@ async fn third_peer_collision_preserves_both_incumbents() {
 #[path = "direct_reject_tests.rs"]
 mod direct_reject_tests;
 
+#[path = "direct_same_holder_tests.rs"]
+mod direct_same_holder_tests;
+
 #[path = "direct_upgrade_key_tests.rs"]
 mod direct_upgrade_key_tests;
 
@@ -161,7 +172,7 @@ async fn repeated_replacement_bounds_fence_old_npdu_and_preserve_queued_work() {
             .unwrap();
         let mut buf = BytesMut::new();
         encode_sc_message(&mut buf, &msg);
-        old.send(&buf).await.unwrap();
+        old.send(Bytes::copy_from_slice(&buf)).await.unwrap();
         tokio::time::timeout(Duration::from_secs(3), async {
             while rx.is_empty() {
                 tokio::task::yield_now().await;
@@ -181,7 +192,7 @@ async fn repeated_replacement_bounds_fence_old_npdu_and_preserve_queued_work() {
             decode_sc_message(&disconnect).unwrap().function,
             ScFunction::DisconnectRequest
         );
-        let _ = old.send(&buf).await; // Either TCP failure or a stale frame; never fresh admission.
+        let _ = old.send(Bytes::copy_from_slice(&buf)).await; // Either TCP failure or a stale frame; never fresh admission.
         wait_counts(&listener, 1, 0).await;
         assert_eq!(rx.try_recv().unwrap().npdu.as_ref(), &[1, 0, index]);
         assert!(rx.try_recv().is_err());
@@ -310,7 +321,7 @@ async fn simultaneous_accepted_vmac_collision_has_one_winner_in_both_orders() {
                 let mut bytes = BytesMut::new();
                 encode_sc_message(&mut bytes, &conn.build_connect_request());
                 barrier.wait().await;
-                ws.send(&bytes).await.unwrap();
+                ws.send(bytes.freeze()).await.unwrap();
                 let reply = tokio::time::timeout(Duration::from_secs(3), ws.recv())
                     .await
                     .unwrap()

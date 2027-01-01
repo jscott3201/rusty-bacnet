@@ -197,7 +197,7 @@ async fn addresses(client: &BACnetClient<LoopbackTransport>) -> Vec<BACnetAddres
 
 #[tokio::test]
 async fn two_claimants_are_listed_reachable_by_address_and_refused_by_instance() {
-    let (mut client, peer) = start().await;
+    let (client, peer) = start().await;
     let mut collisions = client.device_collision_events();
     let present = PropertyIdentifier::PRESENT_VALUE;
 
@@ -260,7 +260,7 @@ async fn two_claimants_are_listed_reachable_by_address_and_refused_by_instance()
 /// the device that kept answering.
 #[tokio::test(start_paused = true)]
 async fn a_device_that_keeps_answering_outlives_a_silent_one() {
-    let (mut client, peer) = start().await;
+    let (client, peer) = start().await;
     let mut events = client.device_events();
     let mut collisions = client.device_collision_events();
     let present = PropertyIdentifier::PRESENT_VALUE;
@@ -316,7 +316,7 @@ async fn a_device_that_keeps_answering_outlives_a_silent_one() {
 /// instance starts with sends nothing either.
 #[tokio::test]
 async fn every_entry_point_refuses_an_ambiguous_instance() {
-    let (mut client, peer) = start().await;
+    let (client, peer) = start().await;
     let mut events = client.device_events();
     let other = Some((NETWORK, MacAddr::from_slice(&[0x08])));
     peer.i_am(false, INSTANCE).await;

@@ -36,15 +36,6 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         &self.db
     }
 
-    /// The pool the server's confirmed notifications take their invoke IDs
-    /// and workers from: on a node's seat, the node's source Audit sends
-    /// through it too, so the server completes and joins those records
-    /// (#2617).
-    #[doc(hidden)]
-    pub fn notification_pool(&self) -> &Arc<NotificationTransactions> {
-        &self.notification_transactions
-    }
-
     /// Read one local property through the server's ReadProperty evaluator.
     ///
     /// Device wildcard reads target the configured identity; removal returns
@@ -190,6 +181,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         pics_config: &crate::pics::PicsConfig,
     ) -> Result<crate::pics::Pics, crate::pics::PicsScTlsMismatch> {
         let (config, execution) = (Arc::clone(&self.config), self.execution);
+        let activation = self.sc_port_activation();
         let mut filled = pics_config.clone();
         if let Some(running) = &self.sc_tls {
             filled.sc_tls.declare_running_node(running)?;
@@ -199,6 +191,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         let generate = move |db: OwnedRwLockReadGuard<ObjectDatabase>| {
             crate::pics::PicsGenerator::new(&db, &config, &owned)
                 .for_server(execution)
+                .with_sc_port_activation(activation)
                 .generate()
         };
         // Never waited for in the caller's task (#2772).
@@ -212,6 +205,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             None => {
                 crate::pics::PicsGenerator::new(&*self.db.read().await, &self.config, pics_config)
                     .for_server(self.execution)
+                    .with_sc_port_activation(self.sc_port_activation())
                     .generate()
             }
         })
@@ -257,8 +251,12 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// Answers to this server's own confirmed requests to devices on other
     /// networks (event and COV notifications, Command and Channel writes and
     /// reads, Audit records) dropped since start because they arrived from
-    /// another station than the router the request went through (#2831).
-    /// Such an answer completes nothing: the request waits for its own, and
+    /// another station than the router the request went through (#2831). On
+    /// a router's application port the router's own table picks the way, so
+    /// the answer of a device behind another router may come through any
+    /// router, and that of one on the router's own networks counts only
+    /// when it arrives from the device itself (#3191).
+    /// A dropped answer completes nothing: the request waits for its own, and
     /// is retried or ends unanswered. On a node's server seat the count
     /// covers the node's shared invoke-ID pool, the source Audit's requests
     /// included; the client's requests check their path themselves and are
@@ -272,6 +270,21 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// [`MutationDecisionCounters`](crate::mutation::MutationDecisionCounters).
     pub fn mutation_decision_counters(&self) -> crate::mutation::MutationDecisionCounters {
         self.mutation_decisions.snapshot()
+    }
+
+    /// Sample the decisions made on changes to this server's BACnet/SC
+    /// ports, by kind, including after `stop()`; see
+    /// [`ScPortDecisionCounters`](crate::sc_port_change::ScPortDecisionCounters).
+    pub fn sc_port_decision_counters(&self) -> crate::sc_port_change::ScPortDecisionCounters {
+        self.sc_ports.counters()
+    }
+
+    /// Whether this server puts changes written to its BACnet/SC ports
+    /// into effect, and if not, why, as its start decided (#2852): see
+    /// [`ScPortActivation`](crate::sc_port_change::ScPortActivation). The
+    /// start also logs it, at warn when storage refused its save.
+    pub fn sc_port_activation(&self) -> crate::sc_port_change::ScPortActivation {
+        self.sc_ports.activation()
     }
 
     /// Remove COV subscriptions using this current immediate MAC and routed source.

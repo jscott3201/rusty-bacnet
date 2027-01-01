@@ -14,7 +14,7 @@ def configuration(instance, selectors=None, operations=2, confirmed=False):
 
 class MultipleTargetReporters(unittest.IsolatedAsyncioTestCase):
     async def test_complete_list_validation_is_atomic_and_owned(self):
-        server = rb.BACnetServer(8, interface="127.0.0.1", port=0)
+        server = rb.BACnetServer.bip(8, interface="127.0.0.1", port=0)
         self.assertFalse(hasattr(server, "configure_audit_reporter"))
         for instance in (1, 2):
             server.add_audit_reporter(instance, f"Reporter {instance}")
@@ -56,10 +56,10 @@ class MultipleTargetReporters(unittest.IsolatedAsyncioTestCase):
     async def test_real_bip_plural_election_filters_health_and_exact_records(self):
         for overlap, confirmed in ((True, False), (True, True), (False, False), (False, True)):
             with self.subTest(overlap=overlap, confirmed=confirmed), tempfile.TemporaryDirectory() as directory:
-                parent = rb.BACnetServer(9, interface="127.0.0.1", port=0)
+                parent = rb.BACnetServer.bip(9, interface="127.0.0.1", port=0)
                 parent.add_audit_log(7, "Receiver", str(Path(directory) / "audit"), buffer_size=20)
                 parent.configure_audit_notification_sink(7, policy="allow_all")
-                child = rb.BACnetServer(8, interface="127.0.0.1", port=0)
+                child = rb.BACnetServer.bip(8, interface="127.0.0.1", port=0)
                 first = rb.ObjectIdentifier(rb.ObjectType.BINARY_VALUE, 1)
                 second = rb.ObjectIdentifier(rb.ObjectType.BINARY_VALUE, 2)
                 for instance in (1, 2):
@@ -81,7 +81,7 @@ class MultipleTargetReporters(unittest.IsolatedAsyncioTestCase):
                         for instance in (1, 2):
                             oid = rb.ObjectIdentifier(rb.ObjectType.AUDIT_REPORTER, instance)
                             self.assertEqual((await child.read_property(oid, rb.PropertyIdentifier.RELIABILITY)).value, 10 if overlap else 0)
-                        async with rb.BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
+                        async with rb.BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
                             address = await child.local_address()
                             for target in (first, second):
                                 await client.write_property(address, target, rb.PropertyIdentifier.PRESENT_VALUE, rb.PropertyValue.enumerated(1))

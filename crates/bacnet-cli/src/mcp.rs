@@ -12,6 +12,7 @@
 
 use std::collections::BTreeSet;
 use std::io::Write as _;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -19,17 +20,19 @@ use bacnet_client::client::BACnetClient;
 use bacnet_mcp::policy::{ArmMode, Caps, PlanGrant, Rates, Workspace, WriteMode, WritePolicy};
 use bacnet_mcp::{McpServer, Policy};
 use bacnet_ops::Client;
+use bacnet_tool::safety::FrontEnd;
 use bacnet_transport::bip::BipTransport;
 use bacnet_transport::port::TransportPort;
 
 use crate::args::{Cli, Command, McpAction};
 use crate::core::guard::Confirm;
+use crate::core::writer::{local, principal};
 use crate::transport::TransportArgs;
 use crate::tui::profile::mcp::McpChoice;
 use crate::tui::profile::mcp::device_range;
 use crate::tui::profile::overrides::has_transport_flags;
 use crate::tui::profile::store::Store;
-use crate::tui::profile::{McpSection, Profile};
+use crate::tui::profile::{McpSection, Profile, Writes};
 
 /// Logs on stderr, never stdout: `-v` raises the level, or `RUST_LOG`
 /// sets it, and the read log (`bacnet_mcp::reads`, a line per call and a
@@ -180,51 +183,6 @@ pub(crate) fn write_policy(
     })
 }
 
-/// `url` without what may carry a credential: user information, the query
-/// and the fragment.
-fn without_secrets(url: &str) -> String {
-    let url = url.split(['?', '#']).next().unwrap_or_default();
-    match url.split_once("://") {
-        Some((scheme, rest)) => {
-            let (authority, path) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
-            let host = authority
-                .rsplit_once('@')
-                .map_or(authority, |(_, host)| host);
-            let path = if path.is_empty() {
-                String::new()
-            } else {
-                format!("/{path}")
-            };
-            format!("{scheme}://{host}{path}")
-        }
-        None => url.to_string(),
-    }
-}
-
-/// The local end of `args`' link, for audit records.
-pub(crate) fn local(args: &TransportArgs) -> (&'static str, String) {
-    if let Some(mstp) = &args.mstp {
-        ("MSTP", mstp.port.clone())
-    } else if args.sc {
-        (
-            "SC",
-            without_secrets(args.sc_url.as_deref().unwrap_or_default()),
-        )
-    } else if args.ipv6 {
-        ("BIP6", "ipv6".into())
-    } else {
-        ("BIP", format!("{}:{}", args.interface, args.port))
-    }
-}
-
-/// The one principal of a stdio server, and of the TUI's attached
-/// sessions: the OS user running it.
-pub(crate) fn principal() -> String {
-    std::env::var("USER")
-        .or_else(|_| std::env::var("USERNAME"))
-        .unwrap_or_else(|_| "local-user".into())
-}
-
 /// Why a profile can't serve MCP yet.
 fn unauthorized(name: &str) -> String {
     format!(
@@ -241,6 +199,23 @@ fn missing(name: &str, store: &Store) -> String {
          authorize --profile {name}` in a terminal",
         store.root().join("profiles").display()
     )
+}
+
+/// Refuse a profile whose `[safety]` table rules writes out while its `[mcp]`
+/// table offers them to an agent (#2969): `writes = "never"` wins, as in the
+/// TUI, where nothing can be armed and an attached agent's write is refused.
+/// Serving and authorizing both ask here, so neither goes on with a policy
+/// the profile contradicts.
+fn writes_agree(name: &str, profile: &Profile) -> Result<(), String> {
+    let offered = (profile.mcp.as_deref()).is_some_and(|mcp| mcp.mcp_writes == McpChoice::Elicit);
+    if profile.safety.writes != Writes::Never || !offered {
+        return Ok(());
+    }
+    Err(format!(
+        "profile {name} sets writes = \"never\" in [safety], so mcp_writes = \"elicit\" in [mcp] \
+         can't offer an agent writes: take mcp_writes, mcp_arm and [mcp.plan] out to serve it \
+         read-only, or set writes = \"session\" to allow writes"
+    ))
 }
 
 /// Profile `name`, or where it was looked for when it isn't there.
@@ -262,23 +237,32 @@ const FLAGS_WITH_PROFILE: &str = "transport flags can't change an authorized pro
 
 /// The profile's transport and policy, checked: it must be authorized for
 /// MCP, for this table and these transport settings, and the command line
-/// may not change them.
-fn from_profile(cli: &Cli, name: &str) -> Result<(TransportArgs, Policy), String> {
+/// may not change them. And its workspace, made if missing, and else
+/// checked as the TUI's listener checks it, before anything in it is read
+/// or written (#2969).
+fn from_profile(
+    cli: &Cli,
+    store: &Store,
+    name: &str,
+) -> Result<(TransportArgs, Policy, PathBuf), String> {
     if has_transport_flags(cli) {
         return Err(FLAGS_WITH_PROFILE.into());
     }
-    let store = Store::discover()?;
-    let profile = load(&store, name)?;
+    let profile = load(store, name)?;
+    // Before the consent: authorizing a profile refused here is refused too.
+    writes_agree(name, &profile)?;
     let section = profile.mcp.as_deref().cloned().unwrap_or_default();
     if !section.authorized() {
         return Err(unauthorized(name));
     }
     let args = profile.transport_args()?;
     let mut policy = policy(&section, false)?;
+    let dir = store.workspace(name)?;
+    bacnet_mcp::attach::check_workspace(&dir).map_err(|e| e.to_string())?;
     if section.mcp_writes == McpChoice::Elicit {
         let (transport, local) = local(&args);
         let workspace = Workspace {
-            dir: store.workspace(name)?,
+            dir: dir.clone(),
             profile: Some(name.to_string()),
             transport,
             local,
@@ -292,7 +276,7 @@ fn from_profile(cli: &Cli, name: &str) -> Result<(TransportArgs, Policy), String
             );
         }
     }
-    Ok((args, policy))
+    Ok((args, policy, dir))
 }
 
 async fn serve(cli: &Cli, profile: Option<&str>, passive: bool) -> crate::CliResult {
@@ -314,7 +298,13 @@ async fn serve(cli: &Cli, profile: Option<&str>, passive: bool) -> crate::CliRes
     let Some(name) = profile else {
         return Err(NEEDS_PROFILE.into());
     };
-    let (args, policy) = from_profile(cli, name)?;
+    let (args, policy, dir) = from_profile(cli, &Store::discover()?, name)?;
+    // Held from before the transport is built until the server exits,
+    // writing or idle: one front end serves a profile at a time, so a TUI
+    // session or a one-shot write on it, which would build this same
+    // transport, is refused meanwhile, and the server doesn't start while
+    // either has it, naming which (#2979, #3038).
+    let _serving = bacnet_tool::safety::lock::serving(&dir, &FrontEnd::Mcp)?;
     if args.mstp.is_some() {
         return serve_mstp(cli, &args, policy).await;
     }
@@ -339,7 +329,7 @@ async fn serve(cli: &Cli, profile: Option<&str>, passive: bool) -> crate::CliRes
 #[cfg(feature = "serial")]
 async fn serve_mstp(cli: &Cli, args: &TransportArgs, policy: Policy) -> crate::CliResult {
     let thread = crate::mstp_thread::from_cli(cli);
-    let (client, _diagnostics) = crate::mstp::build_client(args, &thread).await?;
+    let (client, _diagnostics) = crate::mstp::serial::build_client(args, &thread).await?;
     serve_on(client, policy).await
 }
 
@@ -385,10 +375,9 @@ async fn serve_on<T: TransportPort + 'static>(
     let ops = Client::new(Arc::clone(&client), Arc::new(policy.request_limits()));
     let server = McpServer::new(Some(ops), policy, principal())?;
     let served = server.serve_stdio_until(shutdown_signal()).await;
-    // The server has let go of its `bacnet_ops` client, and with it this one.
-    if let Ok(mut client) = Arc::try_unwrap(client) {
-        client.stop().await?;
-    }
+    // Through the shared reference (#2637), so a stream or a cancel still
+    // holding the client doesn't leave the transport running.
+    client.stop().await?;
     Ok(served?)
 }
 
@@ -450,8 +439,9 @@ fn summary(name: &str, section: &McpSection) -> String {
                 .to_string()
         }
         (McpChoice::Elicit, None) => {
-            "writes at priority 9-16 (or to properties that aren't commandable) once the user \
-             confirms them in the agent host"
+            "writes of a plain value, most names and other text, or units, at priority 9-16 or \
+             with none, once the user confirms them in the agent host (reverts too: a revert is \
+             a write of the old value)"
                 .to_string()
         }
         (McpChoice::Elicit, Some(plan)) => {
@@ -470,7 +460,18 @@ fn summary(name: &str, section: &McpSection) -> String {
             };
             format!(
                 "writes the user confirms in the agent host, and WITHOUT ANY PROMPT up to {} \
-                 writes of {} on devices {} at priority {}-{} for the next {} hour(s){warning}",
+                 writes (reverts included) of {} on devices {} at priority {}-{} for the next {} \
+                 hour(s); never a \
+                 write whose tier comes from its object type (present-value outside the input, \
+                 output and value objects, a Schedule's included, a setting raised only because \
+                 its object is access control, life safety, a lift or a Network Port), and never \
+                 a property whose value is itself a priority, an address or a place to write or \
+                 report to, or what an object writes at its own priority (priority-for-writing, \
+                 priority-array, references, recipient lists, address bindings, the address \
+                 proxy table, the authorization server, schedule, calendar, timer and staging \
+                 contents): a person sends those; an \
+                 alarm limit, enable or delay, such as high-limit, is covered where \
+                 listed{warning}",
                 plan.max_writes,
                 plan.properties.join(", "),
                 plan.devices.join(", "),
@@ -504,9 +505,12 @@ fn summary(name: &str, section: &McpSection) -> String {
 
 /// `bacnet mcp authorize`: show what the profile's `[mcp]` table lets an
 /// agent reach, and record consent when the person types the profile's
-/// name. Needs a terminal: an agent host can't answer it.
+/// name. Refused before it asks when the profile rules writes out and that
+/// table offers them ([`writes_agree`]). Needs a terminal: an agent host
+/// can't answer it.
 pub(crate) fn authorize(store: &Store, name: &str, confirm: &mut dyn Confirm) -> crate::CliResult {
     let mut profile: Profile = store.load(name)?;
+    writes_agree(name, &profile)?;
     let section = profile.mcp.as_deref().cloned().unwrap_or_default();
     policy(&section, false)?;
     if !confirm.interactive() {
@@ -531,7 +535,10 @@ pub(crate) fn authorize(store: &Store, name: &str, confirm: &mut dyn Confirm) ->
     if section.mcp_writes == McpChoice::Elicit
         && let Some(plan) = plan_grant(section)?
     {
-        plan.start_budget(&store.workspace(name)?)?;
+        // Where the count goes is checked first, as serving checks it.
+        let dir = store.workspace(name)?;
+        bacnet_mcp::attach::check_workspace(&dir)?;
+        plan.start_budget(&dir)?;
     }
     store.save(name, &profile, false)?;
     // stderr, as the question was: an explicit write, not a print.

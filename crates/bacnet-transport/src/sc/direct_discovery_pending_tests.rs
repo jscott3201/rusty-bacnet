@@ -50,8 +50,8 @@ impl Hub {
 }
 
 impl WebSocketPort for Hub {
-    async fn send(&self, data: &[u8]) -> Result<(), Error> {
-        let request = crate::sc_frame::decode_sc_message(data).unwrap();
+    async fn send(&self, data: bytes::Bytes) -> Result<(), Error> {
+        let request = crate::sc_frame::decode_sc_message(&data).unwrap();
         assert_eq!(request.function, ScFunction::AddressResolution);
         self.sent.lock().unwrap().push(request.message_id);
         let result = match self.write {
@@ -63,7 +63,7 @@ impl WebSocketPort for Hub {
         result
     }
 
-    async fn recv(&self) -> Result<Vec<u8>, Error> {
+    async fn recv(&self) -> Result<bytes::Bytes, Error> {
         std::future::pending().await
     }
 }

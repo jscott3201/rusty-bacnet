@@ -10,6 +10,7 @@ use bacnet_network::{
     router::{BACnetRouter, RouterOptions, RouterPort},
 };
 use bacnet_objects::analog::AnalogInputObject;
+use bacnet_test_support::bounded;
 use bacnet_transport::port::ReceivedNpdu;
 use bacnet_types::enums::EngineeringUnits;
 use std::sync::atomic::AtomicUsize;
@@ -25,11 +26,6 @@ fn address(network: u16, mac: &[u8]) -> NpduAddress {
         network,
         mac_address: MacAddr::from_slice(mac),
     }
-}
-async fn bounded<F: std::future::Future>(future: F) -> F::Output {
-    tokio::time::timeout(Duration::from_secs(3), future)
-        .await
-        .expect("bounded test operation")
 }
 impl Routed {
     async fn new() -> Self {

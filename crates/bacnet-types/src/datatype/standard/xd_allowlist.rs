@@ -22,9 +22,8 @@
 //! - `to-fix`: our table is wrong at revision 22; the reason names the follow-up.
 
 pub(super) const ALLOWED: &str = "
-later-addition network-port additional-reference-ports,certificate-signing-request-file,command-validation-result,issuer-certificate-files | Addendum 135-2020cc rows
-later-addition network-port current-health,max-bvlc-length-accepted,max-npdu-length-accepted,operational-certificate-file,sc-connect-wait-timeout,sc-direct-connect-accept-enable,sc-direct-connect-accept-uris,sc-direct-connect-binding,sc-direct-connect-connection-status,sc-direct-connect-initiate-enable,sc-disconnect-wait-timeout,sc-failed-connection-requests,sc-failover-hub-connection-status,sc-failover-hub-uri,sc-heartbeat-timeout,sc-hub-connector-state,sc-hub-function-accept-uris,sc-hub-function-binding,sc-hub-function-connection-status,sc-hub-function-enable,sc-maximum-reconnect-time,sc-minimum-reconnect-time,sc-primary-hub-connection-status,sc-primary-hub-uri | BACnet/SC port rows added after 2020
-later-addition schedule write-every-scheduled-action | added after 2020
+later-addition network-port additional-reference-ports | an Addendum 135-2020cc row the SC port doesn't serve yet
+later-addition network-port sc-direct-connect-binding,sc-hub-function-binding | the BACnet/SC port's two binding rows, added after 2020, which it doesn't serve (#2852)
 
 not-modelled access-credential absentee-limit,belongs-to,days-remaining,extended-time-enable,last-access-event,last-access-point,last-use-time,threat-authority,trace-flag,uses-remaining | Table 12-40 rows
 not-modelled access-door door-unlock-delay-time | Table 12-30 row
@@ -39,14 +38,14 @@ not-modelled binary-output,binary-value change-of-state-count,change-of-state-ti
 not-modelled binary-lighting-output elapsed-active-time,power,strike-count,time-of-active-time-reset,time-of-strike-count-reset | Table 12-69 rows
 not-modelled bitstring-value bit-mask | Table 12-47 row
 not-modelled datetime-value,datetimepattern-value is-utc | Tables 12-45 and 12-53 rows
-not-modelled device backup-preparation-time,deployed-profile-location,max-info-frames,max-master,restore-completion-time,restore-preparation-time,serial-number,time-synchronization-interval | Table 12-13 rows
+not-modelled device backup-preparation-time,deployed-profile-location,max-info-frames,max-manager,restore-completion-time,restore-preparation-time,serial-number,time-synchronization-interval | Table 12-13 rows
 not-modelled global-group covu-period,requested-update-interval | Table 12-57 rows
 not-modelled life-safety-point floor-number,setting | Table 12-18 rows
 not-modelled life-safety-zone floor-number | Table 12-19 row
 not-modelled lift higher-deck,lower-deck | Table 12-77 rows
 not-modelled lighting-output instantaneous-power,max-actual-value,min-actual-value,power | Table 12-64 rows
 not-modelled loop bias,error-limit,maximum-output,minimum-output | Table 12-20 rows
-not-modelled network-port auto-slave-discovery,command,ip-dhcp-enable,ip-dhcp-lease-time,ip-dhcp-lease-time-remaining,ip-dhcp-server,ipv6-auto-addressing-enable,ipv6-dhcp-lease-time,ipv6-dhcp-lease-time-remaining,ipv6-dhcp-server,ipv6-zone-index,link-speed-autonegotiate,max-info-frames,max-master,network-interface-name,reference-port,slave-proxy-enable | Table 12-71 rows
+not-modelled network-port auto-subordinate-discovery,command,ip-dhcp-enable,ip-dhcp-lease-time,ip-dhcp-lease-time-remaining,ip-dhcp-server,ipv6-auto-addressing-enable,ipv6-dhcp-lease-time,ipv6-dhcp-lease-time-remaining,ipv6-dhcp-server,ipv6-zone-index,link-speed-autonegotiate,max-info-frames,max-manager,network-interface-name,reference-port,subordinate-proxy-enable | Table 12-71 rows
 not-modelled program description-of-halt,instance-of,program-location | Table 12-26 rows
 not-modelled staging default-present-value | Table 12-80 row
 not-modelled structured-view default-subordinate-relationship,represents | Table 12-34 rows

@@ -110,11 +110,24 @@ fn output() -> Value {
                     "why": {
                         "type": ["object", "null"],
                         "description": "Why the point isn't live, as data: kind (replaced, \
-                                        moved, refused, foreign-sender, no-answer, full, \
-                                        lapsed, missing, other); a replaced point names the \
-                                        instances watched and found at its address, a moved \
-                                        one where it answers now (to), a foreign-sender one \
-                                        the sender its notifications name",
+                                        moved, refused, foreign-sender, no-answer, \
+                                        unanswered (the device answers, but not for this \
+                                        point), full, lapsed, missing, other); a replaced \
+                                        point names the instances watched and found at its \
+                                        address, a moved one where it answers now (to), a \
+                                        foreign-sender one the sender its notifications name",
+                    },
+                    "restarted": {
+                        "type": ["object", "null"],
+                        "description": "The latest restart of the device while it was \
+                                        watched, so what was commanded there may be lost; \
+                                        it stays in every later answer: count (a new \
+                                        restart has another; from 1 again when the watch \
+                                        was made again, which age_ms tells), age_ms (since \
+                                        the server found it), told_by (poll, i-am, \
+                                        restart-notification, other: what made the server \
+                                        look) and device_time (when it was, as the device \
+                                        says: a time by its own clock, or seq and a number)",
                     },
                     "seq": { "type": "integer" },
                     "age_ms": { "type": ["integer", "null"] },

@@ -1,5 +1,5 @@
-//! Optional instance-owned Audit overrides: Analog and Binary Values, and
-//! the Color and Color Temperature objects (#1525).
+//! Optional instance-owned Audit overrides: Analog and Binary Values, the
+//! Color and Color Temperature objects (#1525), and the Device (#2960).
 use crate::prelude::*;
 use crate::{
     common,
@@ -24,7 +24,11 @@ pub enum AuditPriorityPolicy {
 }
 
 /// Independently optional Audit properties owned by an Analog Value, a Binary
-/// Value, a Color object or a Color Temperature object.
+/// Value, a Color object or a Color Temperature object. The Device keeps
+/// both of its fields set instead and serves them while it serves its
+/// recipient, as
+/// [`DeviceObject::set_audit_policy`](crate::device::DeviceObject::set_audit_policy)
+/// describes.
 ///
 /// Provisioning any field opts that instance into the implemented Audit property
 /// subset. Absent fields inherit the associated Reporter. DEFAULT level and a
@@ -138,13 +142,10 @@ impl ObjectAuditPolicy {
             )
         })
     }
+}
 
-    /// Resolve this AV/BV instance's settings against its associated Reporter.
-    #[doc(hidden)]
-    pub fn effective_internal(
-        self,
-        reporter: &super::AuditReporterConfiguration,
-    ) -> EffectiveAuditPolicy {
+impl crate::host::AuditPolicyResolution for ObjectAuditPolicy {
+    fn effective(self, reporter: &super::AuditReporterConfiguration) -> EffectiveAuditPolicy {
         EffectiveAuditPolicy {
             reporter_enabled: reporter.audit_level != AuditLevel::NONE,
             level: self
@@ -165,15 +166,20 @@ fn bits((unused_bits, data): (u8, Vec<u8>)) -> PropertyValue {
 }
 
 /// Immutable per-operation policy snapshot; source reporting does not use it.
-#[doc(hidden)]
 #[derive(Clone, Copy)]
 pub struct EffectiveAuditPolicy {
+    /// Whether the Reporter reports anything (its Audit_Level isn't NONE).
     pub reporter_enabled: bool,
+    /// The level that applies, never DEFAULT.
     pub level: AuditLevel,
+    /// The operations reported.
     pub operations: AuditOperationFlags,
+    /// The command priorities reported.
     pub priorities: BACnetPriorityFilter,
 }
 impl EffectiveAuditPolicy {
+    /// Whether an operation on `property`, commanded at `priority` if it is
+    /// a command, is reported.
     pub fn reports(
         self,
         operation: AuditOperation,

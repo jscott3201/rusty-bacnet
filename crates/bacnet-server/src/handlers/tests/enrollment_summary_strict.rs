@@ -392,7 +392,7 @@ fn malformed_required_candidate_fields_are_operational_problems() {
 fn empty_candidate_set_returns_positive_zero_length_ack() {
     let encoded_request = {
         let mut encoded = BytesMut::new();
-        request().encode(&mut encoded);
+        request().encode(&mut encoded).unwrap();
         encoded
     };
     let mut encoded_ack = BytesMut::new();
@@ -414,7 +414,7 @@ fn malformed_request_is_rejected_before_response_bytes_are_written() {
         ..request()
     };
     let mut encoded = BytesMut::new();
-    request.encode(&mut encoded);
+    request.encode(&mut encoded).unwrap();
     encoded.extend_from_slice(&[0]);
     let mut response_bytes = BytesMut::new();
     assert!(

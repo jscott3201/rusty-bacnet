@@ -24,20 +24,28 @@
 //!    Dropped here, the link's start goes first, with the cleanup it owns,
 //!    then [`StartedOutputs`] releases the outputs, and the database goes
 //!    with the start.
-//! 3. **Target Audit** (`TargetAudit::install`, no wait unless refused). The
-//!    notification retries are set first, on the transactions the
-//!    installation takes. It installs while the database is still the start's
+//! 3. **BACnet/SC ports, then target Audit** (`sc_port_start::start`, which
+//!    waits for storage on the blocking pool, then `TargetAudit::install`,
+//!    no wait unless refused). The notification retries are set first, on
+//!    the transactions the installation takes. What each BACnet/SC port's
+//!    storage holds is checked and put in force, the storage is probed, and
+//!    the server takes its ports with the activation that decided
+//!    (`sc_port_start`); a refusal there is handled as the installation's
+//!    is. Target Audit installs while the database is still the start's
 //!    own, so a refusal can hand it back. The link is let go of first, so a
 //!    Network Port it published can be withdrawn once its lease has gone
 //!    (`Link::abandon`, the second wait: a transport of the server's own is
-//!    stopped, which needs the network layer's only handle, so nothing may
-//!    clone it before this point; a seat's link is the node's and stays up);
-//!    then the outputs are released and the database handed back. A failed
-//!    `abandon` is only logged. Dropped during `abandon`, the stop goes no
-//!    further, the outputs are released, and the database goes with the
-//!    start.
+//!    stopped through the network layer's shared reference, on a task of
+//!    its own (#2637); a seat's link is the node's and stays up); then the
+//!    outputs are released and the database handed back. A failed
+//!    `abandon` is only logged. Dropped during `abandon`, the stop runs on
+//!    to its end on its task, the outputs are released, and the database
+//!    goes with the start.
 //! 4. **Assemble** ([`BACnetServer::assemble`], no wait, no early return).
-//!    The request limiters keep the start's identity. The database is shared
+//!    The request limiters keep the start's identity. On a router, a
+//!    Notification Forwarder left without a Port_Filter gets one for the
+//!    router's ports, which phase 1 checked the others against. The
+//!    BACnet/SC port gate takes what phase 3 left it. The database is shared
 //!    ([`StartedOutputs::share`]); nothing after this can refuse, so nothing
 //!    can hand it back. Then the server's handles; the network-number task;
 //!    the target Audit owner set on the request set, before any request task
@@ -74,7 +82,8 @@ use super::super::request_tasks::RequestTasks;
 use super::super::server_seat::{Apdus, Seated};
 use super::start_outputs::StartedOutputs;
 use super::*;
-use bacnet_endpoint_core::seat::{ClientCopies, SeatNumber, ServerDcc};
+use bacnet_endpoint_core::host::{ClientCopies, SeatNumber, ServerDcc};
+use bacnet_objects::host::{ForwarderPorts, HostedDatabase};
 
 /// What [`BACnetServer::prepare`] hands the link's start: the link, the
 /// checked settings, the Audit routes, the shared config and clocks, and the
@@ -114,8 +123,10 @@ pub(super) struct Linked<T: TransportPort + 'static, A> {
     pub(super) node_dcc: Option<ServerDcc>,
     pub(super) seat_number: Option<SeatNumber>,
     pub(super) client_copies: Option<ClientCopies>,
+    pub(super) accepted_reinitialize: Option<super::super::reinitialize::ReinitializeAudit>,
     pub(super) local_mac: MacAddr,
     pub(super) target_audit: Option<Arc<super::super::audit_recipient::TargetAudit<T>>>,
+    pub(super) sc_ports: super::super::sc_port_start::StartedScPorts,
 }
 
 impl<T: TransportPort + 'static> BACnetServer<T> {
@@ -134,7 +145,13 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         // transport, before mutating the database or starting network work.
         // No binding takes a group address (#1493). A node checks the same
         // before its own link starts (#2617).
-        let checked = settings::check(&mut config, &db, configured_device_bindings, transport);
+        let checked = settings::check(
+            &mut config,
+            &db,
+            configured_device_bindings,
+            transport,
+            L::STARTED,
+        );
         let settings::StartSettings {
             device_bindings,
             segment_timeout,
@@ -210,16 +227,26 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             node_dcc,
             seat_number,
             client_copies,
+            accepted_reinitialize,
             local_mac,
             target_audit,
+            sc_ports,
         } = linked;
         // The limiter keeps this startup identity; changing Device membership
         // later does not rebind it.
         let device_instance = Some(config.device.instance());
         let (discovery_limiter, time_sync_limiter) = request_limiters(&config, device_instance);
+        // Now that nothing can refuse the start: one that is refused leaves
+        // the forwarders as they were (#3379).
+        let ports = settings::router_ports(network.transport().attached_networks());
+        outputs.db().set_forwarder_ports(ports);
         // Served from here: no refusal is left that hands the database
         // back (#2846).
-        let serving = Some(outputs.db().serve_internal());
+        let serving = Some(outputs.db().serve());
+        // This server alone may change the BACnet/SC ports it serves: its
+        // start took them, and decided whether it puts a written value
+        // into effect (#2852).
+        let sc_ports = Arc::new(super::sc_port_gate::ScPortGate::new(sc_ports, outputs.db()));
         let db = outputs.share();
         let cov_counters = Arc::new(crate::cov::AtomicCovCounters::default());
         let cov_table = Arc::new(RwLock::new(
@@ -291,10 +318,12 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                 confirmed_event_repeats: Arc::default(),
                 received_event_log: Arc::default(),
                 mutation_decisions: Arc::clone(&mutation_decisions),
+                sc_ports: Arc::clone(&sc_ports),
                 warnings: Arc::default(),
                 config: Arc::clone(&config_dispatch),
                 execution,
                 client_copies,
+                accepted_reinitialize,
             }),
             confirmed_request_tracker: Arc::clone(&confirmed_request_tracker),
             clock: clock.clone(),
@@ -410,6 +439,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             broadcaster,
             transport_cleanup: None,
             transport_cleanup_error: None,
+            unsaved_at_stop: None,
             sc_tls: None,
             network_number_task,
             router_task,
@@ -430,6 +460,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             dcc_outcomes,
             event_suppressions,
             mutation_decisions,
+            sc_ports,
             dispatch_task: Some(dispatch_task),
             request_tasks,
             cov_purge_task: Some(cov_purge_task),

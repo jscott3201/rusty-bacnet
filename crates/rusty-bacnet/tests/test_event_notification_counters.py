@@ -70,8 +70,8 @@ async def enable_high_limit(server, target):
 
 class EventNotificationCountersTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_transition_without_its_notification_class_is_counted(self):
-        server = BACnetServer(503_807, interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1")
+        server = BACnetServer.bip(503_807, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1")
         # Notification_Class defaults to 0, and no class 0 is added.
         server.add_analog_input(1, "Event counters")
         target = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
@@ -94,8 +94,8 @@ class EventNotificationCountersTests(unittest.IsolatedAsyncioTestCase):
             await server.event_notification_counters()
 
     async def test_each_route_skip_is_counted_once(self):
-        server = BACnetServer(503_808, interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1")
+        server = BACnetServer.bip(503_808, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1")
         server.add_analog_input(1, "Route skips")
         server.add_notification_class(0, "Route skip class")
         target = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
@@ -154,8 +154,8 @@ class EventNotificationCountersTests(unittest.IsolatedAsyncioTestCase):
                      "Windows accepts a UDP send to port 0; the Rust event routing"
                      " tests cover the counter with a failing transport")
     async def test_a_failed_unconfirmed_send_is_counted_once_per_destination(self):
-        server = BACnetServer(503_809, interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1")
+        server = BACnetServer.bip(503_809, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1")
         server.add_analog_input(1, "Send failures")
         server.add_notification_class(0, "Send failure class")
         target = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)

@@ -347,6 +347,10 @@ pub fn decode_fault_parameters(
         }
     };
     let (value, end) = value;
-    super::validate_tlv_sequence(&data[offset..end], what)?;
+    // Each arm read `end` as an offset in `data` past `offset`.
+    let whole = data
+        .get(offset..end)
+        .ok_or_else(|| Error::buffer_too_short(end, data.len()))?;
+    super::validate_tlv_sequence(whole, what)?;
     Ok((value, end))
 }

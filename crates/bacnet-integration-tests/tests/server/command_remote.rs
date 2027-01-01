@@ -93,15 +93,10 @@ async fn run(server: &BACnetServer<BipTransport>, list: u64) -> (bool, Vec<bool>
         .await
         .unwrap();
     let db = server.database();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while read(db, cmd, PropertyIdentifier::IN_PROCESS, None).await
-            != PropertyValue::Boolean(false)
-        {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+    wait_until("the run to end with In_Process FALSE", async || {
+        read(db, cmd, PropertyIdentifier::IN_PROCESS, None).await == PropertyValue::Boolean(false)
     })
-    .await
-    .expect("the run ended with In_Process FALSE");
+    .await;
     let all = read(db, cmd, PropertyIdentifier::ALL_WRITES_SUCCESSFUL, None).await;
     let PropertyValue::ApplicationData(element) = read(
         db,

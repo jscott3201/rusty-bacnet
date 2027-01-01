@@ -16,6 +16,7 @@ use super::super::confirmed::Outstanding;
 use super::super::outbox::{Entry, Route};
 use super::super::{Bindings, Destination, InvokeIds, Notification, peer_address};
 use super::Reporter;
+use crate::counters::{add_len, bump};
 use crate::cov::Delivery;
 
 impl Reporter {
@@ -41,7 +42,7 @@ impl Reporter {
         now: Instant,
         out: &mut BytesMut,
     ) -> Option<Notification> {
-        self.last = now;
+        let now = self.observe_time(now);
         self.release(ids);
         if let Some(resend) = self.confirmed.resend(now, self.timing.timeout) {
             let notification = Notification {
@@ -53,7 +54,7 @@ impl Reporter {
             };
             let (invoke_id, params) = (resend.invoke_id, resend.params.clone());
             self.encode_confirmed(invoke_id, notification.service, &params, out);
-            self.counters.resent += 1;
+            bump(&mut self.counters.resent);
             return Some(notification);
         }
         #[cfg(feature = "event-reporting")]
@@ -76,7 +77,7 @@ impl Reporter {
                 #[cfg(feature = "event-reporting")]
                 Route::Event { to, priority } => {
                     let Some(peer) = resolve(bindings, to) else {
-                        self.counters.unresolved += 1;
+                        bump(&mut self.counters.unresolved);
                         continue;
                     };
                     // Resolved once: it keeps this address if it waits.
@@ -162,7 +163,7 @@ impl Reporter {
                     chosen = Some((at, invoke_id));
                     break;
                 }
-                None if self.outbox.count_held(at) => self.counters.owed += 1,
+                None if self.outbox.count_held(at) => bump(&mut self.counters.owed),
                 None => {}
             }
         }
@@ -218,16 +219,16 @@ impl Reporter {
             }
         }
         if token.is_event() {
-            self.counters.events += 1;
+            bump(&mut self.counters.events);
         } else {
             let counters = &mut self.counters.cov;
-            counters.notifications_sent += 1;
+            bump(&mut counters.notifications_sent);
             if invoke_id.is_some() {
-                counters.notifications_confirmed += 1;
+                bump(&mut counters.notifications_confirmed);
             } else {
-                counters.notifications_unconfirmed += 1;
+                bump(&mut counters.notifications_unconfirmed);
             }
-            counters.notification_bytes_sent += (out.len() - start) as u64;
+            add_len(&mut counters.notification_bytes_sent, out.len() - start);
         }
         Notification {
             token,

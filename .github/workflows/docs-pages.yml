@@ -32,21 +32,23 @@ concurrency:
   group: docs-pages-${{ github.event_name == 'workflow_dispatch' && inputs.publish == true && 'publish' || format('{0}-{1}', github.event_name, github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# `npm run verify`, split so the browser tests, 11.5 minutes on one runner in
+# December 2026, run on two: Build checks, tests and builds the site, each
+# Browser tests job runs half of the Playwright tests against that build, and
+# Docs validation passes only when all of them did.
 jobs:
-  validate:
-    name: Docs validation
+  build:
+    name: Build and unit tests
     runs-on: ubuntu-latest
-    # On 2026-12-03 one run took 29 minutes, one was cancelled at the old
-    # 35-minute limit in the end-to-end tests, and its re-run passed in 20.
-    timeout-minutes: 50
+    timeout-minutes: 15
     permissions:
       contents: read
+    outputs:
+      browser: ${{ steps.scope.outputs.browser }}
     defaults:
       run:
         working-directory: website
         shell: bash
-    env:
-      DOCS_TEST_PORT: '46329'
     steps:
       - name: Check out the event commit
         id: checkout
@@ -54,6 +56,8 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+          # The merge commit's first parent, for the browser test scope.
+          fetch-depth: 2
       - name: Check publication request
         id: publication-request
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == true }}
@@ -88,25 +92,36 @@ jobs:
       - name: Install locked website dependencies
         id: dependencies
         run: npm ci
-      - name: Install Chromium and Linux dependencies
-        id: browser
-        run: npx playwright install --with-deps chromium
       - name: Check, test and build the production site
         id: verify
-        run: npm run verify
-      - name: Retain browser failure evidence
-        id: reports
-        if: ${{ failure() }}
+        run: npm run verify:site
+      # The site is built from website/ alone. The other paths that start this
+      # workflow (the manifests, the Python stub, the firmware budgets) are
+      # inputs of the checks above, so a pull request that changes only those
+      # leaves the built pages, and what a browser would find, as they were.
+      - name: Decide whether the browser tests are needed
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          browser=true
+          if [ "$EVENT_NAME" = pull_request ] \
+            && git diff --quiet HEAD^1 HEAD -- . ../.github/workflows/docs-pages.yml; then
+            browser=false
+          fi
+          echo "browser=$browser" | tee -a "$GITHUB_OUTPUT"
+      - name: Keep the built site for the browser tests
+        id: site
+        if: ${{ steps.scope.outputs.browser == 'true' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: docs-browser-failure-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            website/playwright-report
-            website/test-results
-          retention-days: 7
-          if-no-files-found: ignore
-          include-hidden-files: false
-      - name: Package only the validated static site
+          name: docs-site
+          path: website/dist
+          retention-days: 1
+          if-no-files-found: error
+          include-hidden-files: true
+      # Publish documentation deploys this only after Docs validation passes.
+      - name: Package only the built static site
         id: pages
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == true && github.ref == 'refs/heads/dev' && github.repository == 'jscott3201/rusty-bacnet' }}
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
@@ -115,13 +130,102 @@ jobs:
           path: website/dist
           retention-days: 1
           include-hidden-files: false
-      - name: Record validated source and artifact
+      - name: Record built source and artifact
         id: provenance
         env:
           PAGES_ARTIFACT_ID: ${{ steps.pages.outputs.artifact_id }}
         run: |
-          printf 'Validated commit: %s\n\nPages artifact ID (empty for validation-only): %s\n' \
+          printf 'Built commit: %s\n\nPages artifact ID (empty for validation-only): %s\n' \
             "$GITHUB_SHA" "$PAGES_ARTIFACT_ID" >> "$GITHUB_STEP_SUMMARY"
+
+  browser:
+    name: Browser tests (${{ matrix.shard }} of 2)
+    needs: build
+    if: ${{ needs.build.outputs.browser == 'true' }}
+    runs-on: ubuntu-latest
+    # Half of the tests take about 6 minutes; runners vary by twice that.
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    defaults:
+      run:
+        working-directory: website
+        shell: bash
+    env:
+      DOCS_TEST_PORT: '46329'
+    steps:
+      - name: Check out the event commit
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up Node 24
+        id: node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+      - name: Install locked website dependencies
+        id: dependencies
+        run: npm ci
+      - name: Install Chromium and Linux dependencies
+        id: browser
+        run: npx playwright install --with-deps chromium
+      - name: Get the built site
+        id: site
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: docs-site
+          path: website/dist
+      - name: Test the built site in Chromium
+        id: test
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: npm run test:e2e -- --shard="$SHARD/2"
+      - name: Retain browser failure evidence
+        id: reports
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: docs-browser-failure-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            website/playwright-report
+            website/test-results
+          retention-days: 7
+          if-no-files-found: ignore
+          include-hidden-files: false
+
+  # The check a website change needs to merge. It runs even when a job above
+  # failed, so it always reports, and accepts skipped browser tests only when
+  # Build succeeded and said they aren't needed.
+  validate:
+    name: Docs validation
+    if: ${{ always() }}
+    needs: [build, browser]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: The build and every browser test job passed
+        id: result
+        env:
+          BUILD: ${{ needs.build.result }}
+          NEEDED: ${{ needs.build.outputs.browser }}
+          BROWSER: ${{ needs.browser.result }}
+        run: |
+          echo "build: $BUILD; browser tests needed: $NEEDED; browser tests: $BROWSER"
+          [ "$BUILD" = success ]
+          case "$NEEDED" in
+            true) [ "$BROWSER" = success ] ;;
+            false) [ "$BROWSER" = skipped ] ;;
+            *) exit 1 ;;
+          esac
 
   deploy:
     name: Publish documentation

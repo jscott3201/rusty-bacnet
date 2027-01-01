@@ -7,7 +7,7 @@ objects. [`server::ServerBuilder`] accepts a caller-selected transport, Device
 identity and database.
 
 This hosted crate requires `std`, Tokio and allocating state. It has no
-alloc-only or no-heap profile. A `bacnet-endpoint` session with a server role
+alloc-only or no-heap profile. A `bacnet-endpoint` node with a server role
 runs this server on its link, beside the node's client.
 
 ## Read a property using development source
@@ -65,11 +65,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build()
         .await?;
     let config = ClientConfig {
-        apdu_timeout_ms: 1_000,
-        apdu_retries: 0,
+        requests: bacnet_client::client::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_secs(1))
+            .with_apdu_retries(0),
         ..ClientConfig::default()
     };
-    let mut client = BACnetClient::start(config, client_port).await?;
+    let client = BACnetClient::start(config, client_port).await?;
     let object = ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 7)?;
     let reply = timeout(
         Duration::from_secs(2),

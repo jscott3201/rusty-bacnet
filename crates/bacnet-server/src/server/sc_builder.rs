@@ -1,4 +1,5 @@
 use super::*;
+use bacnet_objects::host::ScPortStartup;
 
 #[cfg(test)]
 #[path = "sc_dcc_mtls_tests.rs"]
@@ -123,7 +124,9 @@ impl ScServerBuilder {
         self
     }
 
-    /// Enable automatic reconnection with the given configuration.
+    /// Enable automatic reconnection with the given configuration. The
+    /// port's certificate changes need it: an activation makes the hub
+    /// connection again under the new configuration (#2852).
     pub fn reconnect(mut self, config: bacnet_transport::sc::ScReconnectConfig) -> Self {
         self.reconnect = Some(config);
         self
@@ -204,47 +207,50 @@ impl ScServerBuilder {
     > {
         let mut db = self.db.take();
         let tls_config = self.check().map_err(StartError::taking(&mut db))?;
-        // Before the dial: a claim a BACnet/SC device can't make (#2852).
-        crate::local_device::check_claim_on_links(
-            &self.config.device,
-            Some(bacnet_types::data_link::DataLink::Sc),
-            &[],
-        )
-        .map_err(StartError::taking(&mut db))?;
         let db = crate::local_device::prepare_database(
             &mut self.config, db,
             bacnet_transport::sc::ScTransport::<bacnet_transport::sc_tls::TlsWebSocket>::LOCAL_RECEIVE_APDU_CAPACITY,
         )?;
+        // Every dial and redial of the hub goes through the port's TLS
+        // configuration, which runs what the port's storage holds before
+        // the first; what a claim of protocol revision 24 needs is checked
+        // there too (#2852).
+        let port_tls = bacnet_transport::sc_tls::ScPortTls::new(tls_config);
+        let mut settings = bacnet_types::sc_port::ScPortSettings::default();
+        settings.primary_hub_uri.clone_from(&self.hub_url);
+        settings.heartbeat = Duration::from_millis(self.heartbeat_interval_ms);
+        settings.device_uuid = self.device_uuid;
+        if let Some(reconnect) = &self.reconnect {
+            reconnect.describe(&mut settings);
+        }
         let dialled = async {
             super::segmented_receive::validate_segment_timeout(&self.config)?;
-            bacnet_transport::sc_tls::TlsWebSocket::connect(&self.hub_url, tls_config.clone()).await
+            crate::local_device::check_sc_ports_on_links(
+                &self.config.device,
+                &db,
+                Some(bacnet_types::data_link::DataLink::Sc),
+                &[],
+                Some(&self.vmac),
+            )?;
+            let ports = db.sc_ports_at_start();
+            let link = port_tls.before_dial(settings);
+            super::sc_port_start::restore_before_dial(&ports, &self.config, &link).await?;
+            port_tls.connect(&self.hub_url, self.vmac).await
         };
-        let ws = match dialled.await {
-            Ok(ws) => ws,
+        let mut transport = match dialled.await {
+            Ok(transport) => transport
+                .with_device_uuid(self.device_uuid)
+                .with_heartbeat_interval_ms(self.heartbeat_interval_ms)
+                .with_heartbeat_timeout_ms(self.heartbeat_timeout_ms),
             Err(error) => return Err(StartError::new(error, Some(db))),
         };
-
-        let mut transport = bacnet_transport::sc::ScTransport::new(ws, self.vmac)
-            .with_device_uuid(self.device_uuid)
-            .with_heartbeat_interval_ms(self.heartbeat_interval_ms)
-            .with_heartbeat_timeout_ms(self.heartbeat_timeout_ms);
         if let Some(rc) = self.reconnect {
-            let hub_url = self.hub_url.clone();
-            let tls_config = tls_config.clone();
-            transport = transport
-                .with_connector(move || {
-                    let hub_url = hub_url.clone();
-                    let tls_config = tls_config.clone();
-                    async move {
-                        bacnet_transport::sc_tls::TlsWebSocket::connect(&hub_url, tls_config).await
-                    }
-                })
-                .with_reconnect(rc);
+            transport = transport.with_reconnect(rc);
         }
 
         // Read back from the configuration the server dials with, for its
         // PICS (#2871).
-        let algorithms = tls_config.algorithms();
+        let algorithms = port_tls.config().algorithms();
         let mut server = BACnetServer::start_with_clock_mode_and_bindings(
             self.config,
             db,
@@ -258,8 +264,9 @@ impl ScServerBuilder {
     }
 
     /// What `build` refuses before it takes the database or dials: the
-    /// reconnect configuration, the UUID, the bindings, the TLS policy and
-    /// every policy and budget. Gives the TLS policy, taken out.
+    /// reconnect configuration, the UUID, the identity's UUID and BACnet/SC
+    /// ports, the bindings, the TLS policy and every policy and budget.
+    /// Gives the TLS policy, taken out.
     fn check(&mut self) -> Result<bacnet_transport::sc_tls::ScNodeTlsConfig, Error> {
         if let Some(config) = &self.reconnect {
             config.validate()?;
@@ -269,6 +276,25 @@ impl ScServerBuilder {
                 "SC server builder: device_uuid is required and must not be all zero",
             ));
         }
+        // The identity's UUID and BACnet/SC ports against the link's, as
+        // the SC endpoint builder checks them (#2852); the start checks the
+        // ports again, after the dial.
+        let identity = &self.config.device;
+        if identity.device_uuid() != [0; 16] && identity.device_uuid() != self.device_uuid {
+            return Err(Error::invalid_config(
+                "SC server builder: identity device UUID must equal builder device_uuid",
+            ));
+        }
+        // An identity without a UUID takes the link's, so the Device reports
+        // the UUID the link connects with (Table 12-13, footnote 21).
+        if identity.device_uuid() == [0; 16] {
+            self.config.device = identity.clone().with_device_uuid(self.device_uuid);
+        }
+        let identity = &self.config.device;
+        bacnet_objects::device_identity::check_sc_link_ports(
+            identity.network_ports(),
+            Some(&self.vmac),
+        )?;
         // The SC link's only group address is its broadcast VMAC.
         DeviceBindingTable::from_configured(self.configured_device_bindings.clone(), |mac| {
             mac == bacnet_transport::sc_frame::BROADCAST_VMAC

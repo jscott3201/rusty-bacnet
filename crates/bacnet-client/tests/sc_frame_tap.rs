@@ -65,7 +65,7 @@ async fn a_read_property_over_tls_is_tapped_in_plaintext() {
     let transport = node(&url, node_tls(1), CLIENT_VMAC).await;
     // Subscribed before the client starts the transport, to see the handshake.
     let mut frames = transport.frame_tap().subscribe();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(transport)
         .build()
         .await

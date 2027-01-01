@@ -12,7 +12,7 @@ fn address(network: u16, octet: u8) -> NpduAddress {
 
 #[tokio::test(start_paused = true)]
 async fn a_routed_table_accepts_only_the_exact_hop_and_source_including_empty_acks() {
-    let (mut client, inbound, mut outbound) = started().await;
+    let (client, inbound, mut outbound) = started().await;
     let station = Station::routed(&ROUTER, 9, &[3]);
     for payload in [&[][..], &[0], &[1, 0, 42, 1, 0]] {
         let (result, ()) = tokio::join!(
@@ -126,7 +126,7 @@ async fn a_routed_table_accepts_only_the_exact_hop_and_source_including_empty_ac
 /// the query at once, before any Ack.
 #[tokio::test(start_paused = true)]
 async fn a_reject_relayed_from_a_router_further_on_ends_the_query() {
-    let (mut client, inbound, mut outbound) = started().await;
+    let (client, inbound, mut outbound) = started().await;
     let station = Station::routed(&ROUTER, 9, &[3]);
     let start = tokio::time::Instant::now();
     let (result, ()) = tokio::join!(
@@ -163,7 +163,7 @@ async fn a_reject_relayed_from_a_router_further_on_ends_the_query() {
 /// request to the same network. The query goes on and reads its table.
 #[tokio::test(start_paused = true)]
 async fn a_too_long_reject_for_the_queried_network_does_not_end_the_query() {
-    let (mut client, inbound, mut outbound) = started().await;
+    let (client, inbound, mut outbound) = started().await;
     let station = Station::routed(&ROUTER, 9, &[3]);
     let (result, ()) = tokio::join!(
         client.routing_table(&station, RoutingTableWait::default()),
@@ -197,7 +197,7 @@ async fn a_too_long_reject_for_the_queried_network_does_not_end_the_query() {
 
 #[tokio::test(start_paused = true)]
 async fn routing_table_discovers_only_local_hops_and_refuses_no_or_ambiguous_routes() {
-    let (mut client, inbound, mut outbound) = started().await;
+    let (client, inbound, mut outbound) = started().await;
     let station = Station::remote(9, &[3]);
     for count in [0, 2] {
         let (result, ()) = tokio::join!(
@@ -238,7 +238,7 @@ async fn routing_table_discovers_only_local_hops_and_refuses_no_or_ambiguous_rou
 async fn routing_table_localizes_own_network_and_reuses_an_exactly_cached_route() {
     use crate::discovery::RoutedDeviceConfig;
     use bacnet_types::enums::Segmentation;
-    let (mut client, inbound, mut outbound) = started().await;
+    let (client, inbound, mut outbound) = started().await;
     client
         .network
         .local_network_number()
@@ -295,7 +295,7 @@ async fn routing_table_refuses_an_apparently_unique_hop_after_losing_reports() {
             async { Ok(()) }
         })
         .build();
-    let mut client = BACnetClient::start(ClientConfig::default(), transport)
+    let client = BACnetClient::start(ClientConfig::default(), transport)
         .await
         .unwrap();
     // Only the first report announces one peer. All retained reports
@@ -327,7 +327,7 @@ async fn routing_table_refuses_an_apparently_unique_hop_after_losing_reports() {
 /// says an older router may answer only on its own link.
 #[tokio::test(start_paused = true)]
 async fn a_first_hop_answer_is_never_the_remote_table() {
-    let (mut client, inbound, mut outbound) = started().await;
+    let (client, inbound, mut outbound) = started().await;
     let station = Station::routed(&ROUTER, 9, &[3]);
     let (result, ()) = tokio::join!(
         client.routing_table(&station, RoutingTableWait::default()),
@@ -365,7 +365,7 @@ async fn a_first_hop_answer_is_never_the_remote_table() {
 /// its own question.
 #[tokio::test(start_paused = true)]
 async fn a_late_ack_between_queries_is_not_counted() {
-    let (mut client, inbound, mut outbound) = started().await;
+    let (client, inbound, mut outbound) = started().await;
     let station = Station::routed(&ROUTER, 9, &[3]);
     let wait = RoutingTableWait::default();
     let (first, ()) = tokio::join!(client.routing_table(&station, wait), async {
@@ -402,7 +402,7 @@ async fn a_late_ack_between_queries_is_not_counted() {
 /// and its outstanding entry: the next query goes out and is answered.
 #[tokio::test(start_paused = true)]
 async fn a_cancelled_routed_query_releases_the_gate() {
-    let (mut client, inbound, mut outbound) = started().await;
+    let (client, inbound, mut outbound) = started().await;
     let station = Station::routed(&ROUTER, 9, &[3]);
     let wait = RoutingTableWait::default();
     let cancelled = tokio::time::timeout(

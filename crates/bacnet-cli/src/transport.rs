@@ -159,6 +159,8 @@ impl TransportArgs {
     }
 }
 
+/// `N` octets as hex digits, with any of `separators` anywhere between
+/// them and white space around them.
 fn parse_fixed_hex_array<const N: usize>(
     value: &str,
     label: &str,
@@ -169,21 +171,11 @@ fn parse_fixed_hex_array<const N: usize>(
         .chars()
         .filter(|ch| !separators.contains(ch))
         .collect();
-    let expected_len = N * 2;
-    if compact.len() != expected_len {
+    if compact.len() != N * 2 {
         return Err(format!("{label} must contain exactly {N} hex bytes"));
     }
-    if !compact.as_bytes().iter().all(u8::is_ascii_hexdigit) {
-        return Err(format!("{label} contains non-hex characters"));
-    }
-
-    let mut bytes = [0u8; N];
-    for (index, byte) in bytes.iter_mut().enumerate() {
-        let start = index * 2;
-        *byte = u8::from_str_radix(&compact[start..start + 2], 16)
-            .map_err(|e| format!("failed to parse {label}: {e}"))?;
-    }
-    Ok(bytes)
+    bacnet_types::hex::decode_array(&compact)
+        .map_err(|_| format!("{label} contains non-hex characters"))
 }
 
 /// Parse a BACnet/SC VMAC CLI argument.
@@ -597,6 +589,30 @@ mod tests {
             };
             assert!(refused.to_string().contains(says), "{refused}");
         }
+    }
+
+    /// `--timeout` takes what the client takes (#2928): zero, and more
+    /// than a Device can state, are refused by the parser, which names the
+    /// flag.
+    #[test]
+    fn a_timeout_the_client_would_refuse_is_refused_by_the_flag() {
+        let parse = |timeout: &'static str| {
+            crate::parse_on_large_stack(move || {
+                <crate::args::Cli as clap::Parser>::try_parse_from([
+                    "bacnet",
+                    "--timeout",
+                    timeout,
+                    "discover",
+                ])
+            })
+        };
+        for refused in ["0", "4294967296"] {
+            let error = parse(refused).expect_err(refused).to_string();
+            assert!(error.contains("--timeout"), "{error}");
+            assert!(error.contains("1..=4294967295"), "{error}");
+        }
+        assert_eq!(parse("1").unwrap().timeout, 1);
+        assert_eq!(parse("4294967295").unwrap().timeout, u64::from(u32::MAX));
     }
 
     /// `--share-port` reaches the B/IPv6 client builder too (#2385), with

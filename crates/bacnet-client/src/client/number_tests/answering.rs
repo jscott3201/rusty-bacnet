@@ -49,7 +49,7 @@ fn assert_one_answer(frames: &[SentFrame]) {
 /// never at once, and once.
 #[tokio::test(start_paused = true)]
 async fn a_broadcast_question_is_answered_after_the_wait() {
-    let mut site = taught(0).await;
+    let site = taught(0).await;
     ask(&site, true).await;
     tokio::time::sleep(ANSWER_DELAY_MIN - TURN * 2).await;
     assert!(site.sent.is_empty(), "nothing before the shortest wait");
@@ -64,7 +64,7 @@ async fn a_broadcast_question_is_answered_after_the_wait() {
 /// broadcast, so it settles a broadcast question still waiting.
 #[tokio::test(start_paused = true)]
 async fn a_question_to_the_client_alone_is_answered_at_once() {
-    let mut site = taught(0).await;
+    let site = taught(0).await;
     ask(&site, false).await;
     assert_one_answer(&site.sent.take());
     ask(&site, true).await;
@@ -78,7 +78,7 @@ async fn a_question_to_the_client_alone_is_answered_at_once() {
 /// Questions that come while an answer waits share it.
 #[tokio::test(start_paused = true)]
 async fn two_questions_in_the_wait_get_one_answer() {
-    let mut site = taught(0).await;
+    let site = taught(0).await;
     ask(&site, true).await;
     tokio::time::sleep(ANSWER_DELAY_MIN / 2).await;
     ask(&site, true).await;
@@ -96,7 +96,7 @@ async fn two_questions_in_the_wait_get_one_answer() {
 #[tokio::test(start_paused = true)]
 async fn an_answer_heard_in_the_wait_stands_for_the_clients() {
     for flag in [0, 1] {
-        let mut site = taught(0).await;
+        let site = taught(0).await;
         ask(&site, true).await;
         hear(&site, 7, flag).await;
         tokio::time::sleep(ANSWER_DELAY_MAX * 2).await;
@@ -116,7 +116,7 @@ async fn an_answer_heard_in_the_wait_stands_for_the_clients() {
 #[tokio::test(start_paused = true)]
 async fn a_differing_announcement_leaves_the_clients_answer_waiting() {
     for flag in [0, 1] {
-        let mut site = taught(0).await;
+        let site = taught(0).await;
         ask(&site, true).await;
         hear(&site, 8, flag).await;
         assert_eq!(site.client.network_number(), Some(7), "flag {flag}");
@@ -133,7 +133,7 @@ async fn a_differing_announcement_leaves_the_clients_answer_waiting() {
 /// and learning the number in the meantime doesn't make one.
 #[tokio::test(start_paused = true)]
 async fn a_client_without_the_number_stays_quiet() {
-    let mut site = open_site(true).await;
+    let site = open_site(true).await;
     ask(&site, true).await;
     ask(&site, false).await;
     site.taught(7, 1).await;
@@ -150,7 +150,7 @@ async fn a_client_without_the_number_stays_quiet() {
 /// nothing goes out, then or after the wait would have ended.
 #[tokio::test(start_paused = true)]
 async fn stopping_in_the_wait_sends_nothing() {
-    let mut site = taught(0).await;
+    let site = taught(0).await;
     ask(&site, true).await;
     site.client.stop().await.unwrap();
     tokio::time::sleep(ANSWER_DELAY_MAX * 2).await;

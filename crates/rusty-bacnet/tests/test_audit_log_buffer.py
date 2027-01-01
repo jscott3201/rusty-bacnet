@@ -13,6 +13,7 @@ from rusty_bacnet import (
     AuditOperation,
     BACnetClient,
     BACnetServer,
+    BacnetError,
     BacnetProtocolError,
     ErrorClass,
     ErrorCode,
@@ -54,7 +55,7 @@ def query() -> AuditLogQueryRequestInput:
 
 
 def logger(storage: str) -> BACnetServer:
-    server = BACnetServer(
+    server = BACnetServer.bip(
         device_instance=1238, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
     )
     server.add_audit_log(1, "Audit", storage, buffer_size=10)
@@ -63,6 +64,27 @@ def logger(storage: str) -> BACnetServer:
 
 
 class AuditLogBufferTests(unittest.TestCase):
+    def test_the_log_holds_its_files_and_takes_the_lock_option(self) -> None:
+        # The log keeps a journal and a lock beside its slots (#2921): a
+        # second server on the same files is refused while the first has
+        # them. The option for storage without file locks defaults to off.
+        parameters = inspect.signature(BACnetServer.add_audit_log).parameters
+        self.assertIs(parameters["allow_unlocked_storage"].default, False)
+        with tempfile.TemporaryDirectory() as directory:
+            storage = str(Path(directory) / "audit")
+            first = logger(storage)
+            for suffix in ("slot0", "slot1", "journal", "lock"):
+                self.assertTrue(Path(f"{storage}.{suffix}").exists(), suffix)
+            second = BACnetServer.bip(
+                device_instance=1239, interface="127.0.0.1", port=0,
+                broadcast_address="127.0.0.1",
+            )
+            with self.assertRaisesRegex(BacnetError, "already open"):
+                second.add_audit_log(1, "Audit", storage, allow_unlocked_storage=True)
+            other = str(Path(directory) / "other")
+            second.add_audit_log(1, "Audit", other, allow_unlocked_storage=True)
+            del first, second
+
     def test_purge_signature(self) -> None:
         parameters = list(inspect.signature(BACnetServer.purge_audit_log).parameters)
         self.assertEqual(parameters, ["self", "object_id"])
@@ -77,7 +99,7 @@ class AuditLogBufferTests(unittest.TestCase):
             await server.start()
             try:
                 address = await server.local_address()
-                async with BACnetClient(
+                async with BACnetClient.bip(
                     interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
                     apdu_timeout_ms=2_000,
                 ) as client:

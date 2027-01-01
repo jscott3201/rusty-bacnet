@@ -335,6 +335,15 @@ fn late_and_duplicate_results_are_told_apart() {
         first
     ));
     // A copy within one response timeout of the end is late; after, not.
+    // Only the peer that was asked can be late with this answer.
+    assert_eq!(
+        answer(&mut node, &result(SUCCESS), REMOTE, at(20)),
+        Inbound::Unmatched {
+            peer: REMOTE,
+            code: Some(SUCCESS),
+            late: false
+        }
+    );
     let late = Inbound::Unmatched {
         peer: PEER,
         code: Some(SUCCESS),
@@ -365,7 +374,7 @@ fn late_and_duplicate_results_are_told_apart() {
     assert_eq!(counters.register_foreign_device.timeouts, 1);
     assert_eq!(
         (counters.unmatched_responses, counters.late_responses),
-        (2, 1)
+        (3, 1)
     );
 }
 

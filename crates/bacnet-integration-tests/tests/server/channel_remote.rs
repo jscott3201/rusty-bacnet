@@ -101,13 +101,10 @@ async fn distribute(
         .unwrap();
     let db = server.database();
     let in_progress = PropertyValue::Enumerated(WriteStatus::IN_PROGRESS.to_raw());
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while read(db, channel, PropertyIdentifier::WRITE_STATUS, None).await == in_progress {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+    wait_until("the distribution to end", async || {
+        read(db, channel, PropertyIdentifier::WRITE_STATUS, None).await != in_progress
     })
-    .await
-    .expect("the distribution ended");
+    .await;
     let enumerated = |value| match value {
         PropertyValue::Enumerated(raw) => raw,
         other => panic!("an enumerated value, not {other:?}"),

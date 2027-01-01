@@ -108,7 +108,8 @@ fn protocol_error_display() {
 /// An ambiguous instance names every claimant: a routed one as its station
 /// on its network, and a local one by its MAC's length, in the CLI's target
 /// grammar for 1, 3 or 6 octets, which bacnet-ops reads back, and as bare
-/// hex for any other length, which the grammar refuses (#2560).
+/// hex for any other length, which the grammar refuses (#2560). An empty
+/// local MAC still shows, as a bare `0x` (#2926).
 #[cfg(feature = "std")]
 #[test]
 fn ambiguous_device_names_every_candidate() {
@@ -124,13 +125,14 @@ fn ambiguous_device_names_every_candidate() {
             at(0, &[10, 0, 0, 1, 0xBA, 0xC0]),
             at(0, &[1, 2]),
             at(2, &[0x05]),
+            at(0, &[]),
         ]
         .into(),
     };
     assert_eq!(
         error.to_string(),
-        "device 1001 is claimed by 5 addresses: mstp:5, bip6:0x0004D2, \
-         10.0.0.1:47808, 0x0102, 2:0x05; name one by its address"
+        "device 1001 is claimed by 6 addresses: mstp:5, bip6:0x0004D2, \
+         10.0.0.1:47808, 0x0102, 2:0x05, 0x; name one by its address"
     );
 }
 
@@ -338,7 +340,8 @@ fn only_a_decoding_error_becomes_a_reject() {
 /// niche, with persisted state's [`PersistenceError`] beside it, its
 /// context boxed so it is no wider than its static form: removing the two
 /// owned-text variants (#1833) left the error as it was, since the decoding
-/// error sets the size. A 32-bit target's 48 is checked in `decode.rs`.
+/// error sets the size. A 32-bit target's 48 without `std` is checked in
+/// `decode.rs`.
 #[cfg(target_pointer_width = "64")]
 #[test]
 fn the_error_is_64_octets_on_a_64_bit_host() {
@@ -361,6 +364,29 @@ fn static_refusals_take_no_reject_reason() {
             error.into_request_reject(),
             Error::Remote(RemoteError::Reject { .. })
         ));
+    }
+}
+
+/// A request held back from the ones kept together (#3231) displays as its
+/// reason alone, which leads with nothing having been sent, and is no
+/// peer's answer and no syntax fault.
+#[test]
+fn a_held_back_request_says_nothing_was_sent() {
+    for (held, text) in [
+        (
+            TogetherError::TimeOver,
+            "not sent: the requests kept together are past their longest time",
+        ),
+        (
+            TogetherError::GateHeld,
+            "not sent: other requests kept together hold this device",
+        ),
+    ] {
+        let error = Error::from(held);
+        assert!(matches!(error, Error::Together(why) if why == held));
+        assert_eq!(error.to_string(), text);
+        assert!(core::error::Error::source(&error).is_none());
+        assert!(error.remote().is_none() && error.reject_reason().is_none());
     }
 }
 
@@ -443,6 +469,28 @@ fn a_cut_off_request_says_whether_it_may_have_been_carried_out() {
     }
 }
 
+/// A request the client's receive side ended under says what to do, and
+/// whether the device may have carried it out (#3160); no peer sent it.
+#[test]
+fn a_request_after_the_receive_end_says_to_open_the_link_again() {
+    let unsent = Error::ReceiveEnded { sent: false };
+    assert_eq!(
+        unsent.to_string(),
+        "the client's receive side ended without a stop, so no answer can arrive; open the link \
+         again with a new client: the request was not sent"
+    );
+    let sent = Error::ReceiveEnded { sent: true };
+    assert_eq!(
+        sent.to_string(),
+        "the client's receive side ended without a stop, so no answer can arrive; open the link \
+         again with a new client: the request was open, and the device may have carried it out"
+    );
+    for ended in [unsent, sent] {
+        assert_eq!(ended.remote(), None);
+        assert_eq!(ended.reject_reason(), None);
+    }
+}
+
 #[test]
 fn send_too_long_keeps_the_observed_lengths_without_becoming_an_apdu_reject() {
     let error = Error::SendTooLong {
@@ -503,17 +551,40 @@ fn network_reject_display_names_router_network_and_reason() {
             "Reject-Message-To-Network from router 192.168.1.20:47808: no route to network 7 \
              (not-directly-connected, reason 1)",
         ),
-        // A loopback or unnamed link writes six octets as B/IP does.
+        // A link the transport doesn't name gets no guess: an SC VMAC
+        // there isn't written as some B/IP host's address (#2926).
         (
             bip,
             None,
             R::ADDRESSING_ERROR,
-            "Reject-Message-To-Network from router 192.168.1.20:47808: an address length it \
+            "Reject-Message-To-Network from router 0xC0A80114BAC0: an address length it \
              found invalid, for network 7 (addressing-error, reason 6)",
+        ),
+        (
+            Mac::from_array([0x0A, 0x00, 0x00, 0x01, 0xBA, 0xC0]),
+            None,
+            R::ROUTER_BUSY,
+            "Reject-Message-To-Network from router 0x0A000001BAC0: busy for network 7 \
+             (router-busy, reason 2)",
+        ),
+        (
+            Mac::from_array([5]),
+            Some(DataLink::Loopback),
+            R::OTHER,
+            "Reject-Message-To-Network from router 0x05: the message for network 7 was \
+             refused (other, reason 0)",
         ),
         (
             bip,
             Some(DataLink::Sc),
+            R::OTHER,
+            "Reject-Message-To-Network from router c0:a8:01:14:ba:c0: the message for network 7 \
+             was refused (other, reason 0)",
+        ),
+        // An Ethernet MAC is colon-separated hex, not `ip:port` (#2926).
+        (
+            bip,
+            Some(DataLink::Ethernet),
             R::OTHER,
             "Reject-Message-To-Network from router c0:a8:01:14:ba:c0: the message for network 7 \
              was refused (other, reason 0)",
@@ -536,13 +607,13 @@ fn network_reject_display_names_router_network_and_reason() {
             Mac::from_array([0x00, 0x04, 0xD2]),
             Some(DataLink::Bip),
             R::from_raw(200),
-            "Reject-Message-To-Network from router 00:04:d2: the message for network 7 was \
+            "Reject-Message-To-Network from router 0x0004D2: the message for network 7 was \
              refused (reason 200)",
         ),
     ];
     for (router, link, reason, text) in cases {
         let reject = NetworkReject::new(router, link, 7, reason);
-        let later = "; an earlier attempt may have reached the device";
+        let later = "; the request may have reached the device";
         assert_eq!(reject.what().to_string(), text);
         assert_eq!(reject.to_string(), format!("{text}{later}"));
         assert_eq!(

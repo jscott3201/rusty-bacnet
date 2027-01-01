@@ -142,11 +142,11 @@ pub(crate) fn object_arg(object: &Bound<'_, PyAny>) -> PyResult<ObjectIdentifier
 pub(super) fn property_part(
     property: &Bound<'_, PyAny>,
 ) -> PyResult<(PropertyIdentifier, Option<u32>)> {
-    if let Ok(property) = property.cast::<PyPropertyIdentifier>() {
-        return Ok((property.get().to_rust(), None));
-    }
     if let Ok(text) = property.cast::<PyString>() {
         return parse_property(text.to_str()?.trim()).map_err(PyValueError::new_err);
+    }
+    if let Ok(property) = property.extract::<PyPropertyIdentifier>() {
+        return Ok((property.to_rust(), None));
     }
     Err(PyTypeError::new_err(format!(
         "a property is a PropertyIdentifier or text such as 'pv', not {}",

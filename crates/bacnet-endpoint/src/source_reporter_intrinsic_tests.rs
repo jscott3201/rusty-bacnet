@@ -29,7 +29,7 @@ fn intrinsic_proposals_and_commit_results_survive_wrapping() {
         ] {
             object.write_property(property, None, value, None).unwrap();
         }
-        let owner = bacnet_objects::database::AuditOwnership::for_source(
+        let owner = bacnet_objects::host::AuditOwnership::for_source(
             oid(ObjectType::DEVICE, 123),
             selected(),
         );

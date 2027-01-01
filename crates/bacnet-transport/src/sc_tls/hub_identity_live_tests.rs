@@ -9,9 +9,9 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
 
 use bacnet_test_pki::{Ca, Key, KeyAlg, Spec};
+use bacnet_test_support::bounded;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
 use super::super::{
@@ -67,12 +67,6 @@ impl Site {
             DirectAcceptConfig::new("127.0.0.1:0".parse().unwrap(), [0x21; 6], [0x21; 16], tls);
         bounded(DirectListener::start(config)).await.unwrap().0
     }
-}
-
-async fn bounded<T>(future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(10), future)
-        .await
-        .expect("a loopback step took more than 10 seconds")
 }
 
 fn url(addr: SocketAddr) -> String {

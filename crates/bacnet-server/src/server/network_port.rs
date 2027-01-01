@@ -8,7 +8,8 @@
 //! [`TransportPort::bip6_port`], and publishes its VMAC and multicast group
 //! too.
 use super::*;
-use crate::network_port_registration as registration;
+use crate::host::network_port_registration as registration;
+use bacnet_objects::host::{NetworkPorts, ScPortPublication};
 
 impl<T: TransportPort + 'static> ServerBuilder<T> {
     /// Select the concrete built-in Network Port for this owned B/IP or
@@ -58,8 +59,8 @@ pub(super) fn prepare<T: TransportPort>(
             return Err(Error::unsupported(NOT_BIP));
         }
     };
-    let (_, lease) = db.reserve_bip_port_internal(oid, address.ip().octets(), address.port())?;
-    transport.retain_network_port_lease_internal(lease)
+    let (_, lease) = db.reserve_bip_port(oid, address.ip().octets(), address.port())?;
+    transport.retain_network_port_lease(lease)
 }
 
 /// A registered port's link that is neither B/IP nor B/IPv6.
@@ -76,8 +77,8 @@ fn prepare_bip6<T: TransportPort>(
 ) -> Result<(), Error> {
     let port = transport.bip6_port().ok_or(Error::unsupported(NOT_BIP))?;
     let address = registration::bip6_address(&port, Some(device_instance))?;
-    let (_, lease) = db.reserve_bip6_port_internal(oid, address.ip().octets(), address.port())?;
-    transport.retain_network_port_lease_internal(lease)
+    let (_, lease) = db.reserve_bip6_port(oid, address.ip().octets(), address.port())?;
+    transport.retain_network_port_lease(lease)
 }
 
 pub(super) fn publish<T: TransportPort + 'static>(
@@ -105,13 +106,31 @@ pub(super) fn publish<T: TransportPort + 'static>(
         }
     }
     // Written values activate only through a ReinitializeDevice handler.
-    db.set_network_port_activation_internal(oid, activation)?;
+    db.set_network_port_activation(oid, activation)?;
     // The port's configured number is the local network number from the
     // start; the control worker copies every later change from the port.
-    if let Some(state) = db.network_number_internal(oid, None) {
+    if let Some(state) = db.network_number(oid, None) {
         network.local_network_number().publish(state);
     }
     Ok(())
+}
+
+/// Publish the database's BACnet/SC ports once their link runs (#2852):
+/// each is lent the link's view, which a link that is not BACnet/SC
+/// doesn't have, and at claim 24 its certificate Files are added, empty
+/// until the server's start puts in force what storage holds or the link
+/// names ([`super::sc_port_start`]). An endpoint publishes its own link's
+/// ports the same way, before it seats a server.
+pub(super) fn publish_sc<T: TransportPort>(
+    db: &mut ObjectDatabase,
+    transport: &T,
+    identity: &bacnet_objects::DeviceIdentity,
+) -> Result<(), Error> {
+    db.publish_sc_ports(
+        transport.sc_port_status(),
+        &Default::default(),
+        identity.device_uuid(),
+    )
 }
 
 /// Failed/cancelled startup still owns cleanup. Capturing the runtime at creation
@@ -127,12 +146,6 @@ impl<T: TransportPort + 'static> StartingNetwork<T> {
             runtime: tokio::runtime::Handle::current(),
         }
     }
-    pub(super) fn from_network(network: NetworkLayer<T>) -> Self {
-        Self {
-            network: Some(network),
-            runtime: tokio::runtime::Handle::current(),
-        }
-    }
     pub(super) fn network(&mut self) -> &mut NetworkLayer<T> {
         self.network.as_mut().expect("startup network owned")
     }
@@ -141,17 +154,27 @@ impl<T: TransportPort + 'static> StartingNetwork<T> {
     }
     pub(super) async fn cleanup(mut self) -> Result<(), Error> {
         let network = self.network.take().expect("startup network owned");
-        self.runtime
-            .spawn(async move { network.stop().await })
-            .await
-            .map_err(|error| {
-                // The cleanup task panicked or was aborted (#1833).
-                Error::State(
-                    bacnet_types::error::Lifecycle::Closed,
-                    bacnet_types::error::Refusal::text(format!("startup cleanup failed: {error}")),
-                )
-            })?
+        stop_on_task(&self.runtime, Arc::new(network)).await
     }
+}
+
+/// Stop `network` through its shared reference (#2637) on a task of
+/// `runtime`, whoever else still holds it, so a wait that is dropped
+/// doesn't cut the stop short.
+pub(super) async fn stop_on_task<T: TransportPort + 'static>(
+    runtime: &tokio::runtime::Handle,
+    network: Arc<NetworkLayer<T>>,
+) -> Result<(), Error> {
+    runtime
+        .spawn(async move { network.stop().await })
+        .await
+        .map_err(|error| {
+            // The cleanup task panicked or was aborted (#1833).
+            Error::State(
+                bacnet_types::error::Lifecycle::Closed,
+                bacnet_types::error::Refusal::text(format!("startup cleanup failed: {error}")),
+            )
+        })?
 }
 impl<T: TransportPort + 'static> Drop for StartingNetwork<T> {
     fn drop(&mut self) {
@@ -213,6 +236,7 @@ pub(super) async fn start<T: TransportPort + 'static>(
             config.registered_network_port,
             config.on_reinitialize.is_some(),
         )?;
+        publish_sc(db, starting.network().transport(), &config.device)?;
         let routes = audit_routes.finish(db, config, starting.network()).await?;
         let controls = starting
             .network()

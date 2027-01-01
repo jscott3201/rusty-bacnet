@@ -20,6 +20,9 @@ use support::*;
 #[path = "audit_reporter_array_tests.rs"]
 mod array;
 
+#[path = "sc_port_change_tests.rs"]
+mod sc_port_changes;
+
 #[path = "audit_reporter_indexed_absence_tests.rs"]
 mod indexed_absence;
 

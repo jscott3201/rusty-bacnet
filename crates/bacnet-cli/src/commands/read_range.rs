@@ -44,7 +44,7 @@ use serde::Serialize;
 use super::read::{format_items, formatter};
 pub use super::read_range_options::RangeOptions;
 use crate::output::{OutputFormat, screen};
-use bacnet_ops::octets::hex_sep;
+use bacnet_types::hex::Hex;
 
 /// Read a range of items from a list or log-buffer property: one read over
 /// the range `range` names, or with `--all` every page of a log.
@@ -325,7 +325,7 @@ fn log_rows(ack: &ReadRangeAck, columns: &LogColumns) -> Option<LogRows> {
                 .item_data
                 .get(error.offset..)
                 .filter(|rest| !rest.is_empty())
-                .map(|rest| hex_sep(rest, " ")),
+                .map(|rest| Hex::lower(rest).separated(' ').to_string()),
         },
     })
 }
@@ -513,7 +513,8 @@ fn event_notification(notification: &EventNotificationRequest) -> String {
         object(notification.event_object_identifier)
     );
     if let Some(message) = &notification.message_text {
-        text.push_str(&format!(" \"{message}\""));
+        text.push(' ');
+        text.push_str(&bacnet_ops::quoted::quote(message));
     }
     text
 }
@@ -547,7 +548,7 @@ fn recipient(recipient: &BACnetRecipient) -> String {
         BACnetRecipient::Address(address) => format!(
             "network {} mac [{}]",
             address.network_number,
-            hex_sep(&address.mac_address, " ")
+            Hex::lower(&address.mac_address).separated(' ')
         ),
     }
 }
@@ -592,7 +593,7 @@ fn print_records(heading: &Heading, records: &LogRows, format: OutputFormat) {
             }
             println!(
                 "{}",
-                serde_json::to_string_pretty(&json).unwrap_or_default()
+                bacnet_ops::format::json::pretty(&json).unwrap_or_default()
             );
         }
     }
@@ -628,7 +629,7 @@ fn print_items(
             json["decoded"] = serde_json::to_value(values.data(property, data)).unwrap_or_default();
             println!(
                 "{}",
-                serde_json::to_string_pretty(&json).unwrap_or_default()
+                bacnet_ops::format::json::pretty(&json).unwrap_or_default()
             );
         }
     }

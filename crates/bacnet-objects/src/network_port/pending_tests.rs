@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::database::ObjectDatabase;
+use crate::host::NetworkPorts;
 use bacnet_encoding::constructed::{decode_bdt_entry_list, encode_bdt_entry_list};
 use bacnet_types::bip_port::{BbmdChanges, BbmdTables, BipPortMode};
 use bacnet_types::constructed::{BACnetBDTEntry, BACnetHostAddress, BACnetHostNPort};
@@ -96,17 +97,14 @@ pub(super) fn bbmd_port(tables: &Arc<Tables>) -> (ObjectDatabase, Arc<()>) {
         NetworkPortObject::new_bip(1, "NP", config).unwrap(),
     ))
     .unwrap();
-    let (_, lease) = db
-        .reserve_bip_port_internal(oid(), [127, 0, 0, 1], 47808)
-        .unwrap();
+    let (_, lease) = db.reserve_bip_port(oid(), [127, 0, 0, 1], 47808).unwrap();
     let tables: Arc<dyn BbmdTables> = tables.clone();
     let mode = BipPortMode::Bbmd {
         tables: Some(tables),
     };
-    db.publish_bip_port_internal(oid(), [127, 0, 0, 1], 47808, 1476, mode)
+    db.publish_bip_port(oid(), [127, 0, 0, 1], 47808, 1476, mode)
         .unwrap();
-    db.set_network_port_activation_internal(oid(), true)
-        .unwrap();
+    db.set_network_port_activation(oid(), true).unwrap();
     (db, lease)
 }
 
@@ -278,9 +276,7 @@ fn publishing_again_drops_pending_values() {
     )
     .unwrap();
     drop(lease);
-    let (_, _lease) = db
-        .reserve_bip_port_internal(oid(), [127, 0, 0, 1], 47808)
-        .unwrap();
+    let (_, _lease) = db.reserve_bip_port(oid(), [127, 0, 0, 1], 47808).unwrap();
     assert!(!changes_pending(&db));
 }
 
@@ -306,8 +302,7 @@ fn without_activation_the_rows_refuse_writes() {
     ] {
         assert_eq!(capability(&db, property), PropertyWriteCapability::Always);
     }
-    db.set_network_port_activation_internal(oid(), false)
-        .unwrap();
+    db.set_network_port_activation(oid(), false).unwrap();
     for (property, value) in [
         (P::BBMD_BROADCAST_DISTRIBUTION_TABLE, written_bdt(&[])),
         (

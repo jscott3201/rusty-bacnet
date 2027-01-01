@@ -62,7 +62,7 @@ async fn write(
 #[allow(clippy::await_holding_lock)]
 #[tokio::test]
 async fn wpm_validation_invalid_direct_local_and_routed_never_admit_or_send() {
-    let (mut client, peer, mut received) = setup().await;
+    let (client, peer, mut received) = setup().await;
     // A caller by instance looks the device up first; one the table doesn't
     // hold is refused there, before any request exists.
     assert!(client.resolve_device(999).await.is_err());
@@ -123,7 +123,7 @@ async fn wpm_validation_invalid_direct_local_and_routed_never_admit_or_send() {
 
 #[tokio::test]
 async fn wpm_validation_valid_direct_local_routed_preserve_exact_wire_and_complete() {
-    let (mut client, peer, mut received) = setup().await;
+    let (client, peer, mut received) = setup().await;
     for path in [0, 10, 11] {
         for priority in std::iter::once(None).chain((1..=16).map(Some)) {
             let send = write(&client, path, specs(priority));

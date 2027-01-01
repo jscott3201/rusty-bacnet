@@ -75,21 +75,25 @@ pub(super) fn decode_log_status(
 pub(super) fn encode_ctx_integer(buf: &mut BytesMut, tag: u8, value: i64) {
     let octets = value.to_be_bytes();
     // Drop leading octets that only repeat the sign of the next one.
-    let start = (0..7)
-        .find(|&i| {
-            let redundant = (octets[i] == 0x00 && octets[i + 1] & 0x80 == 0)
-                || (octets[i] == 0xFF && octets[i + 1] & 0x80 != 0);
+    let start = octets
+        .iter()
+        .zip(octets.iter().skip(1))
+        .position(|(&octet, &next)| {
+            let redundant =
+                (octet == 0x00 && next & 0x80 == 0) || (octet == 0xFF && next & 0x80 != 0);
             !redundant
         })
         .unwrap_or(7);
-    tags::encode_tag(buf, tag, tags::TagClass::Context, (8 - start) as u32);
-    buf.extend_from_slice(&octets[start..]);
+    // `start` is at most 7, so at least the last octet is kept.
+    let kept = octets.get(start..).unwrap_or(&octets);
+    tags::encode_tag(buf, tag, tags::TagClass::Context, kept.len() as u32);
+    buf.extend_from_slice(kept);
 }
 
 /// An INTEGER of one to eight octets. A logging device may hold integers to
 /// 32 bits but need not, so a record read from a peer can carry more.
 pub(super) fn decode_integer(contents: &[u8], offset: usize) -> Result<i64, Error> {
-    if contents.is_empty() || contents.len() > 8 {
+    let Some(&first) = contents.first().filter(|_| contents.len() <= 8) else {
         return Err(DecodeError::new(
             DecodingKind::InvalidEncoding,
             offset,
@@ -97,11 +101,13 @@ pub(super) fn decode_integer(contents: &[u8], offset: usize) -> Result<i64, Erro
         )
         .with_value(contents.len() as u64)
         .into());
-    }
-    let fill = if contents[0] & 0x80 != 0 { 0xFF } else { 0x00 };
-    let mut octets = [fill; 8];
-    octets[8 - contents.len()..].copy_from_slice(contents);
-    Ok(i64::from_be_bytes(octets))
+    };
+    // The sign fills the octets the value doesn't have; each octet then
+    // shifts in below it.
+    let sign: i64 = if first & 0x80 != 0 { -1 } else { 0 };
+    Ok(contents
+        .iter()
+        .fold(sign, |value, &octet| (value << 8) | i64::from(octet)))
 }
 
 /// Write the error pair as constructed context `tag` around an application

@@ -35,7 +35,7 @@ bbmd = Bbmd(["203.0.113.1:47809", "198.51.100.2:47809"],
             bdt_persist_path="/var/lib/bacnet/bdt.bin")
 ```
 
-Give it to a `BACnetServer`, `BACnetClient` or `BipEndpoint` as `bbmd=`, bound to the BBMD's private address. `Bbmd` checks the rules when it is built and raises `ValueError` when the BDT doesn't list the global address as its own row, when a row isn't two-hop (plain `"ip:port"` rows have the all-ones mask), or when the global address is loopback. An empty BDT is accepted: a BBMD with no peers that serves only foreign devices.
+Give it to `BACnetServer.bip`, `BACnetClient.bip` or `BACnetNode.bip` as `bbmd=`, bound to the BBMD's private address. `Bbmd` checks the rules when it is built and raises `ValueError` when the BDT doesn't list the global address as its own row, when a row isn't two-hop (plain `"ip:port"` rows have the all-ones mask), or when the global address is loopback. An empty BDT is accepted: a BBMD with no peers that serves only foreign devices.
 
 `alone_on_subnet=True` fits most NAT sites: the BBMD is then the only device of its B/IP network on its subnet, and it skips the local rebroadcast of forwarded and distributed broadcasts.
 
@@ -50,7 +50,7 @@ In Rust, set `BbmdOptions::nat` to `Some(NatTraversal::new(global))`, or call `B
 
 ## Change and keep the setting
 
-A registered [Network Port](/rusty-bacnet/integrate/network-ports/) serves the setting as BACnet_IP_NAT_Traversal and BACnet_IP_Global_Address. On a server or endpoint with a ReinitializeDevice handler both are writable, in any order, beside the BDT. The values wait until ReinitializeDevice activates them, and are checked together then: NAT on needs a global address, and a BDT that lists it with two-hop rows only. So moving the global address takes a new address and a BDT that lists it, activated together.
+A registered [Network Port](/rusty-bacnet/integrate/network-ports/) serves the setting as BACnet_IP_NAT_Traversal and BACnet_IP_Global_Address. On a server or node with a ReinitializeDevice handler both are writable, in any order, beside the BDT. The values wait until ReinitializeDevice activates them, and are checked together then: NAT on needs a global address, and a BDT that lists it with two-hop rows only. So moving the global address takes a new address and a BDT that lists it, activated together.
 
 With `bdt_persist_path` set, an activation that changed either property saves the NAT setting with the BDT, and every later save carries it. A restart loads the three together, and the saved setting wins over the configured one, with a warning when the two differ. Until such an activation, a save holds the BDT alone, so a NAT setting changed in your configuration still applies at the next start.
 

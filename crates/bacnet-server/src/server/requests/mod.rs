@@ -15,6 +15,7 @@ pub(super) use audit_notification::ask_policy;
 #[cfg(test)]
 mod confirmed;
 pub(super) mod confirmed_response;
+mod cov_notification;
 mod dcc;
 mod enrollment_summary;
 mod event_information;
@@ -55,7 +56,7 @@ mod list_parameters_durable_tests;
 #[cfg(test)]
 mod load_control_durable_tests;
 #[cfg(test)]
-mod log_reporting_durable_tests;
+pub(crate) mod log_reporting_durable_tests;
 #[cfg(test)]
 mod mutation_boundary_tests;
 #[cfg(test)]
@@ -86,6 +87,8 @@ mod policy_off_task_tests;
 mod reporting_durable_tests;
 #[cfg(test)]
 mod reporting_durable_types_tests;
+#[cfg(test)]
+mod router_port_recipients_tests;
 #[cfg(test)]
 mod state_count_durable_tests;
 
@@ -166,10 +169,12 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             confirmed_event_repeats: _,
             received_event_log: _,
             mutation_decisions,
+            sc_ports: _,
             warnings: _,
             config,
             execution: _,
             client_copies: _,
+            accepted_reinitialize: _,
         } = &**services;
         let RequestOrigin {
             mac: source_mac,
@@ -440,6 +445,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                 source_mac,
                 &source_network,
                 local_network,
+                mutation.provenance.ingress_network(),
                 &req,
                 notification,
             )

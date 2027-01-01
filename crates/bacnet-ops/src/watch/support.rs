@@ -2,13 +2,16 @@
 //! from its Protocol_Services_Supported and from the hub's own requests,
 //! and remembered by the [`Client`] per address, as its RPM refusals are.
 
+use std::collections::VecDeque;
+
 use bacnet_transport::port::TransportPort;
 use bacnet_types::bitstring::ServicesSupported;
 use bacnet_types::enums::{ErrorClass, ErrorCode, RejectReason, ServiceSupported};
 use bacnet_types::error::{Error, RemoteError};
+use tokio::time::Instant;
 
 use super::Watched;
-use crate::client::{Client, lock};
+use crate::client::{Client, REMEMBERED_FOR, failed_locally, lock, unreachable};
 use crate::device::DeviceAddress;
 
 /// What is known of COV for a device or one of its points.
@@ -48,24 +51,41 @@ pub enum CovSupport {
 /// goes to make room, and is learned again.
 const REMEMBERED: usize = 4096;
 
+/// The most instances at one address whose support it remembers apart; past
+/// it, the one that taught nothing for longest goes.
+const EXACT: usize = 64;
+
 /// What a client knows of one address's two COV services and whether its
-/// device takes the wildcard instance, and of which device: it goes when
+/// device refused the wildcard instance, and of which device: it goes when
 /// the discovery table loses its row at the address or a device there
 /// announces another instance (#2603), as the instance read for the address
 /// does, and all of it when the client missed a burst of the table's changes
 /// ([`Client::forget_cov`]).
-#[derive(Debug, Clone, Copy, Default)]
+///
+/// A device that proved to be one of a given instance (#3234) has a memory of
+/// its own beside that: what another device at the address refused says
+/// nothing of it.
+#[derive(Debug, Clone, Default)]
 pub(crate) struct CovMemory {
     /// The instance of the device it was learned from, when known; else
     /// the first one announced at the address after.
     instance: Option<u32>,
+    services: Services,
+    /// The services of the devices that proved to be these instances, the one
+    /// that taught something last at the end.
+    exact: VecDeque<(u32, Services)>,
+    /// The device refused a read by the wildcard instance
+    /// ([`refuses_wildcard`]): it isn't asked so again until then.
+    no_wildcard: Option<Instant>,
+}
+
+/// What is known of a device's two COV services.
+#[derive(Debug, Clone, Copy, Default)]
+struct Services {
     /// SubscribeCOV, an object watch's.
     object: Known,
     /// SubscribeCOVProperty, a property watch's.
     property: Known,
-    /// The device answered a read by the wildcard instance with an error:
-    /// it isn't asked so again.
-    no_wildcard: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -90,6 +110,25 @@ impl Known {
 }
 
 impl CovMemory {
+    /// What is known of the services of the device that proved to be
+    /// `instance`.
+    fn known_of(&mut self, instance: u32) -> Option<&mut Services> {
+        let mut exact = self.exact.iter_mut();
+        exact.find_map(|(of, services)| (*of == instance).then_some(services))
+    }
+
+    /// The same, for it to be taught something.
+    fn services_of(&mut self, instance: u32) -> &mut Services {
+        let services = self.known_of(instance).copied().unwrap_or_default();
+        self.exact.retain(|(of, _)| *of != instance);
+        if self.exact.len() >= EXACT {
+            self.exact.pop_front();
+        }
+        &mut self.exact.push_back_mut((instance, services)).1
+    }
+}
+
+impl Services {
     fn of(&mut self, watched: &Watched) -> &mut Known {
         match watched {
             Watched::Object => &mut self.object,
@@ -124,22 +163,102 @@ pub(super) fn fills_table(error: &Error) -> bool {
     )
 }
 
+/// Whether `error`, what came of a read by the wildcard instance alone or in
+/// a ReadPropertyMultiple, says that the device doesn't take that read, so it
+/// isn't asked so again for [`REMEMBERED_FOR`] (#2833): an Error of class
+/// `object` or `property`, a Reject for anything but a full buffer, or an
+/// answer that names no device or can't be read. An Abort, a full buffer or
+/// an Error of another class may be over by the next time: the device was
+/// short of resources, say. Every other error is no answer to the question:
+/// the client's own, the link's or a router's.
+pub(crate) fn refuses_wildcard(error: &Error) -> bool {
+    match error.remote() {
+        Some(RemoteError::Error { class, .. }) => {
+            class == ErrorClass::OBJECT || class == ErrorClass::PROPERTY
+        }
+        Some(RemoteError::Reject { reason }) => reason != RejectReason::BUFFER_OVERFLOW,
+        Some(RemoteError::Abort { .. }) => false,
+        None => matches!(
+            error,
+            Error::Decoding(_) | Error::BufferTooShort { .. } | Error::UnexpectedAck { .. }
+        ),
+    }
+}
+
+/// What came of asking a device which instance it is, by one read of its
+/// Device object by the wildcard instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NameAnswer {
+    /// It named itself this instance.
+    Named(u32),
+    /// It refused the read ([`refuses_wildcard`]), and its address is marked
+    /// for that.
+    Refused,
+    /// It answered with an error that may pass, or the request failed in a
+    /// way that says nothing of it.
+    Unsaid,
+    /// It didn't answer.
+    Silent,
+    /// It didn't have the question: its address was marked, or the client
+    /// failed the read itself.
+    Unasked,
+}
+
+impl NameAnswer {
+    /// The instance it named itself, if it did.
+    pub(crate) fn instance(self) -> Option<u32> {
+        match self {
+            Self::Named(found) => Some(found),
+            _ => None,
+        }
+    }
+}
+
+impl From<&Result<u32, Error>> for NameAnswer {
+    fn from(asked: &Result<u32, Error>) -> Self {
+        match asked {
+            Ok(found) => Self::Named(*found),
+            Err(error) if unreachable(error) => Self::Silent,
+            Err(error) if failed_locally(error) => Self::Unasked,
+            Err(error) if refuses_wildcard(error) => Self::Refused,
+            Err(_) => Self::Unsaid,
+        }
+    }
+}
+
 impl<T: TransportPort + 'static> Client<T> {
     /// What this client knows of the COV service `watched` sends at
     /// `device`. Sends nothing.
     pub(crate) fn cov_known(&self, device: &DeviceAddress, watched: &Watched) -> CovSupport {
+        self.cov_known_of(device, None, watched)
+    }
+
+    /// The same of the device there that proved to be `exact`, if one is
+    /// named.
+    pub(super) fn cov_known_of(
+        &self,
+        device: &DeviceAddress,
+        exact: Option<u32>,
+        watched: &Watched,
+    ) -> CovSupport {
         self.sweep();
-        lock(&self.shared.cov)
-            .get_mut(device)
-            .map_or(CovSupport::Unknown, |memory| memory.of(watched).support())
+        let mut known = lock(&self.shared.cov);
+        let services = known.get_mut(device).and_then(|memory| match exact {
+            Some(instance) => memory.known_of(instance),
+            None => Some(&mut memory.services),
+        });
+        services.map_or(CovSupport::Unknown, |services| {
+            services.of(watched).support()
+        })
     }
 
     /// Note what `device`'s Protocol_Services_Supported lists of the two
     /// COV services.
     pub(crate) fn cov_declared(&self, device: &DeviceAddress, services: ServicesSupported) {
         self.cov_remember(device, |memory| {
-            memory.object.declared = Some(services.contains(ServiceSupported::SUBSCRIBE_COV));
-            memory.property.declared =
+            let known = &mut memory.services;
+            known.object.declared = Some(services.contains(ServiceSupported::SUBSCRIBE_COV));
+            known.property.declared =
                 Some(services.contains(ServiceSupported::SUBSCRIBE_COV_PROPERTY));
         });
     }
@@ -161,23 +280,57 @@ impl<T: TransportPort + 'static> Client<T> {
                 }
                 memory.instance = Some(instance);
             }
-            memory.of(watched).observed = Some(accepted);
+            memory.services.of(watched).observed = Some(accepted);
         });
     }
 
-    /// Whether the device at `device` answered a read by the wildcard
-    /// instance with an error before. Sends nothing.
+    /// The same of the device there that proved to be `exact`: that leaves
+    /// what is known of whichever is there as it was.
+    pub(super) fn cov_observed_of(
+        &self,
+        device: &DeviceAddress,
+        exact: u32,
+        watched: &Watched,
+        accepted: bool,
+    ) {
+        self.cov_remember(device, |memory| {
+            let services = memory.services_of(exact);
+            services.of(watched).observed = Some(accepted);
+        });
+    }
+
+    /// Whether the device at `device` refused a read by the wildcard
+    /// instance in the last [`REMEMBERED_FOR`]: it isn't asked so again
+    /// until that is over. Sends nothing.
     pub(crate) fn wildcard_refused(&self, device: &DeviceAddress) -> bool {
+        self.wildcard_refused_until(device).is_some()
+    }
+
+    /// Until when it isn't, if so ([`wildcard_refused`](Self::wildcard_refused)).
+    pub(crate) fn wildcard_refused_until(&self, device: &DeviceAddress) -> Option<Instant> {
         self.sweep();
         lock(&self.shared.cov)
             .get(device)
-            .is_some_and(|memory| memory.no_wildcard)
+            .and_then(|memory| memory.no_wildcard)
+            .filter(|until| *until > Instant::now())
     }
 
-    /// Note that the device at `device` answered a read by the wildcard
-    /// instance with an error.
+    /// Note that the device at `device` refused a read by the wildcard
+    /// instance.
     pub(crate) fn refuse_wildcard(&self, device: &DeviceAddress) {
-        self.cov_remember(device, |memory| memory.no_wildcard = true);
+        let until = Instant::now() + REMEMBERED_FOR;
+        self.cov_remember(device, |memory| memory.no_wildcard = Some(until));
+    }
+
+    /// A read of the device at `device` by the wildcard instance ended with
+    /// `error`, which names no device: its address is marked if that refuses
+    /// the read ([`refuses_wildcard`]). Whether it does.
+    pub(crate) fn unnamed(&self, device: &DeviceAddress, error: &Error) -> bool {
+        let refused = refuses_wildcard(error);
+        if refused {
+            self.refuse_wildcard(device);
+        }
+        refused
     }
 
     /// Forget what the discovery table's `changed` addresses (each with
@@ -185,10 +338,12 @@ impl<T: TransportPort + 'static> Client<T> {
     /// stale: an address's memory goes when its row was lost (aged out, or
     /// replaced by another device's announcement) or another instance than
     /// the one it was learned from announced itself there; an address
-    /// whose instance wasn't known takes the one announced. All of it goes
+    /// whose instance wasn't known takes the one announced, but not a refused
+    /// wildcard read, which may be another device's. All of it goes
     /// after a burst of changes the client `missed`. As for the no-RPM
-    /// memory, nothing goes by time alone: a device that keeps announcing
-    /// itself keeps its memory for the client's life.
+    /// memory, nothing but a refused wildcard read goes by time alone: a
+    /// device that keeps announcing itself keeps the rest for the client's
+    /// life.
     pub(crate) fn forget_cov(&self, changed: &[(DeviceAddress, Option<u32>)], missed: bool) {
         let mut known = lock(&self.shared.cov);
         if missed {
@@ -199,7 +354,10 @@ impl<T: TransportPort + 'static> Client<T> {
                 continue;
             };
             match (memory.instance, *named) {
-                (None, Some(named)) => memory.instance = Some(named),
+                (None, Some(named)) => {
+                    memory.instance = Some(named);
+                    memory.no_wildcard = None;
+                }
                 (Some(learned), Some(named)) if learned == named => {}
                 _ => {
                     known.remove(address);
@@ -241,7 +399,7 @@ mod tests {
     /// did wins, and the two services are kept apart.
     #[test]
     fn an_observation_outranks_a_declaration() {
-        let mut memory = CovMemory::default();
+        let mut memory = Services::default();
         let object = Watched::Object;
         let property = Watched::Property {
             property: bacnet_types::enums::PropertyIdentifier::PRESENT_VALUE,
@@ -257,6 +415,27 @@ mod tests {
         memory.of(&object).observed = Some(false);
         assert_eq!(memory.of(&object).support(), CovSupport::Refused);
         assert_eq!(memory.of(&property).support(), CovSupport::Unknown);
+    }
+
+    /// With no room for another instance the one that taught nothing for
+    /// longest goes, whatever their numbers.
+    #[test]
+    fn the_instance_learnt_longest_ago_makes_room() {
+        let mut memory = CovMemory::default();
+        let most = u32::try_from(EXACT).unwrap();
+        for instance in (1..=most).rev() {
+            memory.services_of(instance).object.observed = Some(true);
+        }
+        memory.services_of(most).property.observed = Some(false);
+        memory.services_of(most + 1).object.observed = Some(true);
+        assert!(memory.known_of(most - 1).is_none());
+        assert_eq!(memory.exact.len(), EXACT);
+        let first = *memory.known_of(most).expect("taught since");
+        assert_eq!(
+            (first.object.observed, first.property.observed),
+            (Some(true), Some(false))
+        );
+        assert!(memory.known_of(1).is_some() && memory.known_of(most + 1).is_some());
     }
 
     /// Only an unknown service or a services-class denial refuses the

@@ -73,7 +73,7 @@ impl GetAlarmSummaryAck {
             let transitions_at = end;
             let ((unused_bits, transitions), end) =
                 decode_app_bit_string(data, end, "AlarmSummaryAck acknowledgedTransitions")?;
-            if unused_bits != 5 || transitions.len() != 1 || transitions[0] & 0x1F != 0 {
+            if unused_bits != 5 || !matches!(*transitions, [octet] if octet & 0x1F == 0) {
                 return Err(Error::decoding(
                     transitions_at,
                     "AlarmSummaryAck acknowledgedTransitions must contain three bits with zero padding",

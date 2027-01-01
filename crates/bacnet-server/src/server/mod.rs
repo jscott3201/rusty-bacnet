@@ -63,11 +63,10 @@ use crate::audit_notification::{
     AuditNotificationAuthorizationContext, MAX_AUDIT_NOTIFICATION_BYTES, MAX_AUDIT_NOTIFICATIONS,
     UnconfirmedAuditNotificationAuthorizationContext,
 };
-use crate::cov::CovSubscriptionTable;
+use crate::cov::{CovCounters, CovSubscriptionTable};
 use crate::life_safety::LifeSafetyOperationAuthorizationContext;
 use crate::{handlers, runtime_clock};
-use bacnet_device_core::cov::CovNotificationKind;
-use bacnet_device_core::cov::{CovCounters, CovPolicy};
+use bacnet_device_core::cov::{CovNotificationKind, CovPolicy};
 use bacnet_device_core::cov::{CovSubscription, CovSubscriptionSnapshot};
 use bacnet_device_core::event::GetEventInformationBudget;
 use bacnet_network::router_learning::{RouterLearning, RouterReports};
@@ -133,11 +132,12 @@ mod audit_forwarder;
 mod audit_forwarder_tests;
 mod audit_recipient;
 mod audit_recipient_routes;
-mod audit_reporter;
+pub(crate) mod audit_reporter;
 mod audit_reporter_changes;
 mod audit_send_now;
 mod heap_futures;
-pub use audit_reporter::{AuditReportersConfig, valid_bip_audit_address};
+pub use audit_reporter::AuditReportersConfig;
+pub(crate) use audit_reporter::valid_bip_audit_address;
 #[cfg(test)]
 mod audit_reporter_tests;
 
@@ -266,7 +266,14 @@ pub struct BACnetServer<T: TransportPort = AnyTransport> {
     network: Option<Arc<NetworkLayer<T>>>,
     broadcaster: Arc<broadcaster::BroadcasterState<T>>,
     transport_cleanup: Option<TransportCleanup<T>>,
-    transport_cleanup_error: Option<String>,
+    transport_cleanup_error: Option<Box<str>>,
+    /// Set by a stop that found objects whose storage may hold less than
+    /// they served, and returned by the stop that finishes (#2921).
+    /// Boxed, and the text above a `Box<str>`, so that the two take the
+    /// 24 bytes the text took as a `String`: a node holds its server
+    /// inline, and its size is pinned for the instruction counts
+    /// (`bacnet-endpoint`, `node_builder_tests.rs`).
+    unsaved_at_stop: Option<Box<Error>>,
     /// What this server's BACnet/SC TLS configuration can negotiate, for
     /// its PICS (#2871); `None` on every other link.
     pub(crate) sc_tls: Option<bacnet_transport::sc::ScTlsAlgorithms>,
@@ -278,9 +285,10 @@ pub struct BACnetServer<T: TransportPort = AnyTransport> {
     /// Marks the database as served, which fixes its claimed
     /// Protocol_Revision (#2846): from the start's success to the stop, or
     /// to the drop.
-    serving: Option<bacnet_objects::database::ServingInternal>,
+    serving: Option<bacnet_objects::host::Serving>,
     /// The node that stopped this server took its handle on the database
-    /// back (`__endpoint_into_database`, #2766): its drop lets go of none.
+    /// back ([`NodeServer::into_database`](crate::host::NodeServer::into_database),
+    /// #2766): its drop lets go of none.
     database_handed_back: bool,
     /// COV subscription table (also held by dispatch task; read by
     /// [`write_local`](Self::write_local) to fire post-write notifications).
@@ -314,6 +322,8 @@ pub struct BACnetServer<T: TransportPort = AnyTransport> {
     /// Lifetime totals of undelivered event notifications (#1142).
     event_suppressions: Arc<event_suppression::EventSuppressions>,
     mutation_decisions: Arc<crate::mutation::MutationDecisions>,
+    /// The gate on changes to the BACnet/SC ports this server holds (#2852).
+    sc_ports: Arc<sc_port_gate::ScPortGate>,
     dispatch_task: Option<JoinHandle<()>>,
     request_tasks: Arc<request_tasks::RequestTasks>,
     cov_purge_task: Option<JoinHandle<()>>,
@@ -359,12 +369,10 @@ mod bip_builder;
 pub use bip_builder::BipServerBuilder;
 mod start_error;
 pub use start_error::StartError;
-#[doc(hidden)]
-pub use start_error::refused as __endpoint_start_refused;
 mod clock;
 mod command_runs;
 pub(crate) mod device_storage;
-mod reinitialize;
+pub(crate) mod reinitialize;
 mod time_sync_policy;
 pub use reinitialize::{ReinitializeContext, ReinitializeHandler};
 mod write_group;
@@ -423,6 +431,7 @@ mod confirmed_answer;
 #[cfg(test)]
 mod event_timestamp_tests;
 mod handles;
+mod held_turns;
 mod lifecycle;
 mod local_authorization;
 #[cfg(test)]
@@ -442,21 +451,17 @@ mod start_refusal_tests;
 pub use confirmed_answer::CovAckResult;
 mod remote_writes;
 pub(crate) use remote_writes::RemoteRequestError;
-mod notification_transactions;
-#[doc(hidden)]
-pub use notification_transactions::{
-    AuditFailureContext as __endpoint_AuditFailureContext,
-    AuditFailureQueue as __endpoint_AuditFailureQueue,
-    AuditFailureTicket as __endpoint_AuditFailureTicket,
-    NotificationOperation as __endpoint_NotificationOperation,
-    NotificationReserveError as __endpoint_NotificationReserveError,
-    NotificationTransactions as __endpoint_NotificationTransactions,
-    NotificationWorkerResult as __endpoint_NotificationWorkerResult,
-    run_notification_worker as __endpoint_run_notification_worker,
-};
+pub(crate) mod notification_transactions;
 mod requests;
 #[cfg(feature = "sc-tls")]
 mod sc_builder;
+mod sc_port_activation;
+mod sc_port_api;
+mod sc_port_claim;
+pub use sc_port_api::ScPortControl;
+mod sc_port_files;
+mod sc_port_gate;
+mod sc_port_start;
 #[cfg(test)]
 pub(crate) use requests::{EXECUTED_CONFIRMED, EXECUTED_UNCONFIRMED};
 #[cfg(test)]
@@ -492,9 +497,9 @@ mod enrollment_summary_tests;
 mod request_peer;
 mod request_services;
 mod request_tasks;
-mod server_seat;
+pub(crate) mod server_seat;
 pub use request_admission::{RequestAdmissionCounters, RequestAdmissionPolicy};
-pub use server_seat::{NodeBuilderFacts, NodeLink, SeatedServerBuilder};
+pub use server_seat::SeatedServerBuilder;
 mod shutdown;
 pub use shutdown::drop_database_off_runtime;
 
@@ -706,6 +711,8 @@ mod remote_write_answer_tests;
 mod remote_write_discovery_tests;
 #[cfg(test)]
 mod run_cycle_tests;
+#[cfg(test)]
+mod sc_identity_tests;
 #[cfg(test)]
 mod schedule_create_retry_tests;
 #[cfg(test)]

@@ -40,7 +40,7 @@ async fn canonical_acknowledge_alarm_preserves_every_caller_supplied_field() {
         LoopbackTransport::pair(client_mac, remote_mac.clone());
     let mut remote_network = NetworkLayer::new(remote_transport);
     let mut remote_rx = remote_network.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .build()
         .await

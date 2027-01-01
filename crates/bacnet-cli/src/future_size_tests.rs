@@ -48,9 +48,34 @@ const BIP_DISPATCH_BOUND: usize = 232 + 32;
 /// surfaces (#2871), the policy in the transport arguments it holds among
 /// them, brought it to 1,360 bytes, measured the same way with the CLI's
 /// features as CI builds them (sc-tls, pcap, serial, mcp): the base moved
-/// by 40.
+/// by 40. #2928: three `u64` millisecond counts in `ClientConfig` became
+/// `Duration`s, 8 bytes more each, so a client grew by 24 bytes, and
+/// `cli_main` holds three clients: 72 more, 1,432 bytes.
 #[cfg(not(windows))]
-const MAIN_BOUND: usize = 1_360 + 32;
+const MAIN_BOUND: usize = 1_432 + 32;
+
+/// `run_sc_cert`'s future was 376 bytes for B/IP and BACnet/SC clients
+/// (#2852): `sc_cert::run` boxes the step's own future, so this one holds
+/// a pointer to it. Awaiting the step inline would bring it back to the
+/// size of the step's future.
+#[cfg(all(feature = "tui", not(windows)))]
+const SC_CERT_RUN_BOUND: usize = 376 + 32;
+
+/// [`SC_CERT_RUN_BOUND`] on Windows, where it was 416 bytes for a B/IP
+/// client, measured on CI's Windows x86_64 runner: the profile's desk it
+/// holds across the step keeps paths and open files, whose types are
+/// wider there.
+#[cfg(all(feature = "tui", windows))]
+const SC_CERT_RUN_BOUND: usize = 416 + 32;
+
+/// The `sc-cert` step's own future (`sc_cert::send`, #2852), which
+/// `sc_cert::run` boxes, was 2,128 bytes for a B/IP and for a BACnet/SC
+/// client, measured on Linux aarch64 with the CLI's features as CI builds
+/// them (sc-tls, pcap, serial, mcp). It was 4,384 and 8,760 bytes until the
+/// port's read and each request were boxed (#3270). The bound has room for
+/// Windows, where it wasn't measured, and still catches one that isn't.
+#[cfg(feature = "tui")]
+const SC_CERT_STEP_BOUND: usize = 2_128 + 256;
 
 /// The size of the future `f` returns, without calling it.
 #[cfg(not(windows))]
@@ -66,6 +91,12 @@ fn returns3<A, B, C, F: Future>(_: impl FnOnce(A, B, C) -> F) -> usize {
 
 /// [`returns3`] for a function of four arguments.
 fn returns4<A, B, C, D, F: Future>(_: impl FnOnce(A, B, C, D) -> F) -> usize {
+    size_of::<F>()
+}
+
+/// [`returns3`] for a function of five arguments.
+#[cfg(feature = "tui")]
+fn returns5<A, B, C, D, G, F: Future>(_: impl FnOnce(A, B, C, D, G) -> F) -> usize {
     size_of::<F>()
 }
 
@@ -100,4 +131,45 @@ fn the_one_shot_futures_stay_within_their_bounds() {
     );
     #[cfg(not(windows))]
     within("cli_main", returns1(cli_main), MAIN_BOUND);
+}
+
+/// The `sc-cert` step's futures (#2852): the one the dispatch boxes, and
+/// the step's own, which that one boxes. Every size is printed and
+/// checked before the test fails, so one run on a platform gives them all.
+#[cfg(feature = "tui")]
+#[test]
+fn the_sc_cert_step_s_futures_stay_within_their_bounds() {
+    use crate::commands::write::{run_sc_cert, sc_cert};
+    let mut over = Vec::new();
+    let mut check = |name: &str, size: usize, bound: usize| {
+        eprintln!("{name}'s future is {size} bytes, bound {bound}");
+        if size > bound {
+            over.push(format!("{name}'s future is {size} bytes, over {bound}"));
+        }
+    };
+    check(
+        "run_sc_cert::<BipTransport>",
+        returns3(run_sc_cert::<BipTransport>),
+        SC_CERT_RUN_BOUND,
+    );
+    check(
+        "sc_cert::send::<BipTransport>",
+        returns5(sc_cert::send::<BipTransport>),
+        SC_CERT_STEP_BOUND,
+    );
+    #[cfg(feature = "sc-tls")]
+    {
+        type Sc = bacnet_transport::sc::ScTransport<bacnet_transport::sc_tls::TlsWebSocket>;
+        check(
+            "run_sc_cert::<ScTransport>",
+            returns3(run_sc_cert::<Sc>),
+            SC_CERT_RUN_BOUND,
+        );
+        check(
+            "sc_cert::send::<ScTransport>",
+            returns5(sc_cert::send::<Sc>),
+            SC_CERT_STEP_BOUND,
+        );
+    }
+    assert!(over.is_empty(), "{}", over.join("; "));
 }

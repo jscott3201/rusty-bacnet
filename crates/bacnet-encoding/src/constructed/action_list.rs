@@ -151,7 +151,10 @@ pub fn encode_action_list(buf: &mut BytesMut, list: &BACnetActionList) -> Result
 pub fn decode_action_list(data: &[u8], offset: usize) -> Result<(BACnetActionList, usize), Error> {
     let content = expect_opening(data, offset, 0, "BACnetActionList")?;
     let (inner, end) = tags::extract_context_value(data, content, 0)?;
-    let body = &data[..content + inner.len()];
+    // `inner` is the part of `data` that starts at `content`.
+    let body = data
+        .get(..content + inner.len())
+        .ok_or_else(|| Error::buffer_too_short(end, data.len()))?;
     let mut commands = Vec::new();
     let mut offset = content;
     while offset < body.len() {

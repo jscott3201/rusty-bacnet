@@ -23,7 +23,7 @@ def calls(client, priority, address="invalid-address"):
 
 class WritePriorityTests(unittest.IsolatedAsyncioTestCase):
     async def test_invalid_priority_all_entrypoints_synchronously_before_start(self):
-        client = BACnetClient(interface="127.0.0.1", port=0)
+        client = BACnetClient.bip(interface="127.0.0.1", port=0)
         for priority in (0, 17, 255):
             for index, call in enumerate(calls(client, priority)):
                 with self.subTest(priority=priority, entrypoint=index):
@@ -39,7 +39,7 @@ class WritePriorityTests(unittest.IsolatedAsyncioTestCase):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
             peer.bind(("127.0.0.1", 0))
             peer.setblocking(False)
-            async with BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 address = f"127.0.0.1:{peer.getsockname()[1]}"
                 await client.add_device(9123, address)
                 for priority in (0, 17, 255):
@@ -50,10 +50,10 @@ class WritePriorityTests(unittest.IsolatedAsyncioTestCase):
                     await asyncio.wait_for(asyncio.get_running_loop().sock_recvfrom(peer, 2048), .1)
 
     async def test_all_valid_priorities_noncommandable_and_null_unchanged(self):
-        server = BACnetServer(9123, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(9123, interface="127.0.0.1", port=0)
         await server.start()
         try:
-            async with BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 address = await server.local_address()
                 await client.add_device(9123, address)
                 for priority in (None, *range(1, 17)):

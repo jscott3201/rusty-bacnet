@@ -10,14 +10,14 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "bacnet-bip-codec"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bytes",
 ]
 
 [[package]]
 name = "bacnet-bip-core"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-bip-codec",
  "bacnet-npdu",
@@ -26,7 +26,7 @@ dependencies = [
 
 [[package]]
 name = "bacnet-client"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-encoding",
  "bacnet-endpoint-core",
@@ -48,6 +48,8 @@ version = "0.0.0"
 dependencies = [
  "bacnet-client",
  "bacnet-encoding",
+ "bacnet-endpoint",
+ "bacnet-endpoint-core",
  "bacnet-objects",
  "bacnet-server",
  "bacnet-services",
@@ -59,7 +61,7 @@ dependencies = [
 
 [[package]]
 name = "bacnet-device-core"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-encoding",
  "bacnet-objects",
@@ -71,7 +73,7 @@ dependencies = [
 
 [[package]]
 name = "bacnet-encoding"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-npdu",
  "bacnet-types",
@@ -80,8 +82,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "bacnet-endpoint"
+version = "0.17.0"
+dependencies = [
+ "bacnet-client",
+ "bacnet-encoding",
+ "bacnet-endpoint-core",
+ "bacnet-network",
+ "bacnet-npdu",
+ "bacnet-objects",
+ "bacnet-server",
+ "bacnet-services",
+ "bacnet-transport",
+ "bacnet-types",
+ "bytes",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "bacnet-endpoint-core"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-encoding",
  "bacnet-network",
@@ -95,11 +116,11 @@ dependencies = [
 
 [[package]]
 name = "bacnet-mstp-codec"
-version = "0.16.0"
+version = "0.17.0"
 
 [[package]]
 name = "bacnet-mstp-core"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-mstp-codec",
  "bacnet-npdu",
@@ -108,7 +129,7 @@ dependencies = [
 
 [[package]]
 name = "bacnet-network"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-encoding",
  "bacnet-npdu",
@@ -124,31 +145,39 @@ dependencies = [
 
 [[package]]
 name = "bacnet-npdu"
-version = "0.16.0"
+version = "0.17.0"
 
 [[package]]
 name = "bacnet-objects"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-encoding",
  "bacnet-time",
  "bacnet-types",
  "bytes",
- "libc",
+ "nix",
  "tracing",
 ]
 
 [[package]]
 name = "bacnet-router-core"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-npdu",
  "bacnet-time",
 ]
 
 [[package]]
+name = "bacnet-sc-codec"
+version = "0.17.0"
+dependencies = [
+ "bacnet-types",
+ "bytes",
+]
+
+[[package]]
 name = "bacnet-server"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-device-core",
  "bacnet-encoding",
@@ -169,7 +198,7 @@ dependencies = [
 
 [[package]]
 name = "bacnet-services"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-encoding",
  "bacnet-types",
@@ -182,7 +211,7 @@ version = "0.13.1"
 
 [[package]]
 name = "bacnet-transport"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-bip-codec",
  "bacnet-bip-core",
@@ -190,6 +219,7 @@ dependencies = [
  "bacnet-mstp-codec",
  "bacnet-mstp-core",
  "bacnet-npdu",
+ "bacnet-sc-codec",
  "bacnet-time",
  "bacnet-types",
  "bytes",
@@ -204,12 +234,15 @@ dependencies = [
 
 [[package]]
 name = "bacnet-types"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-npdu",
  "bitflags",
+ "libc",
+ "same-file",
  "smallvec",
  "thiserror",
+ "windows-sys",
 ]
 
 [[package]]
@@ -360,6 +393,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "69cdb34c158ceb288df11e18b4bd39de994f6657d83847bdffdbd7f346754b0f"
 
 [[package]]
+name = "same-file"
+version = "1.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
+dependencies = [
+ "winapi-util",
+]
+
+[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -505,6 +547,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b67efb37e106e55ce722a510d6b5f9c17f083e5fc79afc2badeb12cc313d9487"
 dependencies = [
  "wit-bindgen",
+]
+
+[[package]]
+name = "winapi-util"
+version = "0.1.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
+dependencies = [
+ "windows-sys",
 ]
 
 [[package]]

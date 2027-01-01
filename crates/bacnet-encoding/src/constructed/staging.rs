@@ -66,8 +66,7 @@ pub fn decode_stage_limit_value(
 
 /// Encode one unframed `BACnetDeviceObjectReference` SEQUENCE.
 pub fn encode_device_object_reference(buf: &mut BytesMut, reference: &BACnetDeviceObjectReference) {
-    encode_device_object_reference_to_sink(buf, reference)
-        .expect("BytesMut accepts each reference");
+    crate::sink::grown(encode_device_object_reference_to_sink(buf, reference));
 }
 
 /// Decode one unframed `BACnetDeviceObjectReference` SEQUENCE at `offset`.
@@ -94,8 +93,9 @@ fn pack_bits(values: &[bool]) -> (u8, Vec<u8>) {
     }
     let mut data = vec![0; values.len().div_ceil(8)];
     for (index, value) in values.iter().enumerate() {
-        if *value {
-            data[index / 8] |= 0x80 >> (index % 8);
+        // `data` has an octet for every eight values.
+        if *value && let Some(octet) = data.get_mut(index / 8) {
+            *octet |= 0x80 >> (index % 8);
         }
     }
     ((data.len() * 8 - values.len()) as u8, data)
@@ -128,6 +128,10 @@ fn unpack_bits(unused_bits: u8, data: &[u8], offset: usize) -> Result<Vec<bool>,
         .and_then(|bits| bits.checked_sub(unused_bits as usize))
         .ok_or_else(|| Error::decoding(offset, "invalid stage values BIT STRING length"))?;
     Ok((0..bit_len)
-        .map(|index| data[index / 8] & (0x80 >> (index % 8)) != 0)
+        // `bit_len` counts only bits `data` holds.
+        .map(|index| {
+            data.get(index / 8)
+                .is_some_and(|octet| octet & (0x80 >> (index % 8)) != 0)
+        })
         .collect())
 }

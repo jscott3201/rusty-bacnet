@@ -26,6 +26,8 @@ impl<W: WebSocketPort> ScTransport<W> {
     /// The supplied local VMAC must be neither all-zero nor broadcast.
     pub fn new(ws: W, local_vmac: Vmac) -> Self {
         let (state_tx, _) = watch::channel(ScConnectionState::Disconnected);
+        let observer = Arc::new(ScObserver::new());
+        let direct_membership = direct_membership::DirectMembership::recording(observer.records());
         Self {
             ws: StdMutex::new(Some(ws)),
             ws_shared: None,
@@ -39,9 +41,11 @@ impl<W: WebSocketPort> ScTransport<W> {
             hub_limits: Arc::new(HubLimits::new()),
             state_tx,
             recv_task: StdMutex::new(None),
-            stop_gate: crate::stopping::StopGate::default(),
+            stop_gate: Arc::default(),
             abort_mark: Arc::default(),
             connect_timeout_ms: 10_000,
+            disconnect_wait: super::CLOSE_GRACE,
+            hub_uris: Default::default(),
             heartbeat_interval_ms: heartbeat::DEFAULT_HEARTBEAT_INTERVAL_MS,
             heartbeat_timeout_ms: heartbeat::DEFAULT_HEARTBEAT_TIMEOUT_MS,
             failover_ws: StdMutex::new(None),
@@ -52,8 +56,8 @@ impl<W: WebSocketPort> ScTransport<W> {
             npdu_admission_policy: ScNpduAdmissionPolicy::default(),
             npdu_admission: None,
             restore_disconnect_task: Arc::new(StdMutex::new(None)),
-            observer: Arc::new(ScObserver::new()),
-            direct_membership: Arc::new(direct_membership::DirectMembership::default()),
+            observer,
+            direct_membership: Arc::new(direct_membership),
             direct: None,
             frame_tap: crate::tap::FrameTap::new(),
             #[cfg(test)]
@@ -123,6 +127,7 @@ impl<W: WebSocketPort> ScTransport<W> {
 
     /// Set a failover WebSocket to try if the primary connection fails (builder-style).
     pub fn with_failover(mut self, ws: W) -> Self {
+        self.forget_hub_port();
         *self.failover_ws.get_mut_locked() = Some(ws);
         self
     }
@@ -172,3 +177,9 @@ impl<W: WebSocketPort> ScTransport<W> {
         self.state_tx.subscribe()
     }
 }
+
+// Declared here, not in the module root, because the test compares the
+// transport's private fields, which only this module and its children see.
+#[cfg(test)]
+#[path = "link_spec_tests.rs"]
+mod link_spec_tests;

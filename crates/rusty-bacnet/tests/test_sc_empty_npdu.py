@@ -58,11 +58,11 @@ class EmptyHubTests(mtls.MtlsFixture):
         await asyncio.wait_for(hub.start(), 3)
         address = await hub.address()
         server_vmac = b"\x02\0\0\0\0\2"
-        server = BACnetServer(
-            3000, "Empty NPDU survivor", transport="sc", sc_hub=await hub.url(),
-            sc_device_uuid=mtls.SERVER_UUID, sc_vmac=server_vmac,
-            sc_ca_cert=self.path("site.pem"), sc_client_cert=self.path("server.pem"),
-            sc_client_key=self.path("server.key"))
+        server = BACnetServer.sc(
+            3000, device_name="Empty NPDU survivor", hub=await hub.url(),
+            device_uuid=mtls.SERVER_UUID, vmac=server_vmac,
+            ca_cert=self.path("site.pem"), client_cert=self.path("server.pem"),
+            client_key=self.path("server.key"))
         self.addAsyncCleanup(self.stop_server, server)
         server.add_analog_input(0, "AI-0", 64, 72.5)
         await asyncio.wait_for(server.start(), 5)

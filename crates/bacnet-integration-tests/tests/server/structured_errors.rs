@@ -29,7 +29,7 @@ fn structured<T: std::fmt::Debug>(
 #[tokio::test]
 async fn create_object_and_cov_multiple_errors_reach_the_client_with_their_detail() {
     let mut server = make_server().await;
-    let mut client = make_client().await;
+    let client = make_client().await;
     let server_mac = server.local_mac().to_vec();
     let objects = server.database().read().await.len();
 

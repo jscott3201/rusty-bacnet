@@ -6,7 +6,7 @@ description: "Every bacnet command and option with its defaults, generated from 
 The `bacnet` executable (Cargo package `bacnet-cli`) runs one command and exits, or opens the terminal UI. The command and option lists below are generated from the definitions `bacnet --help` prints. Use `bacnet <command> --help` for the binary you actually have.
 
 :::note[On `dev` after the release]
-This page is generated from the `dev` branch and tracks the next release, so it can list commands and options merged after v0.16.0 that the released `bacnet` doesn't have. The [v0.16.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.16.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
+This page is generated from the `dev` branch and tracks the next release, so it can list commands and options merged after v0.17.0 that the released `bacnet` doesn't have. The [v0.17.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.17.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
 :::
 
 ## Features and release executables
@@ -21,7 +21,7 @@ Some commands and options need a Cargo feature; their entries below say which. T
 | 1 | It failed while running, for example a timeout or an error from the device |
 | 2 | The arguments did not parse, or a password from `--password-stdin`, `BACNET_PASSWORD` or the password prompt was refused; nothing is sent. Also plain `bacnet` where the terminal UI can't open |
 | 3 | `sc-check` could not complete |
-| 4 | The write guard refused the command (`--allow-write` or `--yes` missing); nothing is sent |
+| 4 | The write guard refused the command (`--allow-write` or `--yes` missing; for `write` and `writem`, also no usable `--profile`, its workspace in use or the profile connected in a TUI session or `bacnet mcp serve`, a write for a person only off a terminal, or a T2 or T3 change `--accept-tier` doesn't cover off a terminal); nothing is written |
 | 5 | `sc-check --connect`: the credentials passed the offline checks, but the dial, or its configuration, failed |
 
 ## Names and targets
@@ -36,17 +36,17 @@ A new one-shot process has its own lifecycle and keeps no discovered devices, so
 
 Plain `bacnet` opens the terminal UI when stdin and stdout are terminals; in a pipe or a script, with `--no-tui`, or with `BACNET_NO_TUI` set, it prints the usage and exits with status 2. Scripts call the one-shot commands with `--json`, which also read better with a screen reader than the terminal UI. The [terminal UI guide](/rusty-bacnet/tui/overview/) covers its screens, and its [key reference](/rusty-bacnet/tui/keys/) lists every key and command.
 
-Commands that change a device need `--allow-write`; communication control and reinitialize also need `--yes` or a typed confirmation. The [safe writes guide](/rusty-bacnet/guides/safe-writes/) covers authorization and cleanup.
+Commands that change a device need `--allow-write`; communication control and reinitialize also need `--yes` or a typed confirmation. `write` and `writem` also run on a profile (`--profile NAME`), whose transport sends them and whose ledger keeps them for the terminal UI to list and revert; a T2 or T3 change asks for a typed confirmation at a terminal and needs `--accept-tier t2` or `t3` off one. The [safe writes guide](/rusty-bacnet/guides/safe-writes/) covers authorization and cleanup.
 
 The device password of `control` and `reinit` can come from four places. A value after `--password` can be read by other users of the machine and stays in shell history, so prefer the others: `--password` given last with no value reads `BACNET_PASSWORD` when it is set and otherwise asks at a prompt that doesn't echo it (in builds with the terminal UI; others refuse), and `--password-stdin` reads the first line of standard input. Without either flag no password is sent, even with `BACNET_PASSWORD` set. Each source refuses an empty password and one over 20 characters before anything is sent.
 
 ## Machine-readable output
 
-Use `--json` explicitly in automation. Preserve protocol errors and nonzero process outcomes rather than interpreting an empty result as an empty building. If scripts depend on particular JSON fields, add a small fixture test against the supported CLI version; a formatted example is not a schema guarantee. Table output cleans the strings a device supplies, but JSON keeps the device's exact text, with control characters escaped as JSON requires; a script that prints a JSON string to a terminal should clean it first.
+Use `--json` explicitly in automation. Preserve protocol errors and nonzero process outcomes rather than interpreting an empty result as an empty building. If scripts depend on particular JSON fields, add a small fixture test against the supported CLI version; a formatted example is not a schema guarantee. A character string value prints escaped in table and JSON output alike (`\"`, `\\`, and `\u{..}` for a control or invisible character, as the value grammar reads it back), and table output cleans the other strings a device supplies, but JSON's `decoded` and its names keep the device's exact text. The JSON writer escapes DEL, the C1 controls, the line and paragraph separators and the other invisible characters the table output drops as `\uXXXX` in every string it prints, beside the escapes JSON requires, so a terminal never receives one raw; a JSON reader still gets the exact text, so a script that prints one of those to a terminal should clean it first.
 
 ## Sources
 
-The [CLI guide](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/CLI.md) covers target syntax, transports and session details at length. `crates/bacnet-cli/src/args.rs` defines the commands and options below; the test in `crates/bacnet-cli/src/args/reference.rs` writes this part of the page from them, so edit the definitions, not the page.
+The [CLI guide](https://github.com/jscott3201/rusty-bacnet/blob/v0.17.0/docs/CLI.md) covers target syntax, transports and session details at length. `crates/bacnet-cli/src/args.rs` defines the commands and options below; the test in `crates/bacnet-cli/src/args/reference.rs` writes this part of the page from them, so edit the definitions, not the page.
 
 <!-- generated:start by crates/bacnet-cli/src/args/reference.rs (node website/scripts/reference-cli.mjs); do not edit below this line -->
 
@@ -62,13 +62,14 @@ BACnet command-line tool.
 
 These options go before or after the command, except `--routed-path-limit`, `--no-tui` and `--version`, which go before it. Each command also takes `-h` or `--help`.
 
-- `--allow-write`: Let commands that change a device run: writes, object and file changes, alarm acknowledgment, time sync and unregister, and (with --yes or a typed confirmation) communication control and reinitialize. The TUI ignores it: its writes need an armed write session.
-- `--yes`: Confirm communication control and reinitialize without typing the target; they need it when stdin is not a terminal.
+- `--allow-write`: Let commands that change a device run: writes, object and file changes, alarm acknowledgment, time sync and unregister, and (with --yes or a typed confirmation) communication control and reinitialize. A write or writem also needs --profile, and above T1 a typed confirmation or --accept-tier. The TUI ignores it: its writes need an armed write session.
+- `--accept-tier <TIER>`: Send a write or writem of this tier or lower without a typed confirmation: t2 accepts T1 and T2 changes, t3 every tier but a write for a person only (a Command object's Present\_Value), which goes only at a terminal. Off a terminal a T2 or T3 change needs it; --allow-write alone covers T1. One of `t2`, `t3`.
+- `--yes`: Confirm communication control and reinitialize without typing the target; they need it when stdin is not a terminal. It never stands in for --accept-tier.
 - `-i, --interface <INTERFACE>`: Network interface IP address to bind (omit to bind all of them; the TUI asks which).
 - `-p, --port <PORT>`: BACnet UDP port. Default: `47808`.
 - `--share-port`: Share --port with other programs on this host that bind it the same way. Without it the CLI claims the port and fails at once when another program holds it. With it, each unicast to the port reaches only one of the programs on it, so replies can go astray. BACnet/IP and BACnet/IPv6 (--ipv6) only.
 - `-b, --broadcast <BROADCAST>`: Broadcast address for WhoIs. Default: `255.255.255.255`.
-- `-t, --timeout <TIMEOUT>`: APDU timeout in milliseconds. Default: `6000`.
+- `-t, --timeout <TIMEOUT>`: APDU timeout in milliseconds (1 to 4294967295). Default: `6000`.
 - `--min-interval-ms <MIN_INTERVAL_MS>`: Least time in milliseconds from the latest request to a device finishing to the next being sent, or from its send while it is still outstanding (0: none, at most 3600000), so paging a log or polling leaves a slow device room for others. Default: `0`.
 - `--routed-path-limit <ROUTER/NETWORK=MAX_NPDU>`: Size requests to NETWORK through the router at ROUTER (its address on this network, as whois-router prints it) to at most MAX\_NPDU octets of NPDU, for this run. Repeat it for more paths. Without it a path uses 228 octets, the least every router must carry; set it below that for an older router that carries less, whose requests otherwise time out, or above it for a wider path. Goes before the command.
 - `--foreign-bbmd <ADDR>`: Run as a foreign device registered with this BBMD (IP, host name, or either with :port), so broadcasts such as discover reach its network. A host name is looked up at start: until it first resolves, again 30 s after each failure, and from then on alongside the registrations, at most every 30 s. A one-shot command waits for the registration first, and fails when the name doesn't resolve; it is renewed while the CLI runs. With --ipv6: an IPv6 address (ip, or ip in brackets with :port) or a host name, and --device-instance; a host name with --ipv6 and no --ipv6-interface must resolve at start.
@@ -107,7 +108,7 @@ These options go before or after the command, except `--routed-path-limit`, `--n
 - `--json`: JSON output shorthand; it outranks --format.
 - `-v, --verbose`: Verbosity (-v, -vv, -vvv). Repeat it for more.
 - `--no-tui`: With no command, print the usage instead of opening the terminal UI (as does BACNET\_NO\_TUI set to anything but "" or "0").
-- `-h, --help`: Print help.
+- `-h, --help`: Print help (see a summary with '-h').
 - `-V, --version`: Print version.
 
 ## Commands
@@ -127,11 +128,15 @@ These options go before or after the command, except `--routed-path-limit`, `--n
 | [`export 223-experimental`](#bacnet-export-223-experimental) | — | EXPERIMENTAL: the device's analog, binary and multi-state objects and integer values as a proposed ASHRAE Standard 223 point list, in Turtle. |
 | [`inventory`](#bacnet-inventory) | — | List a device's objects as point records: each one's name, units, state texts and whether it takes commands. |
 | [`readm`](#bacnet-readm) | `rpm` | Read multiple properties. |
-| [`write`](#bacnet-write) | `wp` | Write a property. |
-| [`writem`](#bacnet-writem) | `wpm` | Write multiple properties (WritePropertyMultiple). |
+| [`write`](#bacnet-write) | `wp` | Write a property, through the profile's ledger and audit log. |
+| [`writem`](#bacnet-writem) | `wpm` | Write multiple properties (WritePropertyMultiple), as write does. |
 | [`subscribe`](#bacnet-subscribe) | `cov` | Subscribe to COV notifications. |
 | [`control`](#bacnet-control) | `dcc` | Device communication control. |
 | [`reinit`](#bacnet-reinit) | — | Reinitialize device. |
+| [`sc-cert`](#bacnet-sc-cert) | — | Stage, validate and activate a BACnet/SC port's certificates, one step a command, through the profile's audit log. |
+| [`sc-cert stage`](#bacnet-sc-cert-stage) | — | Put a certificate in one of a BACnet/SC port's certificate Files: the File is emptied, then written whole. The device keeps it pending until an activation. |
+| [`sc-cert validate`](#bacnet-sc-cert-validate) | — | Ask the device to check the port's pending changes, and print its verdict. |
+| [`sc-cert activate`](#bacnet-sc-cert-activate) | — | Reinitialize the device with ACTIVATE\_CHANGES: every port's pending changes take effect, and its BACnet/SC connections start again under them. It can't be undone from here. |
 | [`alarms`](#bacnet-alarms) | — | List the objects with an active event or an unacknowledged transition (GetEventInformation), following the device's pages. |
 | [`alarm-summary`](#bacnet-alarm-summary) | — | List the objects in alarm (GetAlarmSummary). |
 | [`enrollment-summary`](#bacnet-enrollment-summary) | — | List the event-initiating objects that match the filters (GetEnrollmentSummary). |
@@ -190,7 +195,7 @@ Options:
 - `--log-file <FILE>`: Also write log lines to this file (the in-app log pane is `L`).
 - `--max-rate <N>`: Most confirmed requests a second the device browser and the watch list send together, across all devices (0 for no cap). Each device has at most one outstanding at a time either way. Default: `20`.
 - `--cov-lifetime <SECS>`: Lifetime of the watch list's COV subscriptions, in seconds. They are renewed before it runs out and cancelled on exit. Default: `300`.
-- `--poll-interval <SECS>`: Least time between two polls of a watched point a device won't report by COV, in seconds. Default: `10`.
+- `--poll-interval <SECS>`: Time from the start of one poll to the start of the next, for the watched points a device won't report by COV, in seconds. Default: `10`.
 - `--capture-ring <N>`: Frames the Capture screen keeps; past that the oldest go. Default: `50000`.
 - `--capture-device <DEVICE>`: Also capture B/IP traffic on the -p port from this network device with libpcap, for the Capture screen (needs the pcap feature and capture rights).
 
@@ -376,7 +381,9 @@ Arguments:
 
 ### bacnet write
 
-Write a property.
+Write a property, through the profile's ledger and audit log.
+
+Needs --allow-write and --profile. The write is read first and previewed at its tier, as in the TUI: T1 goes at once, T2 asks for y and T3 for the device instance typed at a terminal; off a terminal T2 and T3 need --accept-tier.
 
 Aliases: `wp`.
 
@@ -393,11 +400,14 @@ Arguments:
 
 Options:
 
+- `--profile <NAME>`: The profile whose transport, write policy and workspace (its ledger and audit log) the write uses; transport flags are refused with it.
 - `--priority <PRIORITY>`: Priority (1-16).
 
 ### bacnet writem
 
-Write multiple properties (WritePropertyMultiple).
+Write multiple properties (WritePropertyMultiple), as write does.
+
+A batch is at least T2, so off a terminal it needs --accept-tier t2, or t3 when one of its writes is T3.
 
 Aliases: `wpm`.
 
@@ -409,6 +419,10 @@ Arguments:
 
 - `<TARGET>`: Target device. Required.
 - `<SPECS>...`: Each object, then its comma-separated writes, each with an optional @priority: "av:1 pv=72.5@8,on=Zone ao:1 pv=10". A comma ends a write only before a property and `=`, so a value may hold commas (`pv=object:ai,1`); quote one that holds `, mode=`. Required.
+
+Options:
+
+- `--profile <NAME>`: The profile whose transport, write policy and workspace the writes use, as write's.
 
 ### bacnet subscribe
 
@@ -466,6 +480,73 @@ Arguments:
 
 Options:
 
+- `--password <PASSWORD>`: Password, at most 20 characters. Give the flag with no value (last, after the target) to read BACNET\_PASSWORD or, when it isn't set, to type the password at a prompt that doesn't echo it. A value given here can be read by other local users and stays in shell history: prefer the bare flag or --password-stdin. Without either flag no password is sent.
+- `--password-stdin`: Read the password from the first line of standard input.
+
+### bacnet sc-cert
+
+Stage, validate and activate a BACnet/SC port's certificates, one step a command, through the profile's audit log.
+
+Needs --allow-write and --profile, and a terminal: each step goes once the device instance is typed, and --yes and --accept-tier don't cover it.
+
+```text
+Usage: bacnet sc-cert [OPTIONS] <COMMAND>
+```
+
+### bacnet sc-cert stage
+
+Put a certificate in one of a BACnet/SC port's certificate Files: the File is emptied, then written whole. The device keeps it pending until an activation.
+
+```text
+Usage: bacnet sc-cert stage [OPTIONS] <TARGET> <PORT> <SLOT> <PEM>
+```
+
+Arguments:
+
+- `<TARGET>`: Target device. Required.
+- `<PORT>`: The port's Network Port instance. Required.
+- `<SLOT>`: The File: operational, issuer-1 or issuer-2. Required.
+- `<PEM>`: A PEM file holding one certificate: not a CA for operational, a CA for issuer-1 and issuer-2. Anything else is refused before a request is sent. Required.
+
+Options:
+
+- `--profile <NAME>`: The profile whose transport and workspace (its audit log) the step uses; transport flags are refused with it.
+
+### bacnet sc-cert validate
+
+Ask the device to check the port's pending changes, and print its verdict.
+
+```text
+Usage: bacnet sc-cert validate [OPTIONS] <TARGET> <PORT>
+```
+
+Arguments:
+
+- `<TARGET>`: Target device. Required.
+- `<PORT>`: The port's Network Port instance. Required.
+
+Options:
+
+- `--profile <NAME>`: The profile whose transport and workspace (its audit log) the step uses; transport flags are refused with it.
+
+### bacnet sc-cert activate
+
+Reinitialize the device with ACTIVATE\_CHANGES: every port's pending changes take effect, and its BACnet/SC connections start again under them. It can't be undone from here.
+
+The port's Changes\_Pending is read first: with nothing pending nothing is sent. The device's password goes with --password and no value, read from BACNET\_PASSWORD or typed at a prompt that doesn't echo it; --password-stdin is refused, as the step reads the device instance from the terminal.
+
+```text
+Usage: bacnet sc-cert activate [OPTIONS] <TARGET> <PORT>
+```
+
+Arguments:
+
+- `<TARGET>`: Target device. Required.
+- `<PORT>`: The port's Network Port instance. Required.
+
+Options:
+
+- `--profile <NAME>`: The profile whose transport and workspace (its audit log) the step uses; transport flags are refused with it.
 - `--password <PASSWORD>`: Password, at most 20 characters. Give the flag with no value (last, after the target) to read BACNET\_PASSWORD or, when it isn't set, to type the password at a prompt that doesn't echo it. A value given here can be read by other local users and stays in shell history: prefer the bare flag or --password-stdin. Without either flag no password is sent.
 - `--password-stdin`: Read the password from the first line of standard input.
 
@@ -554,6 +635,7 @@ Arguments:
 Options:
 
 - `--start <START>`: Start position. Default: `0`.
+- `--profile <NAME>`: The profile whose transport sends it and whose audit log records it first. A File on a device whose Network Ports can't be read goes only with one, from a person at a terminal (#3117); transport flags are refused with it.
 
 ### bacnet mstp-ports
 
@@ -715,6 +797,10 @@ Arguments:
 
 - `<TARGET>`: Target device. Required.
 - `<OBJECT>`: Object specifier (type:instance or type,instance). Required.
+
+Options:
+
+- `--profile <NAME>`: The profile whose transport sends it and whose audit log records it first. A File on a device whose Network Ports can't be read goes only with one, from a person at a terminal (#3130); transport flags are refused with it.
 
 ### bacnet time-sync
 

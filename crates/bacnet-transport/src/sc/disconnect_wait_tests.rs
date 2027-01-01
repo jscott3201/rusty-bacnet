@@ -1,8 +1,9 @@
 //! A node that sends a Disconnect-Request waits for its answer before it
-//! closes, as the requester does in Annex AB.6.2.2, for at most the close
-//! grace (#2520): `stop`, a primary restore leaving the failover hub, and a
-//! retired outbound direct link. Tokio's paused clock and sockets that
-//! record each close.
+//! closes, as the requester does in Annex AB.6.2.2 (#2520): `stop`, a
+//! primary restore leaving the failover hub, and a retired outbound direct
+//! link, each here with the default disconnect wait, the 1 s close grace
+//! (`port_status_tests.rs` has longer ones, #2852). Tokio's paused clock
+//! and sockets that record each close.
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,12 +11,13 @@ use bytes::{Bytes, BytesMut};
 use tokio::time::Instant;
 
 use crate::port::TransportPort;
-use crate::sc::close_test_support::{Probe, eventually, recorder};
+use crate::sc::close_test_support::{Probe, recorder};
 use crate::sc::data_attribute_tests::hub_accept;
 use crate::sc::{
     CLOSE_GRACE, ScDisconnectCause, ScEvent, ScReconnectConfig, ScTransport, WebSocketPort,
 };
 use crate::sc_frame::{ScFunction, ScMessage, decode_sc_message, encode_sc_message};
+use bacnet_test_support::wait_until;
 
 const NODE_VMAC: [u8; 6] = [0x01; 6];
 
@@ -23,7 +25,7 @@ const NODE_VMAC: [u8; 6] = [0x01; 6];
 const ANSWER_AFTER: Duration = Duration::from_millis(500);
 
 /// Read until the Disconnect-Request, past any heartbeat.
-async fn disconnect_request(hub: &crate::sc::LoopbackWebSocket) -> ScMessage {
+pub(super) async fn disconnect_request(hub: &crate::sc::LoopbackWebSocket) -> ScMessage {
     loop {
         let data = tokio::time::timeout(Duration::from_secs(5), hub.recv())
             .await
@@ -36,7 +38,7 @@ async fn disconnect_request(hub: &crate::sc::LoopbackWebSocket) -> ScMessage {
     }
 }
 
-async fn send_ack(hub: &crate::sc::LoopbackWebSocket, message_id: u16) {
+pub(super) async fn send_ack(hub: &crate::sc::LoopbackWebSocket, message_id: u16) {
     let ack = ScMessage {
         function: ScFunction::DisconnectAck,
         message_id,
@@ -48,7 +50,7 @@ async fn send_ack(hub: &crate::sc::LoopbackWebSocket, message_id: u16) {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &ack);
-    hub.send(&buf).await.unwrap();
+    hub.send(buf.freeze()).await.unwrap();
 }
 
 /// The cause of the one `Disconnected` event.
@@ -165,7 +167,10 @@ async fn leaving_the_failover_hub_waits_for_the_disconnect_ack() {
         tokio::time::sleep(ANSWER_AFTER).await;
         assert_eq!(failover_probe.closes(), [], "closed before the ACK");
         send_ack(&failover_probe.hub, request.message_id).await;
-        eventually("the failover close", || !failover_probe.closes().is_empty()).await;
+        wait_until("the failover close", async || {
+            !failover_probe.closes().is_empty()
+        })
+        .await;
         assert!(asked.elapsed() < CLOSE_GRACE, "{:?}", asked.elapsed());
         assert_eq!(failover_probe.closes(), [Some(1000)]);
         transport.stop().await.unwrap();
@@ -175,13 +180,19 @@ async fn leaving_the_failover_hub_waits_for_the_disconnect_ack() {
 /// A retired outbound direct link waits for its Disconnect-ACK too.
 #[tokio::test(start_paused = true)]
 async fn a_retired_direct_link_waits_for_the_disconnect_ack() {
-    use crate::sc::direct_membership::{DirectMembership, DirectRole};
+    use crate::sc::direct_membership::{Claim, DirectMembership, DirectRole};
     use crate::sc::direct_pool::PooledDirect;
     use crate::sc::direct_socket::DirectSocket;
     let (socket, probe) = recorder();
     let owner = Arc::new(DirectMembership::default());
     let member = owner
-        .reserve([2; 16], [2; 6], [1; 16], [1; 6], DirectRole::Outbound, 16)
+        .reserve(
+            Claim::unverified([2; 16], [2; 6]),
+            [1; 16],
+            [1; 6],
+            DirectRole::Outbound,
+            16,
+        )
         .unwrap()
         .commit();
     let permits = Arc::new(tokio::sync::Semaphore::new(1));
@@ -193,6 +204,7 @@ async fn a_retired_direct_link_waits_for_the_disconnect_ack() {
         None,
         (1476, 1476),
         (30_000, 60_000),
+        CLOSE_GRACE,
     );
     pooled.member.retire();
     let request = disconnect_request(&probe.hub).await;
@@ -270,7 +282,7 @@ async fn a_stop_held_up_by_a_silent_direct_peer_never_redials_the_hub() {
         };
         let mut buf = BytesMut::new();
         encode_sc_message(&mut buf, &ack);
-        probe.hub.send(&buf).await.unwrap();
+        probe.hub.send(buf.freeze()).await.unwrap();
     });
     sent.unwrap();
     assert_eq!(peers.lock().unwrap().len(), 1, "the direct link is up");
@@ -299,7 +311,7 @@ async fn send(hub: &crate::sc::LoopbackWebSocket, function: ScFunction, id: u16,
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &message);
-    hub.send(&buf).await.unwrap();
+    hub.send(buf.freeze()).await.unwrap();
 }
 
 /// While `stop` waits for its Disconnect-ACK, no Heartbeat-Request goes
@@ -352,4 +364,60 @@ async fn a_refused_disconnect_request_is_not_a_fatal_result() {
         ScDisconnectCause::LocalClose
     );
     assert!(logs.matching("BACnet/SC fatal BVLC-Result").is_empty());
+}
+
+/// An activation's sweep sent just before `stop` is ready in the same poll
+/// as the stop's Disconnecting (#2852): the stop wins, and still waits for
+/// its Disconnect-ACK, where a sweep taken would end that wait. The
+/// select's order is random, so the race runs enough times that a sweep
+/// taken first would show.
+#[cfg(feature = "sc-tls")]
+#[tokio::test(start_paused = true)]
+async fn a_sweep_ready_beside_a_stop_leaves_the_stop_waiting_for_its_ack() {
+    use bacnet_test_pki::{Ca, Spec};
+    use bacnet_types::sc_port::{ScPortCertificatePems, ScPortChanges};
+    use bacnet_types::sync::MutexExt;
+
+    let ca = Ca::new();
+    let node = ca.leaf(Spec::names(["node"]));
+    for round in 0..16 {
+        let tls = crate::sc_tls::ScNodeTlsConfig::from_der(
+            vec![ca.der()],
+            vec![node.der()],
+            node.key().der(),
+        );
+        let port = crate::sc_tls::ScPortTls::new(tls.unwrap());
+        let (socket, probe) = recorder();
+        let mut transport = ScTransport::new(socket, NODE_VMAC).with_device_uuid([1; 16]);
+        *transport.observer.port_tls.locked() = Some(port.clone());
+        let (started, ()) = tokio::join!(transport.start(), hub_accept(&probe.hub, [0x10; 6]));
+        let _rx = started.unwrap();
+        let hub = probe.hub;
+        let answer = tokio::spawn(async move {
+            let request = disconnect_request(&hub).await;
+            tokio::time::sleep(ANSWER_AFTER).await;
+            send_ack(&hub, request.message_id).await;
+            hub
+        });
+        // Every task idle: the receive loop waits in its select, with the
+        // sweep's branch on.
+        tokio::time::sleep(Duration::from_millis(1)).await;
+
+        let renewed = ca.certify(node.key(), Spec::names(["node"]));
+        let mut changes = ScPortChanges::default();
+        changes.certificates = Some(ScPortCertificatePems::new(
+            renewed.pem().into_bytes(),
+            [ca.pem().into_bytes(), Vec::new()],
+        ));
+        port.prepare(&changes, Default::default())
+            .unwrap()
+            .swap()
+            .unwrap()
+            .run();
+        let began = Instant::now();
+        transport.stop().await.unwrap();
+        let took = began.elapsed();
+        assert!(took >= ANSWER_AFTER, "round {round}: {took:?}");
+        let _hub = answer.await.unwrap();
+    }
 }

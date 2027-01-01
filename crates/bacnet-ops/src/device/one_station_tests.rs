@@ -4,6 +4,7 @@
 //! same text without the suffix is refused naming it.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use bacnet_client::client::{BACnetClient, ClientConfig, Station};
 use bacnet_client::discovery::RoutedDeviceConfig;
@@ -17,6 +18,7 @@ use bacnet_types::enums::{
     ErrorClass, ErrorCode, ObjectType, Segmentation, UnconfirmedServiceChoice,
 };
 use bacnet_types::primitives::ObjectIdentifier;
+use bacnet_types::request_settings::RequestSettings;
 use bytes::{Bytes, BytesMut};
 use tokio::sync::mpsc;
 
@@ -71,7 +73,7 @@ fn i_am(instance: u32) -> Apdu {
 /// 5/FF, also by one nobody asked, from 5/0012 (instance 101), both
 /// through the router. A confirmed request is answered with an Error PDU
 /// from the station it was addressed to. Anything else goes unanswered.
-fn answer(frame: &SentFrame) -> Vec<ReceivedNpdu> {
+pub(super) fn answer(frame: &SentFrame) -> Vec<ReceivedNpdu> {
     let npdu = frame.decode_npdu();
     let Some(to) = npdu.destination.clone() else {
         return Vec::new();
@@ -104,14 +106,27 @@ fn answer(frame: &SentFrame) -> Vec<ReceivedNpdu> {
 /// A client whose table holds `stations` behind the router, which answers
 /// every request for them.
 async fn site(stations: &[(u16, &[u8])]) -> (Client<TestTransport>, SendLog) {
+    let requests = RequestSettings::new()
+        .with_apdu_timeout(Duration::from_millis(500))
+        .with_apdu_retries(0);
+    site_with(stations, requests, RequestLimits::new(0), answer).await
+}
+
+/// The same with these settings, the router answering as `answer` has it.
+pub(super) async fn site_with(
+    stations: &[(u16, &[u8])],
+    requests: RequestSettings,
+    limits: RequestLimits,
+    answer: impl Fn(&SentFrame) -> Vec<ReceivedNpdu> + Send + Sync + 'static,
+) -> (Client<TestTransport>, SendLog) {
     let (inbox, inbound) = mpsc::channel(32);
     let transport = TestTransport::builder()
         .local_mac(&CLIENT)
         .inbound(inbound)
         .on_send(move |frame| {
-            let inbox = inbox.clone();
+            let (inbox, replies) = (inbox.clone(), answer(&frame));
             async move {
-                for reply in answer(&frame) {
+                for reply in replies {
                     let _ = inbox.send(reply).await;
                 }
                 Ok(())
@@ -120,8 +135,7 @@ async fn site(stations: &[(u16, &[u8])]) -> (Client<TestTransport>, SendLog) {
         .build();
     let sent = transport.sent();
     let config = ClientConfig {
-        apdu_timeout_ms: 500,
-        apdu_retries: 0,
+        requests,
         ..ClientConfig::default()
     };
     let low = BACnetClient::start(config, transport).await.unwrap();
@@ -138,10 +152,7 @@ async fn site(stations: &[(u16, &[u8])]) -> (Client<TestTransport>, SendLog) {
         .await
         .unwrap();
     }
-    (
-        Client::new(Arc::new(low), Arc::new(RequestLimits::new(0))),
-        sent,
-    )
+    (Client::new(Arc::new(low), Arc::new(limits)), sent)
 }
 
 /// Each marked text names its station: the handle is pinned there, shows

@@ -192,6 +192,9 @@ pub struct RequestAdmissionCounters {
     pub recovery_overloaded_total: u64,
     /// Live confirmed handlers.
     pub confirmed_active: usize,
+    /// The highest `confirmed_active` since startup: the most confirmed
+    /// handlers live at once, protected recovery handlers included (#1979).
+    pub confirmed_peak_active: usize,
     /// Confirmed handlers registered since startup.
     pub confirmed_admitted_total: u64,
     /// Confirmed requests rejected for exhausted handler capacity.
@@ -458,12 +461,6 @@ impl Admission {
         })
     }
 
-    /// The highest `confirmed_active` since startup: the most confirmed
-    /// handlers live at once, protected recovery handlers included.
-    pub(super) fn confirmed_peak_active(&self) -> usize {
-        self.pools[0].peak_active.load(Ordering::Relaxed)
-    }
-
     pub(super) fn snapshot(&self) -> RequestAdmissionCounters {
         let [c, u, a] = &self.pools;
         RequestAdmissionCounters {
@@ -471,6 +468,7 @@ impl Admission {
             recovery_admitted_total: self.recovery.admitted.load(Ordering::Relaxed),
             recovery_overloaded_total: self.recovery.overloaded.load(Ordering::Relaxed),
             confirmed_active: c.active.load(Ordering::Relaxed),
+            confirmed_peak_active: c.peak_active.load(Ordering::Relaxed),
             confirmed_admitted_total: c.admitted.load(Ordering::Relaxed),
             confirmed_overloaded_total: c.overloaded.load(Ordering::Relaxed),
             confirmed_global_overloaded_total: c.global_overloaded.load(Ordering::Relaxed),
@@ -534,14 +532,5 @@ impl<T: super::TransportPort + 'static> super::BACnetServer<T> {
             segmented_peer_overloaded_total: segmented_peer,
             ..self.request_tasks.counters()
         }
-    }
-
-    /// The highest [`RequestAdmissionCounters::confirmed_active`] since
-    /// startup: the most confirmed handlers live at once, protected recovery
-    /// handlers included. A measurement hook for the admission experiments
-    /// (#1979): the stress benchmark reads it, and it is not a supported API.
-    #[doc(hidden)]
-    pub fn request_admission_confirmed_peak(&self) -> usize {
-        self.request_tasks.confirmed_peak_active()
     }
 }

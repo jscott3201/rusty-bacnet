@@ -72,8 +72,11 @@ fn a_clear_whose_save_fails_keeps_the_description() {
         case.fail(true);
         let result = clear(object.as_mut());
         assert!(
+            // The Audit Log's journal fails by the fault its test
+            // storage injects.
             matches!(&result, Err(Error::Persistence(refused))
-                if refused.to_string() == "storage unavailable"),
+                if refused.to_string() == "storage unavailable"
+                    || refused.to_string().ends_with("failed by an injected fault")),
             "{:?}: {result:?}",
             case.other().0
         );

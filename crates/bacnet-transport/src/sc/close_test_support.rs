@@ -3,7 +3,6 @@
 use std::future::pending;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Duration;
 
 use super::{LoopbackWebSocket, WebSocketPort};
 use bacnet_types::error::Error;
@@ -54,14 +53,14 @@ pub(crate) fn recorder() -> (Recorder, Probe) {
 }
 
 impl WebSocketPort for Recorder {
-    async fn send(&self, data: &[u8]) -> Result<(), Error> {
+    async fn send(&self, data: bytes::Bytes) -> Result<(), Error> {
         if self.hang_send.load(Ordering::Acquire) {
             pending::<()>().await;
         }
         self.inner.send(data).await
     }
 
-    async fn recv(&self) -> Result<Vec<u8>, Error> {
+    async fn recv(&self) -> Result<bytes::Bytes, Error> {
         self.inner.recv().await
     }
 
@@ -75,19 +74,5 @@ impl WebSocketPort for Recorder {
 
     fn awaits_disconnect_ack(&self) -> bool {
         true
-    }
-}
-
-/// Step the paused clock 1 ms at a time until `done` holds, failing after
-/// 5 s of virtual time with `what` in the message. For a close that comes
-/// after a timer, such as a connect wait or the close grace.
-pub(crate) async fn eventually(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while !done() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "{what}: not in time"
-        );
-        tokio::time::sleep(Duration::from_millis(1)).await;
     }
 }

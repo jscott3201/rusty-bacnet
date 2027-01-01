@@ -108,6 +108,8 @@ pub enum Datatype {
     FaultParameter,
     /// BACnetFDTEntry.
     FdtEntry,
+    /// BACnetHealth, from Addendum 135-2020cc.
+    Health,
     /// BACnetHostNPort.
     HostNPort,
     /// BACnetLandingCallStatus.
@@ -158,6 +160,14 @@ pub enum Datatype {
     Recipient,
     /// BACnetRouterEntry.
     RouterEntry,
+    /// BACnetSCDirectConnection, from Addendum 135-2020cc.
+    ScDirectConnection,
+    /// BACnetSCFailedConnectionRequest, from Addendum 135-2020cc.
+    ScFailedConnectionRequest,
+    /// BACnetSCHubConnection, from Addendum 135-2020cc.
+    ScHubConnection,
+    /// BACnetSCHubFunctionConnection, from Addendum 135-2020cc.
+    ScHubFunctionConnection,
     /// BACnetScale.
     Scale,
     /// BACnetSetpointReference.

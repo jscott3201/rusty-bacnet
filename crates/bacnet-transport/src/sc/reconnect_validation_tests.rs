@@ -14,12 +14,12 @@ struct CountingWebSocket {
 }
 
 impl WebSocketPort for CountingWebSocket {
-    async fn send(&self, data: &[u8]) -> Result<(), Error> {
+    async fn send(&self, data: Bytes) -> Result<(), Error> {
         self.counts.sends.fetch_add(1, Ordering::SeqCst);
-        self.inner.send(data).await
+        self.inner.send(data.clone()).await
     }
 
-    async fn recv(&self) -> Result<Vec<u8>, Error> {
+    async fn recv(&self) -> Result<Bytes, Error> {
         self.counts.receives.fetch_add(1, Ordering::SeqCst);
         self.inner.recv().await
     }
@@ -166,7 +166,7 @@ async fn hub_accept(hub: &LoopbackWebSocket, vmac: Vmac) {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &accept);
-    hub.send(&buf).await.unwrap();
+    hub.send(buf.freeze()).await.unwrap();
 }
 
 /// Each round dials the primary, then the failover hub when it has a
@@ -427,7 +427,10 @@ async fn check_invalid_accept_failover_and_primary_probe(field: std::ops::Range<
         let mut nil = valid_connect(7, [0x10; 6]);
         nil[2..4].copy_from_slice(&request[2..4]);
         nil[field.clone()].fill(0);
-        primary_hub.send(&nil).await.unwrap();
+        primary_hub
+            .send(Bytes::copy_from_slice(&nil))
+            .await
+            .unwrap();
         // The raw primary socket is retained for restoration by this API;
         // an invalid Accept must not produce a response during its connect wait.
         assert!(
@@ -444,14 +447,20 @@ async fn check_invalid_accept_failover_and_primary_probe(field: std::ops::Range<
         wire[2..4].copy_from_slice(&request[2..4]);
         let valid = wire.clone();
         wire[field.clone()].fill(0);
-        failover_hub.send(&wire).await.unwrap();
+        failover_hub
+            .send(Bytes::copy_from_slice(&wire))
+            .await
+            .unwrap();
         assert!(
             tokio::time::timeout(Duration::from_millis(10), failover_hub.recv())
                 .await
                 .is_err()
         );
         assert_eq!(*state.borrow(), ScConnectionState::Connecting);
-        failover_hub.send(&valid).await.unwrap();
+        failover_hub
+            .send(Bytes::copy_from_slice(&valid))
+            .await
+            .unwrap();
     };
     let (started, (), ()) = tokio::time::timeout(Duration::from_secs(2), async {
         tokio::join!(transport.start(), primary_reject, failover_accept)
@@ -476,7 +485,7 @@ async fn check_invalid_accept_failover_and_primary_probe(field: std::ops::Range<
     nil[2..4].copy_from_slice(&request[2..4]);
     nil[26..30].copy_from_slice(&[0, 16, 0, 1]); // poison limits if committed early
     nil[field].fill(0);
-    probe_hub.send(&nil).await.unwrap();
+    probe_hub.send(Bytes::copy_from_slice(&nil)).await.unwrap();
     // A failed invalid-only restoration must neither publish the primary nor
     // disconnect the failover. It must keep the failover's larger limits.
     assert!(
@@ -578,7 +587,7 @@ async fn check_invalid_accept_reconnect_probe(field: std::ops::Range<usize>) {
     nil[2..4].copy_from_slice(&request[2..4]);
     nil[26..30].copy_from_slice(&[0, 16, 0, 1]);
     nil[field].fill(0);
-    nil_hub.send(&nil).await.unwrap();
+    nil_hub.send(Bytes::copy_from_slice(&nil)).await.unwrap();
     assert!(
         tokio::time::timeout(Duration::from_secs(1), nil_hub.recv())
             .await
@@ -603,7 +612,7 @@ async fn check_invalid_accept_reconnect_probe(field: std::ops::Range<usize>) {
     assert_eq!(&request[10..26], &before.device_uuid);
     let mut good = valid_connect(7, [0x44; 6]);
     good[2..4].copy_from_slice(&request[2..4]);
-    good_hub.send(&good).await.unwrap();
+    good_hub.send(Bytes::copy_from_slice(&good)).await.unwrap();
     wait_for_hub(&transport, [0x44; 6]).await;
     assert_eq!(conn.lock().await.hub_device_uuid, Some([0x33; 16]));
     transport.stop().await.unwrap();

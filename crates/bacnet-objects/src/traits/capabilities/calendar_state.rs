@@ -10,8 +10,8 @@ use bacnet_types::calendar::SpecificDate;
 /// The bundled server's schedule pass asks it, under the database guard, for
 /// the day the pass evaluates, so every Schedule that references the
 /// Calendar sees the same answer. A Calendar that lends none is read through
-/// its Present_Value instead. Not public API yet (#2179).
-#[doc(hidden)]
+/// its Present_Value instead. This is the stack's own capability, in
+/// [`host`](crate::host) (#2929): an application's own type doesn't lend it.
 pub trait CalendarState {
     /// Whether Date_List matches `day`: the Calendar's Present_Value on
     /// that day (Clause 12.9).

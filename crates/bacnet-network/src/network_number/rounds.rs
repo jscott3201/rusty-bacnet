@@ -58,7 +58,8 @@
 //!   first time, then at most once per hold, which starts at a minute and
 //!   doubles to ten while cues keep coming, and starts over at a minute
 //!   when ten minutes pass after a hold ends with no cue. Only a question
-//!   that goes takes the hold. One naming the number the node holds
+//!   that goes takes the hold, and an owner told not to ask on
+//!   announcements sends none. One naming the number the node holds
 //!   changes nothing, its quality included: that too changes only by a
 //!   window's answers (lead decision, 2026-12-03).
 //! - A number that was configured (a registered Network Port's) is never

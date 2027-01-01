@@ -3,8 +3,8 @@
 //! limit, gone when the peer or the listener is.
 
 use std::net::SocketAddr;
-use std::time::Duration;
 
+use bacnet_test_support::{bounded, wait_until};
 use bytes::BytesMut;
 
 use super::*;
@@ -18,22 +18,6 @@ use crate::sc_tls::{DirectAcceptConfig, TlsWebSocket};
 
 const LISTENER_VMAC: [u8; 6] = [0xAA; 6];
 const LISTENER_UUID: [u8; 16] = [9; 16];
-
-async fn bounded<T>(future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(10), future)
-        .await
-        .expect("a loopback step took more than 10 seconds")
-}
-
-async fn until(what: &str, check: impl Fn() -> bool) {
-    for _ in 0..1000 {
-        if check() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    panic!("never happened: {what}");
-}
 
 /// The listener's peer chain limit: not the default, so a session that
 /// recorded the default instead shows (#2902).
@@ -83,7 +67,7 @@ async fn connect_with(
     let request = ScConnection::new(vmac, uuid).build_connect_request();
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &request);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
     let reply = bounded(ws.recv()).await.unwrap();
     (ws, decode_sc_message(&reply).unwrap())
 }
@@ -100,11 +84,17 @@ fn vmacs(listener: &DirectListener) -> Vec<[u8; 6]> {
 /// established accepted ones are listed.
 #[test]
 fn a_shared_table_lists_only_established_accepted_peers() {
-    use crate::sc::direct_membership::{DirectMembership, DirectRole, DirectSession};
+    use crate::sc::direct_membership::{Claim, DirectMembership, DirectRole, DirectSession};
     let table = std::sync::Arc::new(DirectMembership::default());
     let session = |port| DirectSession::for_tests(SocketAddr::from(([127, 0, 0, 1], port)));
     let reserve = |id: u8, role| {
-        let reserved = table.reserve([id; 16], [id; 6], LISTENER_UUID, LISTENER_VMAC, role, 4);
+        let reserved = table.reserve(
+            Claim::unverified([id; 16], [id; 6]),
+            LISTENER_UUID,
+            LISTENER_VMAC,
+            role,
+            4,
+        );
         reserved.unwrap().with_session(session(u16::from(id)))
     };
     let _outbound = reserve(1, DirectRole::Outbound).commit();
@@ -127,7 +117,8 @@ async fn each_established_peer_is_listed_once_and_never_more_than_the_limit() {
     // Dialled out of order: the list is by VMAC.
     let (second, accepted) = connect(&listener, &ca, [0x02; 6], [2; 16]).await;
     assert_eq!(accepted.function, ScFunction::ConnectAccept);
-    let (first, accepted) = connect(&listener, &ca, [0x01; 6], [1; 16]).await;
+    let first_tls = ca.node_config(vec!["node".into()]);
+    let (first, accepted) = connect_with(&listener, first_tls.clone(), [0x01; 6], [1; 16]).await;
     assert_eq!(accepted.function, ScFunction::ConnectAccept);
     let sessions = listener.sessions();
     assert_eq!(vmacs(&listener), [[0x01; 6], [0x02; 6]]);
@@ -161,9 +152,10 @@ async fn each_established_peer_is_listed_once_and_never_more_than_the_limit() {
     assert_eq!(refused.function, ScFunction::Result);
     assert_eq!(vmacs(&listener), [[0x01; 6], [0x02; 6]]);
 
-    // The same device again replaces its entry: still one for it.
+    // The same device again, with its certificate, replaces its entry:
+    // still one for it.
     let before: SocketAddr = listener.sessions()[0].peer_address;
-    let (_again, accepted) = connect(&listener, &ca, [0x01; 6], [1; 16]).await;
+    let (_again, accepted) = connect_with(&listener, first_tls, [0x01; 6], [1; 16]).await;
     assert_eq!(accepted.function, ScFunction::ConnectAccept);
     assert_eq!(vmacs(&listener), [[0x01; 6], [0x02; 6]]);
     assert_ne!(listener.sessions()[0].peer_address, before);
@@ -171,7 +163,7 @@ async fn each_established_peer_is_listed_once_and_never_more_than_the_limit() {
 
     // A peer that goes is taken off; the stop takes the rest.
     drop(second);
-    until("the closed peer is taken off", || {
+    wait_until("the closed peer is taken off", async || {
         vmacs(&listener) == [[0x01; 6]]
     })
     .await;

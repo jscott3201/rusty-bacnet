@@ -3,6 +3,7 @@ use bacnet_transport::bbmd::ForeignDevicePolicy;
 use bacnet_transport::bip::{BbmdOptions, ForeignDeviceConfig, ForeignRegistrationOutcome};
 use bacnet_transport::bvll::BvlcResultCode;
 use bacnet_transport::loopback::LoopbackTransport;
+use bacnet_types::host::segment_timeout_is_set;
 use std::net::Ipv4Addr;
 
 #[tokio::test]
@@ -10,7 +11,7 @@ async fn bip_builder_foreign_device_starts_without_waiting_for_bbmd_acceptance()
     let peer = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .unwrap();
-    let mut client = timeout(
+    let client = timeout(
         Duration::from_secs(1),
         BACnetClient::bip_builder()
             .interface(Ipv4Addr::LOCALHOST)
@@ -58,7 +59,7 @@ async fn bip_builder_foreign_device_validates_settings_before_io() {
                 assert!(refusal.to_string().contains("renewal interval"));
             }
             Err(other) => panic!("expected local configuration error, got {other}"),
-            Ok(mut client) => {
+            Ok(client) => {
                 client.stop().await.unwrap();
                 panic!("invalid foreign config accepted");
             }
@@ -111,7 +112,7 @@ async fn foreign_client_answered_with(
 /// renewed on the interval the builder was given rather than half the TTL.
 #[tokio::test]
 async fn bip_builder_foreign_mode_reports_the_lease_and_renews_on_its_interval() {
-    let mut client = foreign_client_answered_with(
+    let client = foreign_client_answered_with(
         BvlcResultCode::SUCCESSFUL_COMPLETION,
         Some(Duration::from_secs(10)),
     )
@@ -131,7 +132,7 @@ async fn bip_builder_foreign_mode_reports_the_lease_and_renews_on_its_interval()
 /// A BBMD's refusal reaches the client's registration status (#938).
 #[tokio::test]
 async fn bip_builder_foreign_mode_reports_a_refused_registration() {
-    let mut client =
+    let client =
         foreign_client_answered_with(BvlcResultCode::REGISTER_FOREIGN_DEVICE_NAK, None).await;
     let registration = client.foreign_registration().unwrap();
     assert!(!registration.registered);
@@ -154,7 +155,7 @@ async fn bip_builder_bbmd_mode_starts_a_bbmd_with_its_options() {
         max_ttl: 120,
         ..ForeignDevicePolicy::default()
     };
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .broadcast_address(Ipv4Addr::LOCALHOST)
@@ -179,17 +180,21 @@ async fn bip_builder_bbmd_mode_starts_a_bbmd_with_its_options() {
 }
 
 fn assert_apdu_tuning(config: &ClientConfig) {
-    assert_eq!(config.apdu_retries, 7);
+    assert_eq!(config.requests.apdu_retries(), 7);
     assert_eq!(config.max_segments, Some(8));
     assert_eq!(config.segmentation, Segmentation::SEGMENTED_RECEIVE);
-    assert_eq!(config.apdu_segment_timeout_ms, Some(1_500));
+    assert!(segment_timeout_is_set(&config.requests));
+    assert_eq!(
+        config.requests.segment_timeout(),
+        Duration::from_millis(1_500)
+    );
     assert_eq!(config.proposed_window_size, 4);
 }
 
 #[tokio::test]
 async fn generic_builder_sets_apdu_tuning_options() {
     let (transport, _peer_transport) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(transport)
         .apdu_retries(7)
         .max_segments(Some(8))
@@ -206,7 +211,7 @@ async fn generic_builder_sets_apdu_tuning_options() {
 
 #[tokio::test]
 async fn bip_builder_sets_apdu_tuning_options() {
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .apdu_retries(7)
@@ -266,7 +271,7 @@ async fn builder_rejects_max_segments_below_protocol_minimum() {
                 );
             }
             Err(other) => panic!("expected a range error, got {other}"),
-            Ok(mut client) => {
+            Ok(client) => {
                 client.stop().await.unwrap();
                 panic!("max_segments={invalid} must be rejected");
             }
@@ -288,6 +293,30 @@ async fn bip_builder_shares_the_port_by_address_only_with_an_address() {
         panic!("build must refuse");
     };
     assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+}
+
+/// With port 0 the builder opens a port on its interface address, and the
+/// client reports it (#3153).
+#[tokio::test]
+async fn bip_builder_shares_a_port_the_system_picks_by_address() {
+    let local = Ipv4Addr::LOCALHOST;
+    let client = BACnetClient::bip_builder()
+        .interface(local)
+        .port(0)
+        .broadcast_address(local)
+        .share_port_by_address(true)
+        .build()
+        .await
+        .unwrap();
+    let (ip, port) = bacnet_transport::bvll::decode_bip_mac(client.local_mac()).unwrap();
+    assert_eq!(Ipv4Addr::from(ip), local);
+    // A plain bind of the address is refused, so the client holds that port.
+    let taken = std::net::UdpSocket::bind((local, port)).unwrap_err();
+    assert!(
+        port != 0 && taken.raw_os_error().is_some(),
+        "{port}: {taken}"
+    );
+    client.stop().await.unwrap();
 }
 
 /// The B/IP builder hands `share_wildcard_port` to its transport (#2366): on a
@@ -369,7 +398,7 @@ async fn bip_builder_joins_a_multicast_group_only_with_an_interface() {
         "{refused}"
     );
     // The transport at the group's port, as Windows requires.
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(group_port)
         .multicast(Some(group))
@@ -400,7 +429,7 @@ async fn bip_builder_hands_the_transport_its_resolver_and_release() {
     use bacnet_types::constructed::{BACnetHostAddress, BACnetHostNPort};
     let socket = || tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0));
     let (old, new) = (socket().await.unwrap(), socket().await.unwrap());
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .mode(BipMode::Foreign(ForeignDeviceConfig {
@@ -472,7 +501,7 @@ async fn bip6_builder_hands_the_transport_its_resolver_and_release() {
     use bacnet_types::constructed::{BACnetHostAddress, BACnetHostNPort};
     let socket = || tokio::net::UdpSocket::bind((Ipv6Addr::LOCALHOST, 0));
     let (old, new) = (socket().await.unwrap(), socket().await.unwrap());
-    let mut client = BACnetClient::bip6_builder()
+    let client = BACnetClient::bip6_builder()
         .interface(Ipv6Addr::LOCALHOST)
         .port(0)
         .device_instance(0x12_3456)
@@ -547,7 +576,7 @@ async fn segmentation_sets_the_request_header() {
     ] {
         let (transport, _input) = TestTransport::inbound(1);
         let log = transport.sent();
-        let mut client = BACnetClient::generic_builder()
+        let client = BACnetClient::generic_builder()
             .transport(transport)
             .max_segments(Some(8))
             .segmentation(mode)

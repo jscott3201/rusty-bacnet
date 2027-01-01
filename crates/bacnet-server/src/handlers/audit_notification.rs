@@ -84,7 +84,7 @@ pub(crate) fn stage_audit_notification(
     db: &mut ObjectDatabase,
     device: ObjectIdentifier,
     sink: ObjectIdentifier,
-    request: &AuditNotificationRequest,
+    notifications: std::sync::Arc<[bacnet_types::constructed::BACnetAuditNotification]>,
     receipt: Option<CompletedAuditReceipt>,
 ) -> Result<AuditBatchStage, Error> {
     if sink.object_type() != ObjectType::AUDIT_LOG {
@@ -109,7 +109,7 @@ pub(crate) fn stage_audit_notification(
                 .and_then(|log| log.notification_sink())
         })
         .expect("sink capability was checked before Device timeout lookup");
-    storage.stage_notification_batch(&request.notifications, apdu_timeout_ms, receipt)
+    storage.stage_notification_batch(notifications, apdu_timeout_ms, receipt)
 }
 
 /// Take a batch [`stage_audit_notification`] staged, once its commit has run.

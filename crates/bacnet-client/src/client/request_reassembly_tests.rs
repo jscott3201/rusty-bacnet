@@ -37,6 +37,11 @@ async fn lab(segments: bool) -> Lab {
 
 /// A client that states `max_segments` in its requests.
 async fn lab_stating(segments: bool, max_segments: Option<u8>) -> Lab {
+    lab_timed(segments, max_segments, TSEG_MS).await
+}
+
+/// A client with a segment timeout of `segment_timeout_ms`.
+async fn lab_timed(segments: bool, max_segments: Option<u8>, segment_timeout_ms: u64) -> Lab {
     let (input, rx) = mpsc::channel(512);
     let transport = TestTransport::builder()
         .local_mac(&CLIENT)
@@ -50,7 +55,7 @@ async fn lab_stating(segments: bool, max_segments: Option<u8>) -> Lab {
         } else {
             Segmentation::SEGMENTED_TRANSMIT
         })
-        .apdu_segment_timeout_ms(TSEG_MS)
+        .apdu_segment_timeout_ms(segment_timeout_ms)
         .max_segments(max_segments)
         .build()
         .await
@@ -169,6 +174,12 @@ impl Lab {
         let table = self.table()?.upgrade()?;
         let table = table.lock();
         Some((table.len(), table.saved_bytes()))
+    }
+
+    /// What the reassembly task's queue had no room for.
+    fn full_drops(&self) -> u64 {
+        let tsm = self.client.tsm.lock();
+        tsm.request_reassembly.as_ref().unwrap().full_drops
     }
 }
 
@@ -731,11 +742,11 @@ async fn a_drop_midway_leaves_nothing_behind() {
     assert_eq!(log.len(), sent);
 }
 
-/// The hand-over never waits: a segment the reassembly queue has no room
-/// for draws an Abort (BUFFER_OVERFLOW), a requester's Abort is dropped,
-/// and each is counted.
-#[tokio::test]
-async fn what_a_full_queue_cannot_take_is_aborted_and_counted() {
+/// The hand-over never waits: a segment and a requester's Abort the
+/// reassembly queue has no room for are dropped and counted, and draw
+/// nothing (#3257).
+#[tokio::test(start_paused = true)]
+async fn what_a_full_queue_cannot_take_is_dropped_and_counted() {
     let mut lab = lab(true).await;
     let (queue, _never_read) = mpsc::channel(1);
     lab.client.tsm.lock().request_reassembly = Some(Box::new(RequestReassembly::stalled(queue)));
@@ -744,7 +755,6 @@ async fn what_a_full_queue_cannot_take_is_aborted_and_counted() {
         .await;
     lab.from(&PEER, &segments(31, COV, &cov_body(62), 8, 1)[0])
         .await;
-    aborted(lab.next(&PEER).await, 31, AbortReason::BUFFER_OVERFLOW);
     lab.from(
         &PEER,
         &Apdu::Abort(AbortPdu {
@@ -755,14 +765,18 @@ async fn what_a_full_queue_cannot_take_is_aborted_and_counted() {
     )
     .await;
     lab.dispatch_fence().await;
-    let drops = lab
-        .client
-        .tsm
-        .lock()
-        .request_reassembly
-        .as_ref()
-        .unwrap()
-        .full_drops;
-    assert_eq!(drops, 2);
+    assert_eq!(lab.full_drops(), 2);
+    // Nor does anything follow the fence, from a task of its own.
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(lab.log.len(), lab.seen);
     lab.client.stop().await.unwrap();
 }
+
+#[path = "request_reassembly_queue_tests.rs"]
+mod queue_tests;
+
+#[path = "request_reassembly_service_tests.rs"]
+mod service_tests;
+
+#[path = "request_reassembly_stop_tests.rs"]
+mod stop_tests;

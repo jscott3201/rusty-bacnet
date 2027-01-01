@@ -421,8 +421,9 @@ pub(crate) fn age_label(now: Instant, then: Instant) -> String {
 /// Addresses shown per duplicated instance; more are counted.
 const MAX_ADDRESSES: usize = 4;
 /// Duplicated instances tracked. The client's discovery table holds at most
-/// 4,096 rows, and every duplicated instance takes two of them.
-const MAX_INSTANCES: usize = 2_048;
+/// 5,120 rows, 1,024 of them kept for answers to its own lookups (#2833),
+/// and every duplicated instance takes two of them.
+const MAX_INSTANCES: usize = 2_560;
 /// Banner lines before the rest are summarised.
 pub(crate) const MAX_BANNER_LINES: usize = 3;
 

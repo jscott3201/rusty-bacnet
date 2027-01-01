@@ -72,10 +72,10 @@ class ScNpduWireTests(ClientScFixture):
 
         url = await self.raw_peer(peer)
         if server:
-            node = BACnetServer(
-                3000, transport="sc", sc_hub=url, sc_vmac=b"\x02\0\0\0\0\2",
-                sc_device_uuid=mtls.SERVER_UUID, sc_ca_cert=self.path("site.pem"),
-                sc_client_cert=self.path("server.pem"), sc_client_key=self.path("server.key"),
+            node = BACnetServer.sc(
+                3000, hub=url, vmac=b"\x02\0\0\0\0\2",
+                device_uuid=mtls.SERVER_UUID, ca_cert=self.path("site.pem"),
+                client_cert=self.path("server.pem"), client_key=self.path("server.key"),
                 **options)
             self.addAsyncCleanup(self.stop_server, node)
         else:
@@ -102,7 +102,7 @@ class ScNpduWireTests(ClientScFixture):
                 self.assertTrue(all(type(value) is int for value in counts.values()))
                 self.assertEqual(counts["full_drops"], 0)
                 self.assertEqual(counts["closed_drops"], 0)
-                if options.get("sc_npdu_per_origin_limit") == 1:
+                if options.get("npdu_per_origin_limit") == 1:
                     self.assertGreater(counts["fairness_drops"], previous["fairness_drops"])
                 else:
                     self.assertEqual(counts, ZERO)
@@ -130,14 +130,14 @@ class ScNpduWireTests(ClientScFixture):
                   f"counts={retained} heartbeat=ack ReadProperty=72.5", flush=True)
 
     async def test_client_quota_positive_default_and_larger_controls(self):
-        for options in [{}, {"sc_npdu_per_origin_limit": None},
-                        {"sc_npdu_per_origin_limit": 1}, {"sc_npdu_per_origin_limit": 32}]:
+        for options in [{}, {"npdu_per_origin_limit": None},
+                        {"npdu_per_origin_limit": 1}, {"npdu_per_origin_limit": 32}]:
             with self.subTest(options=options):
                 await self.exercise(False, options)
 
     async def test_server_quota_positive_default_and_larger_controls(self):
-        for options in [{}, {"sc_npdu_per_origin_limit": None},
-                        {"sc_npdu_per_origin_limit": 1}, {"sc_npdu_per_origin_limit": 32}]:
+        for options in [{}, {"npdu_per_origin_limit": None},
+                        {"npdu_per_origin_limit": 1}, {"npdu_per_origin_limit": 32}]:
             with self.subTest(options=options):
                 await self.exercise(True, options)
 

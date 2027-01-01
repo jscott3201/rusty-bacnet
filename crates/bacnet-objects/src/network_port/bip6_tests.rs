@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::database::ObjectDatabase;
+use crate::host::NetworkPorts;
 use crate::property_metadata::{
     PropertyConformance, PropertyPresenceCondition, PropertyWriteCapability,
 };
@@ -252,13 +253,10 @@ fn database() -> ObjectDatabase {
 fn registration_publishes_the_bound_port_vmac_and_group() {
     let mut db = database();
     // The other IP version, or another address, is refused.
-    assert!(
-        db.reserve_bip_port_internal(oid(), [127, 0, 0, 1], 0)
-            .is_err()
-    );
-    assert!(db.reserve_bip6_port_internal(oid(), ip(6), 0).is_err());
-    assert!(db.reserve_bip6_port_internal(oid(), ip(5), 47808).is_err());
-    let (configured, lease) = db.reserve_bip6_port_internal(oid(), ip(5), 0).unwrap();
+    assert!(db.reserve_bip_port(oid(), [127, 0, 0, 1], 0).is_err());
+    assert!(db.reserve_bip6_port(oid(), ip(6), 0).is_err());
+    assert!(db.reserve_bip6_port(oid(), ip(5), 47808).is_err());
+    let (configured, lease) = db.reserve_bip6_port(oid(), ip(5), 0).unwrap();
     assert_eq!(configured, config());
     let group = Ipv6Addr::new(0xFF02, 0, 0, 0, 0, 0, 0, 0xBAC0).octets();
     let bind = Bip6Bind {
@@ -270,7 +268,7 @@ fn registration_publishes_the_bound_port_vmac_and_group() {
     // Port zero, another address and a B/IP bind can't be published.
     for refused in [Bip6Bind { udp: 0, ..bind }, Bip6Bind { ip: ip(6), ..bind }] {
         assert!(
-            db.publish_bip6_port_internal(
+            db.publish_bip6_port(
                 oid(),
                 refused.ip,
                 refused.udp,
@@ -283,10 +281,10 @@ fn registration_publishes_the_bound_port_vmac_and_group() {
         );
     }
     assert!(
-        db.publish_bip_port_internal(oid(), [127, 0, 0, 1], 47809, 1476, BipPortMode::Normal)
+        db.publish_bip_port(oid(), [127, 0, 0, 1], 47809, 1476, BipPortMode::Normal)
             .is_err()
     );
-    db.publish_bip6_port_internal(
+    db.publish_bip6_port(
         oid(),
         bind.ip,
         bind.udp,
@@ -296,7 +294,7 @@ fn registration_publishes_the_bound_port_vmac_and_group() {
         BipPortMode::Normal,
     )
     .unwrap();
-    assert_eq!(db.registered_port_internal(), Some(oid()));
+    assert_eq!(db.registered_port(), Some(oid()));
     let object = db.get(&oid()).unwrap();
     assert_eq!(read(object, P::MAC_ADDRESS), octets(&[0x00, 0x04, 0xD2]));
     assert_eq!(
@@ -318,7 +316,7 @@ fn registration_publishes_the_bound_port_vmac_and_group() {
     assert_eq!(read(object, P::NETWORK_NUMBER), PropertyValue::Unsigned(12));
     // Published once only.
     assert!(
-        db.publish_bip6_port_internal(
+        db.publish_bip6_port(
             oid(),
             bind.ip,
             bind.udp,
@@ -330,15 +328,15 @@ fn registration_publishes_the_bound_port_vmac_and_group() {
         .is_err()
     );
     drop(lease);
-    assert_eq!(db.registered_port_internal(), None);
+    assert_eq!(db.registered_port(), None);
     // Withdrawn once its owner has gone, as a refused start withdraws it
     // (#2752): the configured address, UDP port 0, VMAC and group again,
     // and the next reservation matches them.
-    db.withdraw_network_port_internal();
-    assert_eq!(db.configured_bip6_port_internal(&oid()), Some(config()));
+    db.withdraw_network_port();
+    assert_eq!(db.configured_bip6_port(&oid()), Some(config()));
     let object = db.get(&oid()).unwrap();
     assert_eq!(read(object, P::MAC_ADDRESS), octets(&[0x0A, 0x0B, 0x0C]));
-    assert!(db.reserve_bip6_port_internal(oid(), ip(5), 0).is_ok());
+    assert!(db.reserve_bip6_port(oid(), ip(5), 0).is_ok());
 }
 
 #[test]
@@ -348,5 +346,5 @@ fn a_b_ip_object_refuses_a_b_ipv6_reservation() {
         NetworkPortObject::new_bip(1, "NP", BipPortConfig::default()).unwrap(),
     ))
     .unwrap();
-    assert!(db.reserve_bip6_port_internal(oid(), ip(5), 0).is_err());
+    assert!(db.reserve_bip6_port(oid(), ip(5), 0).is_err());
 }

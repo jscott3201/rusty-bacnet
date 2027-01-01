@@ -10,6 +10,7 @@ use bacnet_encoding::constructed::check_property_value;
 use bacnet_encoding::primitives::encode_property_value;
 use bacnet_encoding::tags;
 use bacnet_objects::database::ObjectDatabase;
+use bacnet_objects::host::DeviceListReads;
 use bacnet_objects::property_metadata::check_read_array_index;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_services::rpm::{ReadAccessResult, ReadPropertyMultipleRequest, ReadResultElement};
@@ -51,6 +52,23 @@ pub(crate) fn expand(
     ) {
         return visit(id);
     }
+    expand_special(object, id, &mut visit)
+}
+
+/// [`expand`] for ALL, REQUIRED and OPTIONAL (`id` is one of them).
+///
+/// Out of line, and one copy for every caller: inlined into the planner,
+/// the test of a row's presence condition is part of the planner's code,
+/// and a condition added to the list then moved the cost of a request that
+/// names its properties and never comes here (#2852: two conditions,
+/// +23 instructions for each ReadPropertyMultiple of ten named
+/// properties, all in `plan_specs`'s own count).
+#[inline(never)]
+fn expand_special(
+    object: &dyn BACnetObject,
+    id: PropertyIdentifier,
+    visit: &mut dyn FnMut(PropertyIdentifier) -> Result<(), ReadFailure>,
+) -> Result<(), ReadFailure> {
     for row in object.property_metadata().iter() {
         let selected = match id {
             PropertyIdentifier::ALL => row.property_identifier != PropertyIdentifier::PROPERTY_LIST,

@@ -2,7 +2,10 @@
 // Tests always build with std, so feature-off test runs need no imports of
 // their own.
 #![cfg_attr(all(not(feature = "std"), not(test)), no_std)]
-#![forbid(unsafe_code)]
+// Denied, not forbidden: `sys`, built only for Windows with `std`, holds the
+// crate's one unsafe call and the only allow (#3078). The test
+// `unsafe_stays_in_sys` fails on unsafe code or an allow anywhere else.
+#![deny(unsafe_code)]
 
 // `format!` and `vec!` without std's prelude. Without `alloc` the crate
 // links no allocator at all (#1614).
@@ -22,8 +25,16 @@ pub mod calendar;
 pub mod constructed;
 pub mod data_link;
 pub mod datatype;
+// Replacing a file whole through a synchronized temporary file (#2921).
+#[cfg(feature = "std")]
+pub mod durable;
 pub mod enums;
 pub mod error;
+// Octets as hex text and back, and a MAC in its link's form (#2926).
+pub mod hex;
+// What the workspace's own crates share, outside semver (#2929).
+pub mod host;
+pub mod mac_text;
 pub mod map_hash;
 pub mod network_number;
 // Owned strings and a list, like `constructed`.
@@ -33,10 +44,21 @@ pub mod primitives;
 pub mod protocol_revision;
 #[cfg(feature = "qudt")]
 pub mod qudt;
+pub mod request_settings;
+// Owned strings for the hub URIs, like `constructed`.
+#[cfg(feature = "alloc")]
+pub mod sc_port;
 // std's locks, taken whether poisoned or not (#2559).
 #[cfg(feature = "std")]
 pub mod sync;
+// The written-through rename `durable` puts a file in place with (#3078).
+#[cfg(all(windows, feature = "std"))]
+mod sys;
 pub mod text;
+
+// Unsafe code stays in `sys` (#3078).
+#[cfg(test)]
+mod fence_tests;
 
 /// BACnet MAC address — stack-allocated for typical sizes (≤6 bytes).
 ///

@@ -90,7 +90,8 @@ impl<K: Eq + Hash, B: TokenBucket> RateTable<K, B> {
         self.sources.len()
     }
 
-    #[cfg(test)]
+    // Its one caller is the SC hub's control-rate table.
+    #[cfg(all(test, feature = "sc-tls"))]
     pub(crate) fn capacity(&self) -> usize {
         self.capacity
     }

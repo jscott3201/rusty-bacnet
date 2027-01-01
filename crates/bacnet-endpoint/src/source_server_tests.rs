@@ -1,5 +1,5 @@
-//! Source Audit beside the full server the session builds (#2617): the
-//! session's records go through the server's pool of notifications, whose
+//! Source Audit beside the full server the node builds (#2617): the
+//! node's records go through the server's pool of notifications, whose
 //! dispatch completes their acknowledgments; the server reports the
 //! ReinitializeDevice requests it accepts; a peer's write of the Device's
 //! Audit_Notification_Recipient is recorded with its requester; and the
@@ -16,50 +16,60 @@ use bacnet_types::constructed::BACnetAddress;
 use bacnet_types::enums::{EnableDisable, ReinitializedState};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-fn config() -> SessionConfig {
-    SessionConfig {
-        apdu_timeout_ms: 1_000,
-        apdu_retries: 0,
-        ..SessionConfig::default()
-    }
+fn config() -> RequestSettings {
+    RequestSettings::new()
+        .with_apdu_timeout(std::time::Duration::from_secs(1))
+        .with_apdu_retries(0)
 }
 
-/// An audited session with both roles and a full server from `builder`,
-/// on Device 123, whose Reporter records to Device 999 at `sink`.
-fn server_session(
+/// An audited node with a full server from `builder`, on Device 123,
+/// whose Reporter records to Device 999 at `sink`.
+async fn server_node(
     db: ObjectDatabase,
     sink: &NetworkLayer<TestTransport>,
     builder: ServerBuilder<TestTransport>,
-    config: SessionConfig,
-) -> EndpointSession<TestTransport> {
-    server_session_on(bus_port(), db, sink, builder, config)
+    requests: RequestSettings,
+) -> Node<TestTransport> {
+    server_node_on(bus_port(), db, sink, builder, requests).await
 }
 
-/// [`server_session`] on `port`.
-fn server_session_on(
+/// [`server_node`] on `port`.
+async fn server_node_on(
     port: TestTransport,
-    mut db: ObjectDatabase,
+    db: ObjectDatabase,
     sink: &NetworkLayer<TestTransport>,
     builder: ServerBuilder<TestTransport>,
-    config: SessionConfig,
-) -> EndpointSession<TestTransport> {
+    requests: RequestSettings,
+) -> Node<TestTransport> {
+    let mut node = server_built(port, db, builder, requests).await.unwrap();
+    node.source_audit_bindings
+        .push((oid(ObjectType::DEVICE, 999), address(sink)));
+    node
+}
+
+/// What the build of [`server_node_on`]'s node gives, before the
+/// binding to the sink.
+async fn server_built(
+    port: TestTransport,
+    mut db: ObjectDatabase,
+    builder: ServerBuilder<TestTransport>,
+    requests: RequestSettings,
+) -> Result<Node<TestTransport>, StartError> {
     db.get_mut(&oid(ObjectType::DEVICE, 123))
         .unwrap()
-        .device_authority_internal()
+        .device_authority()
         .unwrap()
         .provision_audit_recipient(BACnetRecipient::Device(oid(ObjectType::DEVICE, 999)))
         .unwrap();
     db.set_clock_reader(None);
-    let mut session = EndpointSession::new(port, SessionRole::Both, config)
-        .unwrap()
+    Node::builder(Prebuilt::new(port))
         .device(crate::DeviceIdentity::new(123, 42).unwrap())
-        .with_database(db)
-        .with_source_audit_reporter(selected())
-        .with_server(builder);
-    session
-        .source_audit_bindings
-        .push((oid(ObjectType::DEVICE, 999), address(sink)));
-    session
+        .requests(requests)
+        .database(db)
+        .server(builder)
+        .source_audit_reporter(selected())
+        .build()
+        .await
 }
 
 /// Set the Reporter in `db` to record `operations`, confirmed or not.
@@ -83,19 +93,18 @@ fn reporting(db: &mut ObjectDatabase, operations: &[AuditOperation], confirmed: 
         .unwrap();
 }
 
-/// The session's own address, from a frame it sends `peer`.
-async fn session_mac(
-    session: &EndpointSession<TestTransport>,
+/// The node's own address, from a frame it sends `peer`.
+async fn node_mac(
+    node: &Node<TestTransport>,
     peer: &NetworkLayer<TestTransport>,
     replies: &mut bacnet_network::layer::ApduReceiver,
 ) -> MacAddr {
-    session
-        .egress
+    node.egress
         .as_ref()
         .unwrap()
         .send_apdu(
             vec![0x10, 8],
-            bacnet_endpoint_core::endpoint_ingress::EndpointApduDestination::Direct {
+            bacnet_endpoint_core::host::EndpointApduDestination::Direct {
                 destination_mac: MacAddr::from_slice(peer.local_mac()),
             },
             false,
@@ -123,16 +132,16 @@ fn confirmed(service: ConfirmedServiceChoice, data: BytesMut, invoke_id: u8) -> 
     })
 }
 
-/// `service` with `data` from `peer` to `session`, and its answer.
+/// `service` with `data` from `peer` to `node`, and its answer.
 async fn ask(
     peer: &NetworkLayer<TestTransport>,
-    session: &[u8],
+    node: &[u8],
     replies: &mut bacnet_network::layer::ApduReceiver,
     service: ConfirmedServiceChoice,
     data: BytesMut,
     invoke_id: u8,
 ) -> Apdu {
-    send(peer, session, confirmed(service, data, invoke_id)).await;
+    send(peer, node, confirmed(service, data, invoke_id)).await;
     decode_apdu(receive(replies).await.apdu).unwrap()
 }
 
@@ -176,9 +185,9 @@ async fn a_reset_the_server_accepts_is_recorded_with_its_requester() {
             Ok(())
         }
     });
-    let mut session = server_session(db, &sink, builder, config());
-    session.start().await.unwrap();
-    let mac = session_mac(&session, &peer, &mut replies).await;
+    let mut node = server_node(db, &sink, builder, config()).await;
+    node.start().await.unwrap();
+    let mac = node_mac(&node, &peer, &mut replies).await;
     let service = ConfirmedServiceChoice::REINITIALIZE_DEVICE;
     let reply = ask(&peer, &mac, &mut replies, service, warmstart(), 1).await;
     assert!(matches!(reply, Apdu::Error(_)), "{reply:?}");
@@ -195,19 +204,19 @@ async fn a_reset_the_server_accepts_is_recorded_with_its_requester() {
     );
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert!(records.try_recv().is_err());
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     sink.stop().await.unwrap();
     peer.stop().await.unwrap();
 }
 
-/// A ReinitializeDevice already on the link when the session starts is
+/// A ReinitializeDevice already on the link when the node starts is
 /// recorded, with its requester: the server takes nothing from its seat
-/// until the session's source Audit is in place, however long the start
+/// until the node's source Audit is in place, however long the start
 /// takes after the server is built. A pause there gives the server's
 /// dispatch its turn; without the hold it would accept the reset before
 /// the source Audit could record it.
 #[tokio::test(start_paused = true)]
-async fn a_reset_waiting_as_the_session_starts_is_recorded() {
+async fn a_reset_waiting_as_the_node_starts_is_recorded() {
     let (sink, mut records) = network().await;
     let (peer, mut replies) = network().await;
     let mut db = database(false);
@@ -215,14 +224,14 @@ async fn a_reset_waiting_as_the_session_starts_is_recorded() {
     let port = bus_port();
     let mac = port.local_mac().to_vec();
     let builder = allowing().on_reinitialize(|_, _| Ok(()));
-    let mut session = server_session_on(port, db, &sink, builder, config());
+    let mut node = server_node_on(port, db, &sink, builder, config()).await;
     let service = ConfirmedServiceChoice::REINITIALIZE_DEVICE;
     send(&peer, &mac, confirmed(service, warmstart(), 3)).await;
-    let pauses = crate::session::server_seat::StartPauses {
+    let pauses = crate::node::server_seat::StartPauses {
         after_build: Duration::from_millis(20),
         ..Default::default()
     };
-    let start = crate::session::server_seat::START_PAUSES.scope(pauses, session.start());
+    let start = crate::node::server_seat::START_PAUSES.scope(pauses, node.start());
     Box::pin(start).await.unwrap();
     let reply = decode_apdu(receive(&mut replies).await.apdu).unwrap();
     assert!(
@@ -233,7 +242,7 @@ async fn a_reset_waiting_as_the_session_starts_is_recorded() {
     assert_eq!(record.operation, AuditOperation::DEVICE_RESET);
     assert_eq!(record.source_device, requester(&peer));
     assert_eq!(record.invoke_id, Some(3));
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     sink.stop().await.unwrap();
     peer.stop().await.unwrap();
 }
@@ -251,12 +260,11 @@ async fn a_peer_write_of_the_recipient_reaches_both_and_their_acks_complete() {
     let (peer, mut replies) = network().await;
     let mut db = database(true);
     reporting(&mut db, &[], true);
-    let mut session = server_session(db, &old, allowing(), config());
-    session
-        .source_audit_bindings
+    let mut node = server_node(db, &old, allowing(), config()).await;
+    node.source_audit_bindings
         .push((oid(ObjectType::DEVICE, 1000), address(&new)));
-    session.start().await.unwrap();
-    let mac = session_mac(&session, &peer, &mut replies).await;
+    node.start().await.unwrap();
+    let mac = node_mac(&node, &peer, &mut replies).await;
     let next = BACnetRecipient::Device(oid(ObjectType::DEVICE, 1000));
     let mut value = BytesMut::new();
     bacnet_encoding::constructed::encode_recipient(&mut value, &next).unwrap();
@@ -290,11 +298,11 @@ async fn a_peer_write_of_the_recipient_reaches_both_and_their_acks_complete() {
         });
         send(sink, &mac, ack).await;
     }
-    eventually(WAIT, "the records' invoke IDs come back", async || {
-        session.active_leases() == 0
+    wait_until_for(WAIT, "the records' invoke IDs come back", async || {
+        node.active_leases() == 0
     })
     .await;
-    // Past every retry the session would make: nothing went again.
+    // Past every retry the node would make: nothing went again.
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert!(
         old_records.try_recv().is_err(),
@@ -305,21 +313,22 @@ async fn a_peer_write_of_the_recipient_reaches_both_and_their_acks_complete() {
         "the new recipient's record went again"
     );
     assert_eq!(
-        reliability(&session).await,
+        reliability(&node).await,
         Reliability::NO_FAULT_DETECTED.to_raw(),
         "a record counted as failed"
     );
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     for network in [old, new, peer] {
         network.stop().await.unwrap();
     }
 }
 
-/// Beside a source Audit Reporter the session's server needs a policy
+/// Beside a source Audit Reporter the node's server needs a policy
 /// that decides mutations, so no peer rewrites the audited Device's
 /// recipient by default, and no Audit Reporters of its own, since the
-/// Device has one recipient: refused at start otherwise, before the link
-/// starts. `MutationPolicy::DenyAll` decides them all.
+/// Device has one recipient: refused by the build otherwise, before the
+/// link is opened (#2617 PR 5b; the start refused them before).
+/// `MutationPolicy::DenyAll` decides them all.
 #[tokio::test(start_paused = true)]
 async fn source_audit_beside_a_server_needs_a_policy_and_no_reporters_of_its_own() {
     let (sink, _records) = network().await;
@@ -333,15 +342,15 @@ async fn source_audit_beside_a_server_needs_a_policy_and_no_reporters_of_its_own
         ),
     ];
     for (builder, why) in refusals {
-        let mut session = server_session(database(false), &sink, builder, config());
-        let error = session.start().await.expect_err("refused at start");
+        let built = server_built(bus_port(), database(false), builder, config()).await;
+        let error = built.map(drop).expect_err("refused by the build");
+        assert!(error.database().is_some(), "{why}: the database comes back");
         assert!(error.to_string().contains(why), "{why}: {error}");
-        assert!(!session.is_running());
     }
     let denying = BACnetServer::generic_builder().mutation_policy(MutationPolicy::DenyAll);
-    let mut session = server_session(database(false), &sink, denying, config());
-    session.start().await.unwrap();
-    session.stop().await.unwrap();
+    let mut node = server_node(database(false), &sink, denying, config()).await;
+    node.start().await.unwrap();
+    node.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
 
@@ -359,7 +368,7 @@ fn read(
     })
 }
 
-/// The node's DeviceCommunicationControl reaches an audited session
+/// The node's DeviceCommunicationControl reaches an audited node
 /// through its real server: a DISABLE_INITIATION the server accepts from
 /// a peer withholds the retry of a read already sent, which is recorded
 /// as failed (SERVICES, COMMUNICATION_DISABLED), and refuses a new read
@@ -378,28 +387,30 @@ async fn the_servers_dcc_reaches_the_audited_client() {
         .unwrap();
     let mut db = database(false);
     reporting(&mut db, &[AuditOperation::READ], false);
-    let mut session = server_session(
+    let mut node = server_node(
         db,
         &sink,
         allowing().dcc_policy(DccPolicy::LegacyPermissive),
-        SessionConfig {
-            apdu_timeout_ms: 1_000,
-            apdu_retries: 2,
-            ..SessionConfig::default()
-        },
-    );
-    session.start().await.unwrap();
-    let client = Arc::new(session.client().unwrap());
+        config().with_apdu_retries(2),
+    )
+    .await;
+    node.start().await.unwrap();
+    let client = Arc::new(node.client().unwrap());
     let sent = read(&client, &peer);
     let request = receive(&mut requests).await;
     let (invoke, _) = read_request(&request);
-    let node = request.source_mac.clone();
+    let node_address = request.source_mac.clone();
     controller
-        .device_communication_control(&node[..], EnableDisable::DISABLE_INITIATION, None, None)
+        .device_communication_control(
+            &node_address[..],
+            EnableDisable::DISABLE_INITIATION,
+            None,
+            None,
+        )
         .await
         .unwrap();
     assert!(matches!(
-        timeout(WAIT, sent).await.unwrap().unwrap(),
+        bounded_for(WAIT, sent).await.unwrap(),
         Err(Error::InitiationDisabled { sent: true })
     ));
     let (record, _) = notification(&receive(&mut records).await, false);
@@ -412,7 +423,7 @@ async fn the_servers_dcc_reaches_the_audited_client() {
 
     let refused = read(&client, &peer);
     assert!(matches!(
-        timeout(WAIT, refused).await.unwrap().unwrap(),
+        bounded_for(WAIT, refused).await.unwrap(),
         Err(Error::InitiationDisabled { sent: false })
     ));
     tokio::time::sleep(Duration::from_millis(30)).await;
@@ -421,21 +432,20 @@ async fn the_servers_dcc_reaches_the_audited_client() {
 
     drop(client);
     let exempt = Arc::new(
-        session
-            .client_with(ClientOptions::default().with_node_dcc_override(true))
+        node.client_with(ClientOptions::default().with_node_dcc_override(true))
             .unwrap(),
     );
     let exempt_read = read(&exempt, &peer);
     let request = receive(&mut requests).await;
     let (invoke, rp) = read_request(&request);
     send(&peer, &request.source_mac, ack(invoke, &rp)).await;
-    assert!(timeout(WAIT, exempt_read).await.unwrap().unwrap().is_ok());
+    assert!(bounded_for(WAIT, exempt_read).await.unwrap().is_ok());
     let (record, _) = notification(&receive(&mut records).await, false);
     assert_eq!(record.invoke_id, Some(invoke));
     assert_eq!(record.result, None);
     drop(exempt);
-    session.stop().await.unwrap();
-    let mut controller = controller;
+    node.stop().await.unwrap();
+    let controller = controller;
     controller.stop().await.unwrap();
     sink.stop().await.unwrap();
     peer.stop().await.unwrap();

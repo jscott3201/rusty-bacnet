@@ -11,7 +11,7 @@
 use std::sync::{Arc, Mutex};
 
 use bacnet_ops::limits::{Account, charged};
-use bacnet_tool::safety::desk::{Desk, STALE, Sent};
+use bacnet_tool::safety::desk::{Desk, STALE, Sent, Unplanned};
 use bacnet_tool::safety::ledger::Origin;
 use bacnet_tool::safety::{Gate, Outcome, Preview, WriteSpec};
 use bacnet_transport::port::TransportPort;
@@ -19,7 +19,7 @@ use bacnet_types::sync::MutexExt;
 use serde_json::{Map, Value, json};
 use tokio::task::JoinHandle;
 
-use super::write::{Args, blocked, context, items};
+use super::write::{Args, blocked, context, for_a_person, items, over_mcp, raise, unrecordable};
 use crate::context::Ctx;
 use crate::errors::ToolError;
 use crate::policy::Workspace;
@@ -123,7 +123,7 @@ pub(crate) async fn confirmed<T: TransportPort + 'static>(
     caller.sending = Some(sending);
     let mut desk = open(&ctx, &workspace, &caller).await?;
     let fresh = desk
-        .prepare(
+        .prepare_again(
             client.low_level(),
             client.limits(),
             &caller,
@@ -136,14 +136,19 @@ pub(crate) async fn confirmed<T: TransportPort + 'static>(
         Ok(fresh) if preview_digest(&fresh) == state.preview => fresh,
         other => {
             // The digest covers the address as well as the pre-images.
-            let detail = other.err().unwrap_or_else(|| {
-                "the device's address, a pre-image or a slot holder is not as previewed".into()
-            });
+            let detail = other.err().map_or_else(
+                || "the device's address, a pre-image or a slot holder is not as previewed".into(),
+                String::from,
+            );
             let fields = json!({ "why": "stale", "detail": detail });
             desk.record(&caller, "declined", fields).await;
             return Err(ToolError::refused("stale", format!("{STALE}: {detail}")));
         }
     };
+    if let Some(error) = for_a_person(&fresh) {
+        desk_refusal(&desk, &caller, &error, &fresh).await;
+        return Err(error);
+    }
     if let Some(minutes) = state.arm {
         ctx.writes.arm(minutes, args.reason.clone());
         let fields = json!({ "minutes": minutes, "reason": args.reason });
@@ -172,7 +177,7 @@ pub(crate) async fn planned<T: TransportPort + 'static>(
     let client = ctx.client()?;
     let refusing = McpCaller::new(&ctx.writes, &ctx.policy.writes, None, fields.clone());
     let mut desk = open(&ctx, &workspace, &refusing).await?;
-    let preview = desk
+    let prepared = desk
         .prepare(
             client.low_level(),
             client.limits(),
@@ -181,18 +186,33 @@ pub(crate) async fn planned<T: TransportPort + 'static>(
             args.batch,
             false,
         )
-        .await
-        .map_err(ToolError::Failed)?;
-    let tier = match &preview.gate {
-        Gate::Allowed(tier) => *tier,
+        .await;
+    let mut preview = match prepared {
+        Ok(preview) => preview,
+        Err(Unplanned::Unrecordable { mut preview, why }) => {
+            raise(&mut preview);
+            desk.not_sent(&refusing, &preview, &why).await;
+            return Err(unrecordable(&why));
+        }
+        Err(unplanned) => return Err(ToolError::Failed(unplanned.into())),
+    };
+    // No plan grant covers a write for a person only (#3117).
+    if let Some(error) = for_a_person(&preview) {
+        desk_refusal(&desk, &refusing, &error, &preview).await;
+        return Err(error);
+    }
+    let tier = match preview.gate.clone() {
+        Gate::Allowed(tier) => over_mcp(&mut preview, tier),
         Gate::Blocked(why) => {
-            let error = blocked(&preview, why);
+            let error = blocked(&preview, &why);
             desk_refusal(&desk, &refusing, &error, &preview).await;
             return Err(error);
         }
     };
     let Some(plan) = ctx.writes.plan(&ctx.policy.writes) else {
-        return Err(ToolError::refused("plan-spent", "the plan grant ended"));
+        let error = ToolError::refused("plan-spent", "the plan grant ended");
+        desk_refusal(&desk, &refusing, &error, &preview).await;
+        return Err(error);
     };
     // Counted under the workspace's lock, which `desk` holds, before
     // `commit` sends anything.
@@ -226,7 +246,8 @@ async fn desk_refusal(desk: &Desk, caller: &McpCaller<'_>, error: &ToolError, pr
 }
 
 /// The workspace's desk, under its lock; refused when another front end
-/// holds it (the TUI, say), with nothing sent.
+/// holds it (the TUI, say), or its ledger file can't be used (#2985), with
+/// nothing sent.
 pub(crate) async fn open<T: TransportPort + 'static>(
     ctx: &Ctx<T>,
     workspace: &Workspace,
@@ -235,7 +256,10 @@ pub(crate) async fn open<T: TransportPort + 'static>(
     let origin = Origin::mcp(ctx.principal.clone());
     let mut desk = Desk::open(Some(&workspace.dir), context(workspace), origin);
     if let Some(why) = desk.missing() {
-        let error = ToolError::refused("workspace-locked", why.to_string());
+        let error = match desk.ledger_error() {
+            Some(error) => ToolError::ledger(error),
+            None => ToolError::refused("workspace-locked", why.to_string()),
+        };
         desk.record(
             caller,
             "write",
@@ -248,6 +272,15 @@ pub(crate) async fn open<T: TransportPort + 'static>(
     desk.settle_abandoned(caller).await;
     ctx.writes.signals.ledger_settled(&before, &desk, false);
     Ok(desk)
+}
+
+/// `result`, one write's or revert's, saying why the audit log doesn't hold
+/// its outcome when recording it there failed (#2969).
+pub(crate) fn with_audit(mut result: Value, unrecorded: Option<&str>) -> Value {
+    if let Some(why) = unrecorded {
+        result["audit"] = json!(why);
+    }
+    result
 }
 
 /// The result: each write's outcome and ledger entry, or the error body
@@ -269,12 +302,13 @@ pub(crate) fn outcome(
     let results: Vec<Value> = sent
         .iter()
         .map(|s| {
-            json!({
+            let result = json!({
                 "target": s.label,
                 "outcome": s.outcome.json(),
                 "applied": s.outcome.applied(),
                 "ledger_id": s.entry,
-            })
+            });
+            with_audit(result, s.audit.as_deref())
         })
         .collect();
     let ids: Vec<u64> = sent.iter().filter_map(|s| s.entry).collect();

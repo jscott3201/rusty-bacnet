@@ -481,7 +481,9 @@ async fn active_cov_multiple_wire_rpm_rp_and_local_reads_agree_within_scope() {
                     (MULTIPLE, None),
                     (MULTIPLE, None),
                     (PropertyIdentifier::ALL, None),
-                    (PropertyIdentifier::OPTIONAL, None),
+                    // The server runs the service, which requires the list
+                    // (#2959).
+                    (PropertyIdentifier::REQUIRED, None),
                 ],
             ),
             (wildcard(), vec![(MULTIPLE, None)]),
@@ -489,7 +491,7 @@ async fn active_cov_multiple_wire_rpm_rp_and_local_reads_agree_within_scope() {
         ])
         .await;
     let multiple = rows(&ack, MULTIPLE);
-    assert_eq!(multiple.len(), 5, "explicit x2, ALL, OPTIONAL and wildcard");
+    assert_eq!(multiple.len(), 5, "explicit x2, ALL, REQUIRED and wildcard");
     assert!(
         multiple.iter().all(|row| row == &multiple[0]),
         "one snapshot"
@@ -506,7 +508,7 @@ async fn active_cov_multiple_wire_rpm_rp_and_local_reads_agree_within_scope() {
     // Active_COV_Subscriptions rows in the same response list only the
     // ordinary entry.
     let ordinary = rows(&ack, ACTIVE);
-    assert_eq!(ordinary.len(), 2, "ALL and OPTIONAL");
+    assert_eq!(ordinary.len(), 2, "ALL and REQUIRED");
     assert_eq!(processes(&decode_subscriptions(&ordinary[0])), vec![51]);
 
     // Renewal/cancellation racing repeated references never splits one response.

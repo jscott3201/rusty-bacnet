@@ -13,17 +13,26 @@ use bacnet_tool::class::Class;
 use bacnet_types::enums::PropertyIdentifier;
 
 use super::browser::ViewState;
-use super::{App, FLASH_FOR, Link, Overlay};
+use super::{App, FLASH_FOR, Overlay};
 use crate::tui::message::Command;
 use crate::tui::point::BrowseRead;
 use crate::tui::profile::{Safety, Writes};
 use crate::tui::safety::audit::Secret;
-use crate::tui::safety::ledger::Entry;
+use crate::tui::safety::ledger::{Entry, State};
 use crate::tui::safety::manage::Request;
 use crate::tui::safety::{
-    Change, DEFAULT_MINUTES, Gate, Level, MAX_MINUTES, Outcome, SafetyCommand, SafetyEvent, Tier,
-    WriteSpec,
+    Change, DEFAULT_MINUTES, Level, MAX_MINUTES, SafetyCommand, SafetyEvent, Unusable, WriteSpec,
 };
+use bacnet_tool::safety::FrontEnd;
+use bacnet_tool::safety::desk::Sent;
+
+mod confirm;
+mod declined;
+pub(crate) mod pages;
+pub(crate) mod revert;
+
+use self::declined::declined;
+use self::pages::Dialog;
 
 /// How long after a preview opens its confirmation is ignored, so a
 /// repeating key can't confirm a write nobody has seen.
@@ -60,6 +69,9 @@ pub(crate) struct SafetyState {
     pub(crate) armed: Option<Armed>,
     /// The ledger as the worker last reported it.
     pub(crate) ledger: Vec<Entry>,
+    /// Why the ledger file can't be used, and the file (#2985): none of
+    /// its entries are listed, and no write can be recorded.
+    pub(crate) refused: Option<Unusable>,
     /// The reason typed in the arm form, until the worker confirms.
     pending_reason: String,
     /// A Prepare, Execute or Revert the worker hasn't answered yet; the
@@ -67,13 +79,20 @@ pub(crate) struct SafetyState {
     pub(crate) pending: Option<u64>,
     next_req: u64,
     /// Revert all, then quit.
-    quitting: bool,
+    pub(super) quitting: bool,
     last_second: u64,
     /// Attached agents' write requests (#2185).
     pub(crate) agents: super::agents::Agents,
-    /// The confirmation dialog first drawn, and when: its key guard runs
-    /// from then, on the wall clock, however seldom frames tick.
-    pub(crate) drawn: std::cell::Cell<Option<(u64, Instant)>>,
+    /// The confirming dialog first drawn (a confirmation, or the light
+    /// `y`'s), and when: its key guard runs from then, on the wall clock,
+    /// however seldom frames tick.
+    pub(crate) drawn: std::cell::Cell<Option<(Dialog, Instant)>>,
+    /// The ledger's light `y` dialog, numbered: a new one each time `R`
+    /// asks and each time the ledger changes, so its pages start over
+    /// with nothing seen (#3021).
+    pub(crate) light: u64,
+    /// The revert dialog's pages, and how much of it has been shown.
+    pub(crate) pages: pages::Pages,
 }
 
 #[cfg(test)]
@@ -93,19 +112,19 @@ impl App {
         Instant::now()
     }
 
-    /// Dialog `req` is on screen: its guard starts now, unless it has
-    /// already been drawn.
-    pub(crate) fn drawing_confirm(&self, req: u64) {
-        if self.safety.drawn.get().is_none_or(|(id, _)| id != req) {
-            self.safety.drawn.set(Some((req, self.wall())));
+    /// `dialog` is on screen: its guard starts now, unless it has already
+    /// been drawn.
+    pub(crate) fn drawing(&self, dialog: Dialog) {
+        if self.safety.drawn.get().is_none_or(|(id, _)| id != dialog) {
+            self.safety.drawn.set(Some((dialog, self.wall())));
         }
     }
 
-    /// Whether dialog `req` was drawn too recently for a key to count,
-    /// or not drawn yet.
-    fn too_soon(&self, req: u64) -> bool {
+    /// Whether `dialog` was drawn too recently for a key to count, or not
+    /// drawn yet.
+    fn too_soon(&self, dialog: Dialog) -> bool {
         match self.safety.drawn.get() {
-            Some((id, at)) if id == req => {
+            Some((id, at)) if id == dialog => {
                 self.wall().saturating_duration_since(at) < CONFIRM_GUARD
             }
             _ => true,
@@ -133,9 +152,17 @@ impl SafetyState {
         }
     }
 
-    /// Ledger entries left by an earlier run.
+    /// Ledger entries left by an earlier run, for the notice the ledger
+    /// opens with. A one-shot `write` or `writem` is a run of its own
+    /// (#2979): its settled entries are listed and reverted as any other,
+    /// but raise no notice, so a script's writes don't greet every
+    /// session; one still sending, or whose answer never came, does.
     pub(crate) fn leftovers(&self) -> usize {
-        self.ledger.iter().filter(|e| e.run != self.run).count()
+        let settled_cli =
+            |e: &Entry| e.origin.front_end == FrontEnd::Cli && e.state == State::Applied;
+        (self.ledger.iter())
+            .filter(|e| e.run != self.run && !settled_cli(e))
+            .count()
     }
 }
 
@@ -154,6 +181,10 @@ pub(crate) enum ModalKey {
     Enter,
     /// Close, declining.
     Esc,
+    /// A revert dialog's next page.
+    PageDown,
+    /// A revert dialog's page before.
+    PageUp,
 }
 
 /// Labelled text fields.
@@ -252,7 +283,7 @@ pub(crate) enum Modal {
         opened: Instant,
     },
     /// How the writes went.
-    Result(Vec<(String, Outcome)>),
+    Result(Vec<Sent>),
     /// The ledger; `confirm` once R asks to revert everything.
     Ledger {
         /// A note at the top (entries from an earlier run, a revert).
@@ -376,11 +407,19 @@ impl App {
     }
 
     /// Quit, through the exit guard when the ledger holds changes or a
-    /// write session request is still out.
-    pub(super) fn request_quit(&mut self) {
+    /// write session request is still out. A confirmation on screen (one
+    /// opened between two Ctrl-Cs) is declined first, as Esc declines it;
+    /// a revert-all the exit guard started goes with it, and so does the
+    /// dialog, so the loop's end can't record it again. The guard opened
+    /// again starts afresh: no revert it started earlier quits any more.
+    pub(super) fn request_quit(&mut self, out: &mut Vec<Command>) {
+        if self.decline_shown(false, out) {
+            self.overlay = Overlay::None;
+        }
         let guarding =
             matches!(&self.overlay, Overlay::Safety(m) if matches!(**m, Modal::ExitGuard(_)));
         let open = !self.safety.ledger.is_empty() || self.safety.pending.is_some();
+        self.safety.quitting = false;
         if !open || guarding {
             self.quit = true;
         } else {
@@ -541,134 +580,21 @@ impl App {
                 error,
                 opened,
             } => self.confirm_key(key, req, change, (typed, error, opened), out),
-            Modal::Ledger { confirm, notice } => match key {
-                ModalKey::Char('R') if !self.safety.ledger.is_empty() => Some(Modal::Ledger {
-                    notice,
-                    confirm: true,
-                }),
-                ModalKey::Char('y') if confirm => self.revert(out),
-                ModalKey::Esc | ModalKey::Char('q') => None,
-                _ => Some(Modal::Ledger { notice, confirm }),
-            },
-            Modal::ExitGuard(error) => match key {
-                ModalKey::Char('r') if !matches!(self.link, Link::Up { .. }) => Some(
-                    Modal::ExitGuard(Some("Not connected: reverting needs the network.".into())),
-                ),
-                ModalKey::Char('r') => {
-                    self.safety.quitting = true;
-                    self.revert(out)
-                }
-                ModalKey::Char('k') => {
-                    out.push(Command::Safety(SafetyCommand::Keep));
-                    self.quit = true;
+            Modal::Ledger { confirm, notice } => self.ledger_key(key, (notice, confirm), out),
+            Modal::ExitGuard(error) => self.exit_guard_key(key, error, out),
+            other @ (Modal::Waiting { .. } | Modal::Result(_)) => match key {
+                // An answer no dialog waits for is dropped, so a revert the
+                // exit guard started no longer quits once closed (#2988).
+                ModalKey::Esc | ModalKey::Enter => {
+                    self.safety.quitting = false;
                     None
                 }
-                ModalKey::Esc | ModalKey::Char('c') => None,
-                _ => Some(Modal::ExitGuard(error)),
-            },
-            other @ (Modal::Waiting { .. } | Modal::Result(_)) => match key {
-                ModalKey::Esc | ModalKey::Enter => None,
                 _ => Some(other),
             },
         };
         if let Some(next) = next {
             self.overlay = modal(next);
         }
-    }
-
-    fn revert(&mut self, out: &mut Vec<Command>) -> Option<Modal> {
-        if !self.may_transmit() {
-            return None;
-        }
-        let req = self.safety_req();
-        self.safety.pending = Some(req);
-        out.push(Command::Safety(SafetyCommand::Revert { req }));
-        Some(Modal::Waiting {
-            req,
-            what: "Reverting, newest first...",
-        })
-    }
-
-    fn confirm_key(
-        &mut self,
-        key: ModalKey,
-        req: u64,
-        change: Change,
-        (mut typed, error, opened): (String, Option<String>, Instant),
-        out: &mut Vec<Command>,
-    ) -> Option<Modal> {
-        let fresh = self.too_soon(req);
-        let device = change.device();
-        use super::agents::AgentAnswer;
-        let confirmed = match (&change.gate(), key) {
-            (_, ModalKey::Esc) => {
-                if self.agent_answer(req, AgentAnswer::Declined) {
-                    return None;
-                }
-                declined(change, out);
-                self.flash("Declined: nothing was sent.", FLASH_FOR);
-                return None;
-            }
-            // Too soon after it was first drawn to have been read: every
-            // key but Esc is dropped, so nothing typed ahead counts.
-            _ if fresh => false,
-            (Gate::Allowed(Tier::T1), ModalKey::Enter) => true,
-            (Gate::Allowed(Tier::T2), ModalKey::Char('y')) => true,
-            (Gate::Allowed(Tier::T3), ModalKey::Char(ch)) if ch.is_ascii_digit() => {
-                typed.push(ch);
-                false
-            }
-            (Gate::Allowed(Tier::T3), ModalKey::Backspace) => {
-                typed.pop();
-                false
-            }
-            (Gate::Allowed(Tier::T3), ModalKey::Enter) => {
-                if typed == device.to_string() {
-                    true
-                } else {
-                    let error = format!("Type the device instance, {device}, to confirm.");
-                    return Some(Modal::Confirm {
-                        req,
-                        change,
-                        typed: String::new(),
-                        error: Some(error),
-                        opened,
-                    });
-                }
-            }
-            _ => false,
-        };
-        if !confirmed {
-            return Some(Modal::Confirm {
-                req,
-                change,
-                typed,
-                error,
-                opened,
-            });
-        }
-        if self.safety.armed.is_none() {
-            if self.agent_answer(req, AgentAnswer::NotArmed) {
-                return None;
-            }
-            self.flash(
-                "The write session has expired; nothing was sent.",
-                FLASH_FOR,
-            );
-            declined(change, out);
-            return None;
-        }
-        // An agent's write goes back to its session, which sends it.
-        if self.agent_answer(req, AgentAnswer::Confirmed) {
-            return None;
-        }
-        self.safety.pending = Some(req);
-        let (command, what) = match change {
-            Change::Write(preview) => (SafetyCommand::Execute { req, preview }, "Writing..."),
-            Change::Device(request) => (SafetyCommand::Manage { req, request }, "Sending..."),
-        };
-        out.push(Command::Safety(command));
-        Some(Modal::Waiting { req, what })
     }
 
     /// A write session report.
@@ -690,12 +616,23 @@ impl App {
                 workspace,
                 run,
                 ledger,
+                refused,
             } => {
                 self.safety.policy = Some(policy);
                 self.safety.workspace = workspace;
                 self.safety.run = run;
                 self.safety.ledger = ledger;
+                self.safety.light += 1;
                 let left = self.safety.leftovers();
+                // A ledger file that can't be used is shown at once: the
+                // ledger view says why, naming the file.
+                if refused.is_some() && self.overlay == Overlay::None {
+                    self.overlay = modal(Modal::Ledger {
+                        notice: None,
+                        confirm: false,
+                    });
+                }
+                self.safety.refused = refused;
                 if left > 0 && self.overlay == Overlay::None {
                     let notice = format!(
                         "{left} change(s) left by an earlier session are still recorded. Revert them (R) or check the devices."
@@ -739,27 +676,38 @@ impl App {
             SafetyEvent::Done { req, outcomes } => {
                 if waiting(self, req) {
                     self.overlay = modal(Modal::Result(outcomes));
-                } else if let Some((label, outcome)) = outcomes.first() {
+                } else if let Some(sent) = outcomes.first() {
                     // The view was closed: say how it went anyway.
-                    self.flash(format!("{label}: {}", outcome.describe()), FLASH_FOR);
+                    self.flash(format!("{}: {}", sent.label, sent.describe()), FLASH_FOR);
                 }
                 self.reread_object(out);
             }
-            SafetyEvent::Ledger(ledger) => self.safety.ledger = ledger,
-            SafetyEvent::Reverted { req, failed } => {
+            SafetyEvent::Ledger(ledger) => {
+                self.safety.ledger = ledger;
+                self.safety.light += 1;
+            }
+            SafetyEvent::Reverted { req, failed, left } => {
                 if !waiting(self, req) {
                     return;
                 }
                 self.reread_object(out);
-                if std::mem::take(&mut self.safety.quitting) {
+                // Each entry left on a line of its own, with why (#2988),
+                // and each the audit log doesn't hold (#2969), which the
+                // person hears of before the TUI quits.
+                let why: String = left
+                    .iter()
+                    .map(|sent| format!("\n{}: {}", sent.label, sent.describe()))
+                    .collect();
+                let recorded = left.iter().all(|sent| sent.audit.is_none());
+                if std::mem::take(&mut self.safety.quitting) && (failed > 0 || recorded) {
                     if failed == 0 {
                         self.quit = true;
                         return;
                     }
-                    let error = format!("{failed} change(s) could not be reverted.");
+                    let error = format!("{failed} change(s) could not be reverted.{why}");
                     self.overlay = modal(Modal::ExitGuard(Some(error)));
                 } else {
-                    let notice = format!("Reverted; {failed} change(s) left.");
+                    let notice = format!("Reverted; {failed} change(s) left.{why}");
                     self.overlay = modal(Modal::Ledger {
                         notice: Some(notice),
                         confirm: false,
@@ -785,15 +733,6 @@ impl App {
             });
         }
     }
-}
-
-/// Record a declined change, a device management request without its
-/// password: the password goes no further than the dialog.
-fn declined(mut change: Change, out: &mut Vec<Command>) {
-    if let Change::Device(request) = &mut change {
-        request.forget_password();
-    }
-    out.push(Command::Safety(SafetyCommand::Declined { change }));
 }
 
 /// The form's write, checked with the one-shot CLI's parsers.

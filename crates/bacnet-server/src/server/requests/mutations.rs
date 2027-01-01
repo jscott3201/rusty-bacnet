@@ -6,10 +6,12 @@ use crate::mutation::{
     MutationTarget, MutationTrust,
 };
 use crate::server::event_notifications::{commit_written_transition, committing};
+use crate::server::event_recipient_route::refused_added_recipients;
 use crate::server::event_send::Settle;
+use crate::server::sc_port_gate;
 use bacnet_device_core::cov::life_safety::LifeSafetyCovChange;
 use bacnet_device_core::write::{self, WpmOutcome};
-use bacnet_objects::staging::StagingWritePlan;
+use bacnet_objects::host::StagingWritePlan;
 use bacnet_services::cov::{SubscribeCOVPropertyRequest, SubscribeCOVRequest};
 use bacnet_services::cov_multiple::SubscribeCOVPropertyMultipleRequest;
 use bacnet_services::file::AtomicWriteFileRequest;
@@ -17,6 +19,7 @@ use bacnet_services::list_manipulation::ListElementRequest;
 use bacnet_services::write_property::WritePropertyRequest;
 
 mod object_lifecycle;
+mod sc_port_write;
 
 /// The pass of each Schedule among `written`, objects a request's write
 /// committed to under `db`, its guard ([`crate::schedule::reevaluate_written`]):
@@ -226,6 +229,17 @@ impl Request<'_> {
         bacnet_device_core::reply::error_apdu(self.req.invoke_id, self.req.service_choice, error)
     }
 
+    /// This requester, for a decision on a BACnet/SC port change.
+    fn sc_asker(&self) -> sc_port_gate::Asker<'_> {
+        sc_port_gate::Asker {
+            config: self.config,
+            source_mac: self.source_mac,
+            source_network: self.source_network,
+            provenance: &self.provenance,
+            invoke_id: self.req.invoke_id,
+        }
+    }
+
     fn simple_ack(&self) -> Apdu {
         Apdu::SimpleAck(SimpleAck {
             invoke_id: self.req.invoke_id,
@@ -252,14 +266,6 @@ impl Request<'_> {
         audit: &mut audit_reporter::WriteAudit<'_, T>,
     ) -> Apdu {
         let (db, cov_table) = (&services.db, &services.cov_table);
-        let MutationEffects {
-            settle,
-            coarse_cov_oids,
-            life_safety_cov_changes,
-            staging_plans,
-            command_runs,
-            ..
-        } = effects;
         if let Err(error) = self
             .authorize(|| {
                 WritePropertyRequest::decode(&self.req.service_request)
@@ -269,12 +275,26 @@ impl Request<'_> {
         {
             return self.error(&error);
         }
-        // A write the object saves first saves here, without the guard.
-        let staged = durable_writes::stage(
-            db,
-            durable_writes::DurableTarget::write_property(&self.req.service_request),
-        )
-        .await;
+        // A BACnet/SC port's settings, and its certificate Files, have a
+        // decision of their own (#2852). Two comparisons for every write;
+        // such a change is decided out of line, and the request's audit
+        // makes it under the guard.
+        if sc_port_gate::names_sc_target(&self.req.service_request) {
+            self.decide_sc_port(services, audit).await;
+        }
+        let MutationEffects {
+            settle,
+            coarse_cov_oids,
+            life_safety_cov_changes,
+            staging_plans,
+            command_runs,
+            ..
+        } = effects;
+        // A write the object saves first saves here, without the guard. One
+        // the server refuses on this link isn't saved at all (#3291).
+        let mut targets = durable_writes::DurableTarget::write_property(&self.req.service_request);
+        targets.retain(|target| !target.refused_on(&services.network));
+        let staged = durable_writes::stage(db, targets).await;
         let database = db;
         let (result, exact_changes, plans, schedule_cov) = {
             let mut db = db.write().await;
@@ -377,7 +397,16 @@ impl Request<'_> {
         // under the write lock (#2032). Attempts the objects save first are
         // staged here too, without the guard, once decided (#1321).
         let mut ahead = wpm_ahead::DecidedAhead::default();
-        let targets = ahead.targets(self, db).await;
+        let targets = ahead.targets(self, db, &services.network).await;
+        // The attempts that would change a BACnet/SC port are decided too,
+        // each on its own, on a server that holds one (#2852); the audit
+        // makes or refuses each under the guard.
+        if services.sc_ports.holds_ports() {
+            let limit = ahead.allowed_ahead(self);
+            let request = &self.req.service_request;
+            let decide = sc_port_gate::decide_attempts(services, self.sc_asker(), request, limit);
+            audit.sc_port_writes(decide.await);
+        }
         let staged = durable_writes::stage(db, targets).await;
         let database = db;
         let (outcome, exact_changes, plans, schedule_cov) = {
@@ -550,9 +579,10 @@ impl Request<'_> {
 
     pub(super) async fn atomic_write_file<T: TransportPort + 'static>(
         &self,
-        db: &Arc<RwLock<ObjectDatabase>>,
+        services: &RequestServices<T>,
         audit: &mut super::super::audit_reporter::WriteAudit<'_, T>,
     ) -> Apdu {
+        let db = &services.db;
         if let Err(error) = self
             .authorize(|| {
                 AtomicWriteFileRequest::decode(&self.req.service_request)
@@ -561,6 +591,12 @@ impl Request<'_> {
             .await
         {
             return self.error(&error);
+        }
+        // A certificate File of a BACnet/SC port has a decision of its
+        // own, made here with no guard held (#2852); the audit makes or
+        // refuses the write under it. Any other File pays this test.
+        if (services.sc_ports).names_certificate_file(&self.req.service_request) {
+            self.decide_sc_file(services, audit).await;
         }
         let mut db = db.write().await;
         BACnetServer::<T>::atomic_write_file_response(
@@ -603,18 +639,31 @@ impl Request<'_> {
         {
             return self.error(&error);
         }
-        // A list the object saves first saves here, without the guard.
-        let staged = durable_writes::stage(
-            db,
-            durable_writes::DurableTarget::list_element(&self.req.service_request, remove),
-        )
-        .await;
+        // An added Notification Class recipient that is a link address names
+        // no station on a router's application port: refuse it instead of
+        // every send to it (#3291). The list handler returns the refusal, so
+        // that a target it can't edit keeps its own error and the audit
+        // records the attempt.
+        let refused = if remove {
+            None
+        } else {
+            refused_added_recipients(&services.network, &self.req.service_request)
+        };
+        // A list the object saves first saves here, without the guard. A
+        // refused edit is not saved.
+        let targets = if refused.is_some() {
+            Vec::new()
+        } else {
+            durable_writes::DurableTarget::list_element(&self.req.service_request, remove)
+        };
+        let staged = durable_writes::stage(db, targets).await;
         let (result, written, schedule_cov) = {
             let mut db = db.write().await;
             let (result, written) = match handlers::handle_list_element_observed(
                 &mut db,
                 &self.req.service_request,
                 remove,
+                refused,
                 |db, request, current| audit.before_list(db, request, current),
             ) {
                 Ok(oid) => (Ok(()), Some(oid)),

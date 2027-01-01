@@ -13,6 +13,14 @@
 //! need no clock. Then it calculates; that needs the clock, and a Schedule
 //! out of service skips it.
 //!
+//! A calculation writes when the value changes, and, for a Schedule with
+//! Write_Every_Scheduled_Action TRUE (revision 24, #2853), whenever another
+//! time-value or Schedule_Default has come into effect since the last pass,
+//! the same value or not. The pass learns of a change of the Device's
+//! clock (a TimeSynchronization, a new zone) only by reading the clock:
+//! nothing runs it at the change, so an entry the change brings into effect
+//! is written at the next 60-second pass.
+//!
 //! After each write the pass tells the Schedule how every target took it, so
 //! a target that refuses the schedule's datatype faults it (Clause 12.24.13,
 //! #1086), as does a reference naming a missing object or property or an
@@ -125,9 +133,9 @@ pub(crate) fn schedule_instant(frame: ClockFrame) -> Option<(SpecificDate, Time)
 /// runtime say, ends them too. Outside a runtime it waits in its caller's
 /// task.
 pub async fn tick_schedules(db: &Arc<RwLock<ObjectDatabase>>) {
-    use crate::caller_waits::{HeldDatabase, for_caller, on_runtime};
+    use crate::host::caller_waits::{HeldDatabase, for_caller, on_runtime};
     let take = HeldDatabase::new(Arc::clone(db)).write_owned();
-    let make = |mut held: crate::caller_waits::HeldWrite| {
+    let make = |mut held: crate::host::caller_waits::HeldWrite| {
         let (database, db_w) = held.split();
         pass_all(database, db_w)
     };
@@ -207,7 +215,7 @@ pub(crate) async fn reevaluate_written(
 /// Retry, under `db_w`, the refused references that name objects just added
 /// to the database (#1440): each `(schedule, object)` pair is a Schedule
 /// that held a refusal naming the object when it was added
-/// (`ObjectDatabase::take_membership_work_internal`). The write each
+/// (`ObjectDatabase::take_membership_work`). The write each
 /// Schedule builds now ([`ScheduleRunner::retry_refusals_naming`]) goes to
 /// those references only, as a pass's retry would, and `commit` collects the
 /// objects it changed for COV.
@@ -239,7 +247,7 @@ pub(crate) fn retry_for_created(
 /// removed from the database owe their targets (#2256, #2264): each
 /// `(schedule, write)` pair is a relinquish the database queued as the
 /// object left
-/// (`ObjectDatabase::take_membership_work_internal`). They carry the origin
+/// (`ObjectDatabase::take_membership_work`). They carry the origin
 /// the Schedule's own writes did, the local Device with the Schedule as the
 /// initiating object, built without the Schedule in the database
 /// ([`removed_origin`]). A target that refuses one is logged as a pass's
@@ -266,7 +274,7 @@ pub(crate) fn relinquish_for_removed(
 /// [`StagingSource::take_owed_relinquishes`]), with the origin its own
 /// writes carry. Returns whether it owed any.
 ///
-/// [`StagingSource::take_owed_relinquishes`]: bacnet_objects::traits::StagingSource::take_owed_relinquishes
+/// [`StagingSource::take_owed_relinquishes`]: bacnet_objects::host::StagingSource::take_owed_relinquishes
 pub(crate) fn relinquish_owed_by_staging(
     db_w: &mut ObjectDatabase,
     commit: &mut BackgroundCommit,
@@ -373,7 +381,7 @@ fn evaluate(
                 debug!(
                     schedule = %oid,
                     refs = write.references.len(),
-                    "Schedule value changed, writing to controlled properties"
+                    "Schedule value changed or a new action began, writing to controlled properties"
                 );
             }
             writes.push((oid, write));
@@ -597,3 +605,7 @@ mod reference_reliability_tests;
 #[cfg(test)]
 #[path = "schedule_reference_retry_tests.rs"]
 mod reference_retry_tests;
+
+#[cfg(test)]
+#[path = "schedule_every_action_tests.rs"]
+mod every_action_tests;

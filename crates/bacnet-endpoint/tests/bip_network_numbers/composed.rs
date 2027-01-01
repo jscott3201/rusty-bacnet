@@ -14,7 +14,7 @@ async fn endpoint_number_bbmd_both_roles_progress_stop_and_drop() {
             let (observer, port) = observer();
             let bbmd = BipMode::Bbmd(bacnet_transport::bip::BbmdOptions::default());
             let builder = builder_on(port).share_wildcard_port(true);
-            let (mut endpoint, local) = start(builder.role(SessionRole::Both).mode(bbmd)).await?;
+            let (mut endpoint, local) = start(builder.mode(bbmd)).await?;
             let query_peer = udp().await;
             let responder_peer = udp().await;
             let requester_peer = udp().await;
@@ -37,7 +37,7 @@ async fn endpoint_number_bbmd_both_roles_progress_stop_and_drop() {
                 None,
             );
             tokio::pin!(request);
-            let wire = bounded(async {
+            let wire = bounded_for(STEP, async {
                 tokio::select! {
                     result = &mut request => {
                         panic!("request completed without peer ACK: {result:?}")
@@ -49,7 +49,7 @@ async fn endpoint_number_bbmd_both_roles_progress_stop_and_drop() {
             assert_eq!(wire.1, local);
             assert_eq!(wire.0[1], 0x0a);
             let npdu = &wire.0[4..];
-            // The session's client is the full client, which accepts a
+            // The node's client is the full client, which accepts a
             // segmented answer: the request's first octet carries that flag.
             assert_eq!(&npdu[..3], &[1, 4, 2]);
             assert_eq!(npdu[5], 12);
@@ -69,11 +69,11 @@ async fn endpoint_number_bbmd_both_roles_progress_stop_and_drop() {
             assert_eq!(response, frame(0x0a, &ack));
             ack[3] = outbound_id;
             send(&responder_peer, local, &frame(0x0a, &ack)).await;
-            let result = bounded(&mut request).await.unwrap();
+            let result = bounded_for(STEP, &mut request).await.unwrap();
             assert_eq!(result.property_value, [0x44, 0x42, 0x28, 0, 0]);
             assert_eq!(endpoint.active_leases(), 0);
             if !bare_drop {
-                bounded(endpoint.stop()).await.unwrap();
+                bounded_for(STEP, endpoint.stop()).await.unwrap();
             }
             drop(endpoint);
             // Remove the independent shared bind before the exclusive proof.

@@ -309,8 +309,14 @@ class AuditContractArtifactTests(unittest.TestCase):
 
         for name, positional, keyword_only in (
             ("add_device_binding", {"device_instance": "int", "address": "str"}, {}),
-            ("add_audit_reporter", {"instance": "int", "name": "str"}, {}),
-            ("configure_audit_recipient", {"recipient": "AuditRecipientInput"}, {}),
+            ("add_audit_reporter", {"instance": "int", "name": "str"}, {
+                "audit_level": "Literal['none', 'audit_config', 'audit_all'] | None",
+                "auditable_operations": "int | None", "issue_confirmed_notifications": "bool",
+            }),
+            ("configure_audit_recipient", {"recipient": "AuditRecipientInput"}, {
+                "audit_level": "Literal['default', 'none', 'audit_config', 'audit_all'] | None",
+                "auditable_operations": "int | None",
+            }),
             ("configure_audit_log_parent", {"instance": "int"}, {
                 "parent_device_instance": "int", "parent_audit_log_instance": "int",
             }),
@@ -319,10 +325,14 @@ class AuditContractArtifactTests(unittest.TestCase):
             with self.subTest(server_method=name):
                 parameters = list(inspect.signature(getattr(BACnetServer, name)).parameters.values())
                 self.assertEqual([p.name for p in parameters], ["self", *positional, *keyword_only])
-                optional = {"monitored_objects", "audit_priority_filter"}
+                optional = {
+                    "monitored_objects": None, "audit_priority_filter": None,
+                    "audit_level": None, "auditable_operations": None,
+                    "issue_confirmed_notifications": False,
+                }
                 for parameter in parameters[1:]:
-                    self.assertIs(parameter.default, None if parameter.name in optional
-                                  else inspect.Parameter.empty)
+                    self.assertIs(parameter.default,
+                                  optional.get(parameter.name, inspect.Parameter.empty))
                     self.assertEqual(parameter.kind, inspect.Parameter.KEYWORD_ONLY
                                      if parameter.name in keyword_only
                                      else inspect.Parameter.POSITIONAL_OR_KEYWORD)
@@ -341,7 +351,8 @@ class AuditContractArtifactTests(unittest.TestCase):
                 for argument, default in zip(method.args.kwonlyargs, method.args.kw_defaults):
                     if argument.arg in optional:
                         self.assertIsInstance(default, ast.Constant)
-                        self.assertEqual(ast.literal_eval(cast(ast.Constant, default)), None)
+                        self.assertIs(ast.literal_eval(cast(ast.Constant, default)),
+                                      optional[argument.arg])
                     else:
                         self.assertIsNone(default)
 
@@ -366,7 +377,7 @@ class AuditContractArtifactTests(unittest.TestCase):
                 self.assertEqual(annotation_text(method.returns), f"Awaitable[{return_type}]")
 
     def test_notification_validation_uses_documented_exception_classes(self) -> None:
-        client = BACnetClient()
+        client = BACnetClient.bip()
         method: Callable[[str, Any], Any] = client.confirmed_audit_notification_typed
 
         type_errors: list[Any] = [
@@ -466,7 +477,7 @@ class AuditContractArtifactTests(unittest.TestCase):
                 _unused = method(ADDRESS, request)
 
     def test_query_validation_accepts_both_choices_and_rejects_invalid_values(self) -> None:
-        client = BACnetClient()
+        client = BACnetClient.bip()
         method: Callable[[str, Any], Any] = client.audit_log_query_typed
 
         type_errors = [
@@ -582,7 +593,7 @@ class AuditContractArtifactTests(unittest.TestCase):
 
     def test_receiver_configuration_validation_preserves_registrations(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            server = BACnetServer(device_instance=503_513, interface="127.0.0.1", port=0)
+            server = BACnetServer.bip(device_instance=503_513, interface="127.0.0.1", port=0)
             configure = cast(Callable[..., None], server.configure_audit_notification_sink)
             pending = getattr(server, "_pending_registration_count")
             with self.assertRaisesRegex(ValueError, "no pending Audit Log"):
@@ -630,7 +641,7 @@ class AuditContractArtifactTests(unittest.TestCase):
         asyncio.run(self._exercise_static_receiver())
 
     def test_direct_binding_address_and_identity_validation(self) -> None:
-        server = BACnetServer(device_instance=8)
+        server = BACnetServer.bip(device_instance=8)
         add = cast(Callable[..., None], server.add_device_binding)
         for device, address in enumerate((
             "127.0.0.1:47808", "7f:00:00:01:ba:c0",
@@ -657,9 +668,9 @@ class AuditContractArtifactTests(unittest.TestCase):
         # Failed calls must not reserve the Device identifier.
         add(99, ADDRESS)
 
-    def test_device_recipient_provision_retry_copy_and_freeze(self) -> None:
+    def test_device_recipient_provision_retry_copy_and_hold(self) -> None:
         async def exercise() -> None:
-            server = BACnetServer(device_instance=8, interface="127.0.0.1", port=0)
+            server = BACnetServer.bip(device_instance=8, interface="127.0.0.1", port=0)
             server.add_audit_reporter(1, "Selected")
             server.configure_audit_reporters([{"instance": 1, 'audit_level': "none", 'auditable_operations': 0, 'issue_confirmed_notifications': False}])
             with self.assertRaisesRegex(ValueError, "configure_audit_recipient"):
@@ -690,13 +701,14 @@ class AuditContractArtifactTests(unittest.TestCase):
                                                "object_identifier": ObjectIdentifier(ObjectType.DEVICE, 9)})
             finally:
                 await server.stop()
-            with self.assertRaises(RuntimeError):
-                server.configure_audit_recipient(cast(Any, recipient))
+            # The recipient is the server's, not the run's (#2617): a stopped
+            # server takes another for its next start.
+            server.configure_audit_recipient(cast(Any, recipient))
         asyncio.run(bounded_reporter_test(exercise()))
 
     def test_device_recipient_address_is_copied_and_exposed_through_any_transport(self) -> None:
         async def exercise() -> None:
-            server = BACnetServer(device_instance=8, interface="127.0.0.1", port=0)
+            server = BACnetServer.bip(device_instance=8, interface="127.0.0.1", port=0)
             recipient: dict[str, Any] = {"kind": "address", "network_number": 0,
                                          "mac_address": bytes.fromhex("7f000001bac0")}
             server.configure_audit_recipient(cast(Any, recipient))
@@ -718,8 +730,8 @@ class AuditContractArtifactTests(unittest.TestCase):
         # server knows that number; a registered port publishes it at startup.
         async def exercise() -> None:
             with tempfile.TemporaryDirectory() as directory:
-                parent = BACnetServer(device_instance=9, interface="127.0.0.1", port=0,
-                                      broadcast_address="127.0.0.1")
+                parent = BACnetServer.bip(device_instance=9, interface="127.0.0.1", port=0,
+                                          broadcast_address="127.0.0.1")
                 parent.add_audit_log(7, "Receiver", str(Path(directory) / "parent"), buffer_size=10)
                 parent.configure_audit_notification_sink(7, policy="allow_all")
                 await parent.start()
@@ -729,8 +741,8 @@ class AuditContractArtifactTests(unittest.TestCase):
                     logger = socket.inet_aton(ip) + int(port).to_bytes(2, "big")
                     # The default broadcast address: an Address at the
                     # broadcast IP is refused, and the logger is on loopback.
-                    child = BACnetServer(device_instance=8, interface="127.0.0.1", port=0,
-                                         registered_network_port=2)
+                    child = BACnetServer.bip(device_instance=8, interface="127.0.0.1", port=0,
+                                             registered_network_port=2)
                     child.add_bip_network_port(2, "Port", ip_address="127.0.0.1", udp_port=0,
                                                network_number=7)
                     child.add_audit_reporter(0, "Selected")
@@ -754,8 +766,8 @@ class AuditContractArtifactTests(unittest.TestCase):
                                 ObjectIdentifier(ObjectType.DEVICE, 8), "successful_actions_only": 0},
                             "requested_count": 10,
                         })
-                        async with BACnetClient(interface="127.0.0.1", port=0,
-                                               broadcast_address="127.0.0.1", apdu_timeout_ms=2_000) as client:
+                        async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                                    broadcast_address="127.0.0.1", apdu_timeout_ms=2_000) as client:
                             await client.write_property(await child.local_address(),
                                                         ObjectIdentifier(ObjectType.ANALOG_VALUE, 1),
                                                         PropertyIdentifier.PRESENT_VALUE,
@@ -775,7 +787,7 @@ class AuditContractArtifactTests(unittest.TestCase):
 
     def test_reporter_strict_validation_is_atomic_and_set_is_replaceable(self) -> None:
         async def exercise() -> None:
-            server = BACnetServer(device_instance=8, interface="127.0.0.1", port=0)
+            server = BACnetServer.bip(device_instance=8, interface="127.0.0.1", port=0)
             server.configure_audit_recipient({"kind": "device", "object_identifier": ObjectIdentifier(ObjectType.DEVICE, 9)})
             configure = cast(Callable[..., None], server.configure_audit_reporters)
             settings = dict(audit_level="audit_all",
@@ -868,7 +880,7 @@ class AuditContractArtifactTests(unittest.TestCase):
 
         async def exercise(options: dict[str, Any], expected: list[Any] | None,
                            priority_bytes: bytes) -> None:
-            server = BACnetServer(device_instance=8, interface="127.0.0.1", port=0)
+            server = BACnetServer.bip(device_instance=8, interface="127.0.0.1", port=0)
             server.add_audit_reporter(1, "Selected")
             server.configure_audit_recipient({"kind": "device", "object_identifier": ObjectIdentifier(ObjectType.DEVICE, 9)})
             configure = cast(Callable[..., None], server.configure_audit_reporters)
@@ -920,7 +932,7 @@ class AuditContractArtifactTests(unittest.TestCase):
                 asyncio.run(bounded_reporter_test(exercise(options, expected, priority_bytes)))
 
     def test_a_repeated_reporter_is_refused_at_the_call(self) -> None:
-        server = BACnetServer(device_instance=8)
+        server = BACnetServer.bip(device_instance=8)
         server.add_audit_reporter(1, "Selected")
         settings = dict(audit_level="audit_all",
                         auditable_operations=2, issue_confirmed_notifications=False)
@@ -932,24 +944,25 @@ class AuditContractArtifactTests(unittest.TestCase):
         self.assertEqual(getattr(server, "_pending_registration_count")(), 1)
         configure([{"instance": 1, **{**settings, "audit_level": "none"}}])
 
-    def test_reporter_configuration_freezes_at_transfer_but_not_preparation_failure(self) -> None:
+    def test_reporter_configuration_is_held_while_a_start_holds_it(self) -> None:
         async def exercise() -> None:
-            # No live SC destination claim: missing local TLS files fail before transfer.
+            # No live SC destination claim: missing local TLS files fail the start, which gives the objects back.
             with tempfile.TemporaryDirectory() as directory:
                 missing = str(Path(directory) / "missing.pem")
-                server = BACnetServer(device_instance=8, transport="sc", sc_device_uuid=b"\x01" * 16,
-                                      sc_ca_cert=missing, sc_client_cert=missing, sc_client_key=missing)
+                server = BACnetServer.sc(device_instance=8, hub="wss://localhost:1",
+                                         vmac=b"\x02" * 6, device_uuid=b"\x01" * 16,
+                                         ca_cert=missing, client_cert=missing, client_key=missing)
                 server.add_audit_reporter(1, "Retryable")
                 server.configure_audit_recipient({"kind": "device", "object_identifier": ObjectIdentifier(ObjectType.DEVICE, 9)})
                 for level in ("audit_all", "none"):
                     server.configure_audit_reporters([{"instance": 1, 'audit_level': cast(Any, level), 'auditable_operations': 2, 'issue_confirmed_notifications': False, 'monitored_objects': [None], 'audit_priority_filter': 0}])
                     with self.assertRaisesRegex(RuntimeError, "TLS config error"):
-                        _unused = server.start()
+                        await server.start()
                     self.assertEqual(getattr(server, "_pending_registration_count")(), 1)
 
             for configure_before_start in (False, True):
                 with self.subTest(configure_before_start=configure_before_start):
-                    server = BACnetServer(device_instance=8, interface="127.0.0.1", port=0)
+                    server = BACnetServer.bip(device_instance=8, interface="127.0.0.1", port=0)
                     server.add_audit_reporter(2**22 - 2, "Frozen")
                     server.configure_audit_recipient({"kind": "device", "object_identifier": ObjectIdentifier(ObjectType.DEVICE, 0)})
                     def configure() -> None:
@@ -965,8 +978,13 @@ class AuditContractArtifactTests(unittest.TestCase):
                             configure()
                     finally:
                         await server.stop()
-                    with self.assertRaises(RuntimeError):
+                    # The run took the Reporter object; the configuration
+                    # opens again once it stops (#2617), for the Reporter
+                    # added again.
+                    with self.assertRaisesRegex(ValueError, "no pending Audit Reporter"):
                         configure()
+                    server.add_audit_reporter(2**22 - 2, "Frozen")
+                    configure()
         asyncio.run(bounded_reporter_test(exercise()))
 
     def test_reporter_loopback_production_filters_replacement_and_unresolved_recipient(self) -> None:
@@ -1020,13 +1038,13 @@ class AuditContractArtifactTests(unittest.TestCase):
                                  bound: bool, expected: int, *, filters: dict[str, Any] | None = None,
                                  priority: int | None = None, reporter_target: bool = False) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            parent = BACnetServer(device_instance=9, interface="127.0.0.1", port=0,
-                                  broadcast_address="127.0.0.1")
+            parent = BACnetServer.bip(device_instance=9, interface="127.0.0.1", port=0,
+                                      broadcast_address="127.0.0.1")
             storage = str(Path(directory) / "parent")
             parent.add_audit_log(7, "Receiver", storage, buffer_size=10)
             parent.configure_audit_notification_sink(7, policy="allow_all")
-            child = BACnetServer(device_instance=8, interface="127.0.0.1", port=0,
-                                 broadcast_address="127.0.0.1")
+            child = BACnetServer.bip(device_instance=8, interface="127.0.0.1", port=0,
+                                     broadcast_address="127.0.0.1")
             child.add_audit_reporter(0, "Selected")
             child.add_audit_reporter(1, "Unselected")
             child.add_analog_value(1, "Writable")
@@ -1069,8 +1087,8 @@ class AuditContractArtifactTests(unittest.TestCase):
                             ObjectIdentifier(ObjectType.DEVICE, 8), "successful_actions_only": 0},
                         "requested_count": 10,
                     })
-                    async with BACnetClient(interface="127.0.0.1", port=0,
-                                           broadcast_address="127.0.0.1", apdu_timeout_ms=2_000) as client:
+                    async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                                broadcast_address="127.0.0.1", apdu_timeout_ms=2_000) as client:
                         before = audit_snapshot(storage)
                         child_address = await child.local_address()
                         # Exercise repeated unresolved operations beyond the delivery permit count.
@@ -1118,7 +1136,7 @@ class AuditContractArtifactTests(unittest.TestCase):
                 await parent.stop()
 
     def test_direct_binding_rejects_incompatible_shapes_without_reserving_device(self) -> None:
-        server = BACnetServer(device_instance=8)
+        server = BACnetServer.bip(device_instance=8)
         for device, address in enumerate((
             "bip6:1234", "bip6:0x40ABCD", "0", "254", "mstp:7",
             "01:02", "01:02:03:04:05", "01:02:03:04:05:06:07",
@@ -1136,22 +1154,25 @@ class AuditContractArtifactTests(unittest.TestCase):
         async def exercise() -> None:
             with tempfile.TemporaryDirectory() as directory:
                 missing = str(Path(directory) / "missing.pem")
-                cases: list[tuple[dict[str, Any], str, type[Exception], str]] = [
-                    ({"transport": "ipv6", "ipv6_interface": "invalid"},
-                     "bip6:1234", RuntimeError, "invalid IPv6 interface"),
-                    ({"transport": "mstp"}, "mstp:7", ValueError, "serial_port is required"),
-                    ({"transport": "sc", "sc_device_uuid": b"\x01" * 16,
-                      "sc_ca_cert": missing, "sc_client_cert": missing, "sc_client_key": missing},
+                cases: list[tuple[BACnetServer, str, type[Exception], str]] = [
+                    # An address of the documentation range, which this host
+                    # doesn't have.
+                    (BACnetServer.ipv6(8, interface="2001:db8::1"),
+                     "bip6:1234", OSError, "2001:db8::1|[Aa]ddress"),
+                    (BACnetServer.mstp(8, serial_port=missing),
+                     "mstp:7", OSError, "Serial open failed"),
+                    (BACnetServer.sc(8, hub="wss://localhost:1", vmac=b"\x02" * 6,
+                                     device_uuid=b"\x01" * 16, ca_cert=missing,
+                                     client_cert=missing, client_key=missing),
                      "01:02:03:04:05:06", RuntimeError, "TLS config error"),
                 ]
-                for kwargs, address, startup_error, message in cases:
-                    with self.subTest(transport=kwargs["transport"]):
-                        server = BACnetServer(device_instance=8, **kwargs)
+                for server, address, startup_error, message in cases:
+                    with self.subTest(address=address):
                         # Both the transport's own syntax and a six-byte B/IP shape fail.
                         # Exceed core binding capacity with rejected calls: if retained,
                         # startup would fail capacity validation instead of local setup.
                         for device in range(4097):
-                            with self.assertRaisesRegex(ValueError, "require BACnetServer transport='bip'"):
+                            with self.assertRaisesRegex(ValueError, "^device bindings need a B/IP"):
                                 server.add_device_binding(device, address if device % 2 else ADDRESS)
                         # Deliberately invalid setup stops before sockets, TLS dialing or serial I/O.
                         with self.assertRaisesRegex(startup_error, message):
@@ -1161,7 +1182,7 @@ class AuditContractArtifactTests(unittest.TestCase):
 
     def test_parent_validation_preserves_pending_identity_and_configuration(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            server = BACnetServer(device_instance=8, interface="127.0.0.1", port=0)
+            server = BACnetServer.bip(device_instance=8, interface="127.0.0.1", port=0)
             configure = cast(Callable[..., None], server.configure_audit_log_parent)
             parent = {"parent_device_instance": 9, "parent_audit_log_instance": 7}
             with self.assertRaisesRegex(ValueError, "no pending Audit Log"):
@@ -1215,7 +1236,7 @@ class AuditContractArtifactTests(unittest.TestCase):
 
     def test_a_repeated_audit_log_is_refused_at_the_call(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            server = BACnetServer(device_instance=8)
+            server = BACnetServer.bip(device_instance=8)
             server.add_audit_log(1, "Child", str(Path(directory) / "child"))
             server.configure_audit_log_parent(1, parent_device_instance=9, parent_audit_log_instance=7)
             with self.assertRaisesRegex(ValueError, "duplicate object identifier"):
@@ -1223,10 +1244,10 @@ class AuditContractArtifactTests(unittest.TestCase):
             self.assertEqual(getattr(server, "_pending_registration_count")(), 1)
             server.configure_audit_log_parent(1, parent_device_instance=10, parent_audit_log_instance=2)
 
-    def test_forwarding_configuration_freezes_at_start_ownership_transfer(self) -> None:
+    def test_forwarding_configuration_is_held_while_a_start_holds_it(self) -> None:
         async def exercise() -> None:
             with tempfile.TemporaryDirectory() as directory:
-                server = BACnetServer(device_instance=8, interface="127.0.0.1", port=0)
+                server = BACnetServer.bip(device_instance=8, interface="127.0.0.1", port=0)
                 server.add_audit_log(1, "Child", str(Path(directory) / "child"))
 
                 def rejected() -> None:
@@ -1248,12 +1269,19 @@ class AuditContractArtifactTests(unittest.TestCase):
                     rejected()
                 finally:
                     await server.stop()
-                rejected()  # Static settings do not become mutable after stop.
+                # The configuration is the server's, not the run's (#2617):
+                # after stop it changes again, for the next start; the run
+                # took the Audit Log, so it is added again first.
+                server.add_device_binding(9, ADDRESS)
+                server.add_audit_log(1, "Child", str(Path(directory) / "child"))
+                server.configure_audit_log_parent(
+                    1, parent_device_instance=9, parent_audit_log_instance=7,
+                )
 
         asyncio.run(exercise())
 
     def test_direct_binding_capacity_rejected_before_registration_transfer(self) -> None:
-        server = BACnetServer(device_instance=8)
+        server = BACnetServer.bip(device_instance=8)
         server.add_analog_value(1, "Preserved")
         for device in range(4097):
             server.add_device_binding(device, ADDRESS)
@@ -1270,7 +1298,7 @@ class AuditContractArtifactTests(unittest.TestCase):
     async def _exercise_parent_forwarding(self, hex_address: bool) -> None:
         with tempfile.TemporaryDirectory() as directory:
             def logger(device: int, instance: int, name: str) -> BACnetServer:
-                server = BACnetServer(
+                server = BACnetServer.bip(
                     device_instance=device, interface="127.0.0.1", port=0,
                     broadcast_address="127.0.0.1",
                 )
@@ -1306,7 +1334,7 @@ class AuditContractArtifactTests(unittest.TestCase):
                         (PropertyIdentifier.RELIABILITY, 0),  # NO_FAULT_DETECTED
                     ):
                         self.assertEqual((await child.read_property(oid, property_id)).value, expected)
-                    async with BACnetClient(
+                    async with BACnetClient.bip(
                         interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
                         apdu_timeout_ms=2_000,
                     ) as client:
@@ -1360,7 +1388,7 @@ class AuditContractArtifactTests(unittest.TestCase):
                             ObjectIdentifier(ObjectType.AUDIT_LOG, instance), PropertyIdentifier.MEMBER_OF,
                         )
                     self.assertEqual(raised.exception.error_code, ErrorCode.UNKNOWN_PROPERTY.to_raw())
-                    async with BACnetClient(
+                    async with BACnetClient.bip(
                         interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
                     ) as client:
                         ack = await client.audit_log_query_typed(await reopened.local_address(), {
@@ -1378,7 +1406,7 @@ class AuditContractArtifactTests(unittest.TestCase):
             storage = str(Path(directory) / "receiver")
 
             def receiver() -> BACnetServer:
-                server = BACnetServer(
+                server = BACnetServer.bip(
                     device_instance=503_512,
                     interface="127.0.0.1",
                     port=0,
@@ -1399,7 +1427,7 @@ class AuditContractArtifactTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     server.configure_audit_notification_sink(2, policy="deny_all")
                 address = await server.local_address()
-                async with BACnetClient(
+                async with BACnetClient.bip(
                     interface="127.0.0.1", port=0,
                     broadcast_address="127.0.0.1", apdu_timeout_ms=2_000,
                 ) as client:
@@ -1475,7 +1503,7 @@ class AuditContractArtifactTests(unittest.TestCase):
             reopened = receiver()
             await reopened.start()
             try:
-                async with BACnetClient(
+                async with BACnetClient.bip(
                     interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
                 ) as client:
                     ack = await client.audit_log_query_typed(await reopened.local_address(), query)
@@ -1507,7 +1535,7 @@ class AuditContractArtifactTests(unittest.TestCase):
             storage = str(Path(directory) / "wire")
 
             def receiver(policy: Literal["allow_all", "deny_all"]) -> BACnetServer:
-                server = BACnetServer(
+                server = BACnetServer.bip(
                     device_instance=503_514, interface="127.0.0.1", port=0,
                     broadcast_address="127.0.0.1",
                 )
@@ -1547,7 +1575,7 @@ class AuditContractArtifactTests(unittest.TestCase):
                 await silence(reopened, confirmed)
                 await silence(reopened, unconfirmed)
                 self.assertEqual(audit_snapshot(storage), before)
-                async with BACnetClient(
+                async with BACnetClient.bip(
                     interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
                 ) as client:
                     query = cast("AuditLogQueryRequestInput", target_query())
@@ -1560,7 +1588,7 @@ class AuditContractArtifactTests(unittest.TestCase):
 
     async def _exercise_live_server(self, policy: Literal["deny_all"] | None = None) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            server = BACnetServer(
+            server = BACnetServer.bip(
                 device_instance=503_511,
                 device_name="Typed Audit Artifact Test",
                 interface="127.0.0.1",
@@ -1579,7 +1607,7 @@ class AuditContractArtifactTests(unittest.TestCase):
             await server.start()
             try:
                 address = await server.local_address()
-                async with BACnetClient(
+                async with BACnetClient.bip(
                     interface="127.0.0.1",
                     port=0,
                     broadcast_address="127.0.0.1",
@@ -1806,12 +1834,12 @@ class AuditContractArtifactTests(unittest.TestCase):
 
     async def _present_empty_audit_values(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            server = BACnetServer(853, interface="127.0.0.1", port=0)
+            server = BACnetServer.bip(853, interface="127.0.0.1", port=0)
             server.add_audit_log(1, "empty-values", str(Path(directory) / "audit"), buffer_size=10)
             server.configure_audit_notification_sink(1, policy="allow_all")
             try:
                 await server.start()
-                async with BACnetClient(interface="127.0.0.1", port=0) as client:
+                async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                     address = await server.local_address()
                     # Empty bytes, absence, and encoded NULL retain separate meanings.
                     for target, current in ((None, None), (b"", None), (None, b""), (b"", b""), (b"\x00", b"")):
@@ -1843,13 +1871,13 @@ class WriteGroupAuditTests(unittest.TestCase):
 
     async def _exercise(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            parent = BACnetServer(device_instance=9, interface="127.0.0.1", port=0,
-                                  broadcast_address="127.0.0.1")
+            parent = BACnetServer.bip(device_instance=9, interface="127.0.0.1", port=0,
+                                      broadcast_address="127.0.0.1")
             storage = str(Path(directory) / "parent")
             parent.add_audit_log(7, "Receiver", storage, buffer_size=10)
             parent.configure_audit_notification_sink(7, policy="allow_all")
-            child = BACnetServer(device_instance=8, interface="127.0.0.1", port=0,
-                                 broadcast_address="127.0.0.1")
+            child = BACnetServer.bip(device_instance=8, interface="127.0.0.1", port=0,
+                                     broadcast_address="127.0.0.1")
             child.add_audit_reporter(0, "Selected")
             child.add_channel(1, "CH-1", 11, control_groups=[27])
             await parent.start()
@@ -1868,9 +1896,9 @@ class WriteGroupAuditTests(unittest.TestCase):
                             ObjectIdentifier(ObjectType.DEVICE, 8), "successful_actions_only": 0},
                         "requested_count": 10,
                     })
-                    async with BACnetClient(interface="127.0.0.1", port=0,
-                                           broadcast_address="127.0.0.1",
-                                           apdu_timeout_ms=2_000) as client:
+                    async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                                broadcast_address="127.0.0.1",
+                                                apdu_timeout_ms=2_000) as client:
                         await client.write_group(
                             await child.local_address(), 27, 12,
                             [(11, 9, PropertyValue.real(5.0))],

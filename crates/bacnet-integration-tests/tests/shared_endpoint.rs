@@ -7,12 +7,14 @@ mod guide;
 mod interactive;
 #[path = "support/guide_retirement.rs"]
 mod retirement;
+use bacnet_test_support::bounded_for;
 use guide::{Process, WAIT};
 use interactive::Interactive;
 use std::ffi::OsStr;
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::path::{Path, PathBuf};
-use tokio::time::timeout;
+use std::time::Duration;
+use tokio::sync::watch;
 
 fn select_binary(external: Option<&OsStr>) -> Result<PathBuf, String> {
     let requested =
@@ -39,13 +41,15 @@ fn binary() -> PathBuf {
 }
 
 async fn ready(child: &Interactive) -> SocketAddrV4 {
-    let mut stdout = child.stdout();
-    let observed = timeout(
+    ready_on(child.stdout()).await
+}
+
+async fn ready_on(mut stdout: watch::Receiver<Vec<u8>>) -> SocketAddrV4 {
+    let observed = bounded_for(
         WAIT,
         stdout.wait_for(|bytes| bytes.ends_with(b"Press Enter to stop (or send EOF).\n")),
     )
     .await
-    .expect("guide must report readiness")
     .expect("guide stdout must stay open")
     .clone();
     let text = std::str::from_utf8(&observed).unwrap();
@@ -122,7 +126,7 @@ async fn simultaneous_owners_get_distinct_ports_and_eof_also_stops_them() {
     let second = Interactive::start(&binary(), &[]).unwrap();
     let second_address = ready(&second).await;
     assert_ne!(first_address, second_address);
-    // No explicit input: finish closes the owned input sender, supplying EOF.
+    // No explicit input: finish sends an empty one, so the child reads EOF.
     let (first_output, second_output) = tokio::join!(first.finish(), second.finish());
     for (output, address) in [
         (first_output, first_address),
@@ -203,6 +207,31 @@ async fn dropped_cancelled_and_panicking_callers_reap_the_started_owner_and_rele
         assert!(completion.output.stderr.is_empty(), "{completion:?}");
         assert_rebind(address);
     }
+}
+
+/// An owner going away drops the input's sender and asks for the kill, and
+/// the helper may see the first well before the second (#3328). An owner going
+/// away never ends the child's input (only `send_input` and `finish` do), so
+/// the child is still there to be killed.
+#[tokio::test]
+async fn an_input_dropped_before_the_kill_does_not_let_the_child_stop_by_itself() {
+    let (mut child, stdout) = Process::start(&binary(), &[], true).unwrap();
+    let address = ready_on(stdout).await;
+    let mut retired = child.retirement();
+    drop(child.input.take());
+    // At the end of its input the child stops within milliseconds.
+    let stopped = tokio::time::timeout(
+        Duration::from_millis(500),
+        retired.wait_for(Option::is_some),
+    )
+    .await
+    .is_ok();
+    assert!(!stopped, "the child stopped before its owner went away");
+    drop(child);
+    let completion = guide::retired(&mut retired).await;
+    assert!(completion.cancelled);
+    assert!(!completion.output.status.success(), "{completion:?}");
+    assert_rebind(address);
 }
 
 #[test]

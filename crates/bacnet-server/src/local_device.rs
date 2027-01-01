@@ -1,4 +1,5 @@
 //! Startup identity resolution and the frozen announcement target.
+use bacnet_objects::host::{HostedDatabase, ScPortPublication};
 use bacnet_objects::{DeviceIdentity, database::ObjectDatabase};
 use bacnet_types::{data_link::DataLink, error::Error, primitives::ObjectIdentifier};
 
@@ -45,25 +46,29 @@ pub(crate) fn prepare_database(
     }
 }
 
-/// Refuse a claimed Protocol_Revision a device on these links can't make
-/// yet: past [`ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT`](bacnet_types::protocol_revision::ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT) on BACnet/SC, whose
-/// Network Port object lacks what revision 24 asks of one (#2852). A link
-/// is known only at start, so the check is here and not on the identity.
-///
-/// `link` is the transport's own, and `attached` each link of the router
-/// ports a router's application port stands on
-/// ([`TransportPort::attached_data_links`](bacnet_transport::port::TransportPort::attached_data_links)),
-/// so a device hosted on a router with a BACnet/SC port is held to that
-/// port's limit too.
-pub(crate) fn check_claim_on_links(
+/// Refuse an identity, or a database `db`, whose BACnet/SC ports don't fit
+/// the links it starts on (#2852): on a BACnet/SC link of its own (`link`),
+/// each must carry its VMAC, `local_mac`, when that is given; beside one a
+/// router's application port stands on (`attached`), whose VMAC is the
+/// router's, and on a running link given no `local_mac`, only a port
+/// declared VIRTUAL with a six-octet MAC is refused. The database's Network
+/// Port objects are held to the same rule as the identity's entries, so a
+/// database the application built is checked as the stock one is, and one
+/// holding a BACnet/SC port needs the identity's Device_UUID on any link.
+pub(crate) fn check_sc_ports_on_links(
     identity: &DeviceIdentity,
+    db: &ObjectDatabase,
     link: Option<DataLink>,
     attached: &[DataLink],
+    local_mac: Option<&[u8]>,
 ) -> Result<(), Error> {
-    for link in link.into_iter().chain(attached.iter().copied()) {
-        identity.protocol_revision().check_data_link(link)?;
+    let own = link == Some(DataLink::Sc);
+    let beside = own || attached.contains(&DataLink::Sc);
+    let vmac = local_mac.filter(|_| own);
+    if beside {
+        bacnet_objects::device_identity::check_sc_link_ports(identity.network_ports(), vmac)?;
     }
-    Ok(())
+    db.check_sc_ports(beside, vmac, identity.device_uuid())
 }
 
 /// Check the global selected Device once before I/O; do not change
@@ -101,7 +106,7 @@ pub(crate) fn initiating_device(identity: &DeviceIdentity) -> ObjectIdentifier {
 /// de-duplication and live Device list, in this crate and below it, even once
 /// the application adds a lower-instance Device (#2227).
 pub(crate) fn bind_database(db: &mut ObjectDatabase, identity: &DeviceIdentity) {
-    db.bind_local_device_internal(Some(initiating_device(identity)));
+    db.bind_local_device(Some(initiating_device(identity)));
 }
 
 /// Device `instance`, named after it, for a test to add below the identity's

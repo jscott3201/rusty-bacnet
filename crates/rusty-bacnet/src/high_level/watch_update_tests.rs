@@ -1,13 +1,13 @@
 //! A watch's states and reasons as Python reads them (#2561): every
 //! `State` by its name, and every `Why` as a `WatchReason`, its kind, the
 //! fields that kind carries and its line of text, an address it names
-//! shown in the link's form.
+//! shown in the link's form; and a restart of the device (#3233).
 
 use bacnet_ops::DeviceAddress;
 use bacnet_ops::target::AddressStyle;
-use bacnet_ops::watch::{State, Why};
+use bacnet_ops::watch::{Binding, State, ToldBy, Why};
 
-use super::{PyWatchReason, state_name};
+use super::{PyWatchReason, state_name, told_by_name};
 
 /// A reason's kind, error, `to`, `watched`, `found`, `sender` and text.
 type Fields = (
@@ -59,7 +59,7 @@ fn every_reason_is_decoded_with_what_its_kind_carries() {
     let error = "BACnet reject: unrecognized-service".to_owned();
     let mstp = DeviceAddress::local(&[9]).unwrap();
     let bip = DeviceAddress::local(&[192, 168, 1, 20, 0xBA, 0xC0]).unwrap();
-    let cases: [(Why, AddressStyle, Fields); 10] = [
+    let cases: [(Why, AddressStyle, Fields); 12] = [
         (
             Why::Refused(error.clone()),
             AddressStyle::Bip,
@@ -84,6 +84,19 @@ fn every_reason_is_decoded_with_what_its_kind_carries() {
                 None,
                 None,
                 "the device didn't answer the read or the subscription: timeout".into(),
+            ),
+        ),
+        (
+            Why::Unanswered,
+            AddressStyle::Bip,
+            (
+                "unanswered",
+                None,
+                None,
+                None,
+                None,
+                None,
+                "the device answers, but not for this point".into(),
             ),
         ),
         (
@@ -167,7 +180,7 @@ fn every_reason_is_decoded_with_what_its_kind_carries() {
         (
             Why::Replaced {
                 watched: 1234,
-                found: 1235,
+                found: Some(1235),
             },
             AddressStyle::Bip,
             (
@@ -178,6 +191,25 @@ fn every_reason_is_decoded_with_what_its_kind_carries() {
                 Some(1235),
                 None,
                 format!("device 1235 answers at {at} now, not device 1234"),
+            ),
+        ),
+        (
+            Why::Replaced {
+                watched: 1234,
+                found: None,
+            },
+            AddressStyle::Bip,
+            (
+                "replaced",
+                None,
+                None,
+                Some(1234),
+                None,
+                None,
+                format!(
+                    "another device answers at {at} now, not device 1234; it doesn't say which \
+                     it is"
+                ),
             ),
         ),
         (
@@ -197,11 +229,37 @@ fn every_reason_is_decoded_with_what_its_kind_carries() {
             ),
         ),
     ];
+    let alone = Binding::At(DeviceAddress::local(&[9]).unwrap());
     for (why, style, expected) in cases {
         assert_eq!(
-            fields(PyWatchReason::new(&why, at, style)),
+            fields(PyWatchReason::new(&why, &alone, at, style)),
             expected,
             "{why:?}"
         );
     }
+    // What a device leaves open depends on what the point names.
+    let exactly = Binding::Exactly {
+        address: alone.address().unwrap().clone(),
+        instance: 1234,
+    };
+    let follows = Binding::Follows {
+        instance: 1234,
+        network: None,
+    };
+    for (device, says) in [
+        (follows, "doesn't name itself when asked"),
+        (exactly, "didn't say whether it is device 1234"),
+    ] {
+        let why = PyWatchReason::new(&Why::Unconfirmed, &device, at, AddressStyle::Bip);
+        assert_eq!(why.kind, "unconfirmed");
+        assert!(why.text.starts_with(&format!("the device at {at} {says}")));
+    }
+}
+
+#[test]
+fn what_told_of_a_restart_has_a_name() {
+    assert_eq!(told_by_name(ToldBy::Poll), "poll");
+    assert_eq!(told_by_name(ToldBy::IAm), "i-am");
+    let notified = told_by_name(ToldBy::RestartNotification);
+    assert_eq!(notified, "restart-notification");
 }

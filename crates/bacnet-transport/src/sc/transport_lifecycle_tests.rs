@@ -13,6 +13,7 @@
 //! runner's speed and the expected 200 ms connect timeouts take no real time.
 
 use super::*;
+use bacnet_test_support::wait_until_for;
 use bacnet_types::error::Error;
 
 async fn hub_accept(ws_hub: &LoopbackWebSocket, hub_vmac: Vmac) {
@@ -38,37 +39,44 @@ async fn hub_accept(ws_hub: &LoopbackWebSocket, hub_vmac: Vmac) {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &accept);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 }
 
-async fn wait_for_connection_state(
+/// Wait until the connection is in `expected`, failing with `what` once
+/// `within` of the paused clock has passed. Each caller's bound is its own:
+/// a heartbeat test checks before the next interval could end the link.
+#[track_caller]
+fn wait_for_connection_state(
     conn: &Arc<Mutex<ScConnection>>,
     expected: ScConnectionState,
-    timeout: Duration,
-) -> bool {
-    let deadline = tokio::time::Instant::now() + timeout;
-    while tokio::time::Instant::now() < deadline {
-        if conn.lock().await.state == expected {
-            return true;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    false
+    within: Duration,
+    what: &str,
+) -> impl Future<Output = ()> {
+    wait_until_for(within, what, async move || {
+        conn.lock().await.state == expected
+    })
 }
 
-async fn wait_for_hub_vmac(conn: &Arc<Mutex<ScConnection>>, expected: Vmac, timeout: Duration) {
-    let deadline = tokio::time::Instant::now() + timeout;
-    while tokio::time::Instant::now() < deadline {
-        if conn.lock().await.hub_vmac == Some(expected) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    panic!(
-        "timed out waiting for hub VMAC {:02x?}, last state: {:?}",
-        expected,
-        conn.lock().await.hub_vmac
-    );
+/// Wait until the connection names `expected` as its hub, for at most
+/// `within` of the paused clock.
+#[track_caller]
+fn wait_for_hub_vmac(
+    conn: &Arc<Mutex<ScConnection>>,
+    expected: Vmac,
+    within: Duration,
+) -> impl Future<Output = ()> {
+    let what = format!("hub VMAC {expected:02x?}");
+    wait_until_for(within, what, async move || {
+        conn.lock().await.hub_vmac == Some(expected)
+    })
+}
+
+/// A start whose connect failed keeps no connection, and its state reads
+/// as before it (#3027).
+fn assert_kept_nothing(transport: &ScTransport<LoopbackWebSocket>) {
+    assert!(transport.connection().is_none(), "the failed start kept it");
+    let state = *transport.connection_state_changes().borrow();
+    assert_eq!(state, ScConnectionState::Disconnected);
 }
 
 #[tokio::test(start_paused = true)]
@@ -83,10 +91,7 @@ async fn sc_connect_timeout() {
     assert!(
         matches!(result, Err(Error::Timeout(duration)) if duration == Duration::from_millis(200))
     );
-    let conn = transport.connection().unwrap();
-    let c = conn.lock().await;
-    assert_eq!(c.state, ScConnectionState::Disconnected);
-    assert_eq!(c.pending_connect_message_id, None);
+    assert_kept_nothing(&transport);
 }
 
 #[tokio::test(start_paused = true)]
@@ -118,7 +123,7 @@ async fn sc_connect_rejects_mismatched_accept_message_id() {
         };
         let mut buf = BytesMut::new();
         encode_sc_message(&mut buf, &accept);
-        ws_server.send(&buf).await.unwrap();
+        ws_server.send(buf.freeze()).await.unwrap();
     });
 
     let result = transport.start().await;
@@ -134,15 +139,12 @@ async fn sc_connect_rejects_mismatched_accept_message_id() {
         "Expected Connect-Accept mismatch error, got: {}",
         err_msg
     );
-    let conn = transport.connection().unwrap();
-    let c = conn.lock().await;
-    assert_eq!(c.state, ScConnectionState::Disconnected);
-    assert_eq!(c.pending_connect_message_id, None);
+    assert_kept_nothing(&transport);
     hub_task.await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
-async fn sc_connect_decode_error_clears_pending_request() {
+async fn sc_connect_decode_error_keeps_no_connection() {
     let (ws_client, ws_server) = LoopbackWebSocket::pair();
     let vmac = [0x01; 6];
     let mut transport = ScTransport::new(ws_client, vmac)
@@ -155,7 +157,12 @@ async fn sc_connect_decode_error_clears_pending_request() {
         assert_eq!(req.function, ScFunction::ConnectRequest);
 
         ws_server
-            .send(&[ScFunction::ConnectAccept.to_raw(), 0xff, 0x00, 0x01])
+            .send(Bytes::copy_from_slice(&[
+                ScFunction::ConnectAccept.to_raw(),
+                0xff,
+                0x00,
+                0x01,
+            ]))
             .await
             .unwrap();
     });
@@ -167,15 +174,12 @@ async fn sc_connect_decode_error_clears_pending_request() {
         err_msg.contains("reserved BACnet/SC control bits"),
         "Expected decode error, got: {err_msg}"
     );
-    let conn = transport.connection().unwrap();
-    let c = conn.lock().await;
-    assert_eq!(c.state, ScConnectionState::Disconnected);
-    assert_eq!(c.pending_connect_message_id, None);
+    assert_kept_nothing(&transport);
     hub_task.await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
-async fn sc_connect_send_error_clears_pending_request() {
+async fn sc_connect_send_error_keeps_no_connection() {
     let (ws_client, ws_server) = LoopbackWebSocket::pair();
     drop(ws_server);
     let vmac = [0x01; 6];
@@ -190,14 +194,11 @@ async fn sc_connect_send_error_clears_pending_request() {
         err_msg.contains("loopback ws send failed"),
         "Expected send error, got: {err_msg}"
     );
-    let conn = transport.connection().unwrap();
-    let c = conn.lock().await;
-    assert_eq!(c.state, ScConnectionState::Disconnected);
-    assert_eq!(c.pending_connect_message_id, None);
+    assert_kept_nothing(&transport);
 }
 
 #[tokio::test(start_paused = true)]
-async fn sc_connect_recv_error_clears_pending_request() {
+async fn sc_connect_recv_error_keeps_no_connection() {
     let (ws_client, ws_server) = LoopbackWebSocket::pair();
     let vmac = [0x01; 6];
     let mut transport = ScTransport::new(ws_client, vmac)
@@ -217,10 +218,7 @@ async fn sc_connect_recv_error_clears_pending_request() {
         err_msg.contains("loopback ws channel closed"),
         "Expected recv error, got: {err_msg}"
     );
-    let conn = transport.connection().unwrap();
-    let c = conn.lock().await;
-    assert_eq!(c.state, ScConnectionState::Disconnected);
-    assert_eq!(c.pending_connect_message_id, None);
+    assert_kept_nothing(&transport);
     hub_task.await.unwrap();
 }
 
@@ -267,7 +265,7 @@ async fn sc_heartbeat_sent_periodically() {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &ack);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 
     transport.stop().await.unwrap();
 }
@@ -309,20 +307,18 @@ async fn sc_heartbeat_ack_requires_matching_message_id() {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &ack);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 
     // An ignored ack leaves the link idle since start, so it drops on the
     // first tick past the 300 ms timeout, 300 ms after this heartbeat. An
     // accepted ack would hold it up one more 100 ms interval: check halfway.
-    assert!(
-        wait_for_connection_state(
-            &conn,
-            ScConnectionState::Disconnected,
-            Duration::from_millis(350)
-        )
-        .await,
-        "a mismatched Heartbeat-ACK must not count as activity"
-    );
+    wait_for_connection_state(
+        &conn,
+        ScConnectionState::Disconnected,
+        Duration::from_millis(350),
+        "the drop a mismatched Heartbeat-ACK must not hold off",
+    )
+    .await;
     transport.stop().await.unwrap();
 }
 
@@ -363,20 +359,18 @@ async fn sc_heartbeat_ack_rejects_vmac_fields() {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &ack);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 
     // An ignored ack leaves the link idle since start, so it drops on the
     // first tick past the 300 ms timeout, 300 ms after this heartbeat. An
     // accepted ack would hold it up one more 100 ms interval: check halfway.
-    assert!(
-        wait_for_connection_state(
-            &conn,
-            ScConnectionState::Disconnected,
-            Duration::from_millis(350)
-        )
-        .await,
-        "a Heartbeat-ACK carrying VMACs must not count as activity"
-    );
+    wait_for_connection_state(
+        &conn,
+        ScConnectionState::Disconnected,
+        Duration::from_millis(350),
+        "the drop a Heartbeat-ACK carrying VMACs must not hold off",
+    )
+    .await;
     transport.stop().await.unwrap();
 }
 
@@ -410,7 +404,7 @@ async fn sc_inbound_bvlc_activity_defers_client_heartbeat() {
     };
     let mut hb_buf = BytesMut::new();
     encode_sc_message(&mut hb_buf, &hb);
-    ws_hub.send(&hb_buf).await.unwrap();
+    ws_hub.send(hb_buf.freeze()).await.unwrap();
 
     let data = tokio::time::timeout(Duration::from_millis(100), ws_hub.recv())
         .await
@@ -461,7 +455,7 @@ async fn sc_inbound_bvlc_activity_resets_heartbeat_timeout() {
     };
     let mut hb_buf = BytesMut::new();
     encode_sc_message(&mut hb_buf, &hb);
-    ws_hub.send(&hb_buf).await.unwrap();
+    ws_hub.send(hb_buf.freeze()).await.unwrap();
 
     let mut received_ack = false;
     let deadline = tokio::time::Instant::now() + Duration::from_millis(200);
@@ -586,7 +580,7 @@ async fn sc_connect_succeeds_within_timeout() {
         };
         let mut buf = BytesMut::new();
         encode_sc_message(&mut buf, &accept);
-        ws_server.send(&buf).await.unwrap();
+        ws_server.send(buf.freeze()).await.unwrap();
         ws_server // return so it's not dropped
     });
 
@@ -728,10 +722,14 @@ async fn test_reconnect_exhaustion_uses_failover_and_send_path() {
         .expect("timed out waiting for failover connect")
         .unwrap();
 
-    assert!(
-        wait_for_connection_state(&conn, ScConnectionState::Connected, Duration::from_secs(1))
-            .await
-    );
+    let what = "the failover connection";
+    wait_for_connection_state(
+        &conn,
+        ScConnectionState::Connected,
+        Duration::from_secs(1),
+        what,
+    )
+    .await;
     assert_eq!(conn.lock().await.hub_vmac, Some(failover_hub_vmac));
 
     let payload = [0x01, 0x02, 0x03];

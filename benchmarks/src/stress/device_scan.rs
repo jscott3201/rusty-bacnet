@@ -38,7 +38,7 @@ pub async fn run(steps: &[u64]) -> Vec<DegradationPoint> {
             }
         }
 
-        let mut client = make_stress_client().await.unwrap();
+        let client = make_stress_client().await.unwrap();
 
         // Scan all devices: read OBJECT_NAME from each Device object
         let mut recorder = LatencyRecorder::new();

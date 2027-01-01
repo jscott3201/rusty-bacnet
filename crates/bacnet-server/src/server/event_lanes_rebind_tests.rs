@@ -41,7 +41,7 @@ async fn waiting_for_an_id() -> (Harness, Vec<NotificationReservation>) {
     found(&h, 9, &DEVICE_9).await;
     let leases = h.server.notification_transactions.lease_every_invoke_id();
     h.write_pv(85.0, 0).await;
-    until("the wait for an ID", || waited(&h) == 1).await;
+    wait_until("the wait for an ID", async || waited(&h) == 1).await;
     (h, leases)
 }
 
@@ -55,7 +55,10 @@ async fn a_binding_refreshed_during_the_wait_still_takes_the_notification() {
     deliver(&h, &i_am(9), &DEVICE_9, None).await;
     h.settle().await;
     drop(leases.pop());
-    until("the notification", || sent_confirmed_to(&h, &DEVICE_9)).await;
+    wait_until("the notification", async || {
+        sent_confirmed_to(&h, &DEVICE_9)
+    })
+    .await;
     assert_eq!(counted(&h), (0, 0));
     assert!(next_who_is_none(&h));
     drop(leases);
@@ -91,7 +94,10 @@ async fn a_lapsed_binding_that_answers_the_who_is_takes_the_notification() {
     drop(leases.pop());
     assert_eq!(next_who_is(&h).await, (None, targeted(9)));
     deliver(&h, &i_am(9), &DEVICE_9, None).await;
-    until("the notification", || sent_confirmed_to(&h, &DEVICE_9)).await;
+    wait_until("the notification", async || {
+        sent_confirmed_to(&h, &DEVICE_9)
+    })
+    .await;
     assert_eq!(counted(&h), (0, 0));
     drop(leases);
     h.server.stop().await.unwrap();
@@ -103,7 +109,7 @@ async fn a_lapsed_binding_that_answers_the_who_is_takes_the_notification() {
 async fn a_binding_moved_during_the_wait_takes_the_notification_there() {
     let (mut h, mut leases) = moved(None).await;
     drop(leases.pop());
-    until("the notification", || sent_confirmed_to(&h, &MOVED)).await;
+    wait_until("the notification", async || sent_confirmed_to(&h, &MOVED)).await;
     assert!(!sent_confirmed_to(&h, &DEVICE_9));
     assert_eq!(counted(&h), (0, 0));
     assert!(next_who_is_none(&h));
@@ -144,7 +150,7 @@ async fn a_binding_moved_to_a_broadcast_form_is_skipped_and_counted() {
             .confirmed_broadcast_recipient
             == 1
     };
-    until("the skip", skipped).await;
+    wait_until("the skip", async || skipped()).await;
     assert_eq!(notifications(&h), vec![(OTHER.to_vec(), 7, false)]);
     assert_eq!(counted(&h), (0, 0));
     let transactions = &h.server.notification_transactions;
@@ -191,24 +197,30 @@ async fn a_rerouted_notification_waits_again_uncounted_and_once() {
     let transactions = Arc::clone(&h.server.notification_transactions);
     let mut leases = transactions.lease_every_invoke_id();
     h.write_pv(85.0, 0).await;
-    until("Device 9's wait", || waited(&h) == 1).await;
+    wait_until("Device 9's wait", async || waited(&h) == 1).await;
     tokio::time::sleep(OBSERVED_BINDING_TTL).await;
     tokio::join!(h.write_local_to(av2(), 85.0), async {
         assert_eq!(next_who_is(&h).await, (everywhere(), targeted(10)));
         deliver(&h, &i_am(10), &DEVICE_10, None).await;
-        until("Device 10's wait", || waited(&h) == 2).await;
+        wait_until("Device 10's wait", async || waited(&h) == 2).await;
     });
     drop(leases.pop());
-    until("Device 10's alarm", || first_sends_to(&h, &DEVICE_10) == 1).await;
+    wait_until("Device 10's alarm", async || {
+        first_sends_to(&h, &DEVICE_10) == 1
+    })
+    .await;
     assert_eq!(next_who_is(&h).await, (None, targeted(9)));
     deliver(&h, &i_am(9), &DEVICE_9, None).await;
     let second_wait = || transactions.waiting_for_ids() == 1;
-    until("Device 9's second wait", second_wait).await;
+    wait_until("Device 9's second wait", async || second_wait()).await;
     // Unasked, this only cues a check of the binding (#2825).
     deliver(&h, &i_am(9), &MOVED, None).await;
     h.settle().await;
     drop(leases.pop());
-    until("Device 9's alarm", || first_sends_to(&h, &DEVICE_9) == 1).await;
+    wait_until("Device 9's alarm", async || {
+        first_sends_to(&h, &DEVICE_9) == 1
+    })
+    .await;
     assert_eq!(first_sends_to(&h, &MOVED), 0, "no third look");
     assert_eq!(waited(&h), 2, "Device 9's wait counted once");
     assert_eq!(counted(&h), (0, 0));

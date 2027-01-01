@@ -203,11 +203,17 @@ fn tags_in_both_oos_states_preserve_network_and_internal_pv_ownership() {
                     object
                         .write_property_from(P::PRESENT_VALUE, None, network.clone(), None, &origin)
                         .unwrap();
-                    assert_code(
-                        object.local_input().unwrap().apply_local_input(
-                            crate::traits::LocalInputValue::present_value(local.clone()),
-                        ),
-                        ErrorCode::WRITE_ACCESS_DENIED,
+                    // Kept for the return to service, not served (#3156).
+                    object
+                        .local_input()
+                        .unwrap()
+                        .apply_local_input(crate::traits::LocalInputValue::present_value(
+                            local.clone(),
+                        ))
+                        .unwrap();
+                    assert_eq!(
+                        object.read_property(P::PRESENT_VALUE, None).unwrap(),
+                        network
                     );
                     assert_code(
                         object.write_property_from(

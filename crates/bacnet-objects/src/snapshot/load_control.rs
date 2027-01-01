@@ -43,7 +43,7 @@ use bacnet_types::primitives::{Date, ObjectIdentifier, Time};
 
 use super::PersistenceError;
 use super::framing;
-use crate::clock::{UNSPECIFIED_DATETIME, local_moment};
+use crate::clock::{UNSPECIFIED_DATE_TIME, local_moment};
 use crate::load_control::{LoadControlSnapshot, MAX_WRITTEN_SHED_LEVELS};
 use crate::write_config::description::MAX_OCTETS as MAX_DESCRIPTION_OCTETS;
 
@@ -258,7 +258,7 @@ fn sound(snapshot: &LoadControlSnapshot) -> bool {
         BACnetShedLevel::Amount(amount) => amount.is_finite() && amount >= 0.0,
     };
     let start =
-        snapshot.start_time == UNSPECIFIED_DATETIME || local_moment(snapshot.start_time).is_some();
+        snapshot.start_time == UNSPECIFIED_DATE_TIME || local_moment(snapshot.start_time).is_some();
     state && level && start && crate::load_control::written_levels_sound(&snapshot.shed_levels)
 }
 

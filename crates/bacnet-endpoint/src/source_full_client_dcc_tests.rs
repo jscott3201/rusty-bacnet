@@ -1,22 +1,64 @@
 //! The node's DeviceCommunicationControl and the full client's source
-//! Audit (#2617). These hold the node's state through a server seat taken
-//! from the session's ingress, as a seated server does, so each case sets
-//! it by hand; `source_server_tests.rs` drives it through the full server
-//! the session builds. Beside them, a request whose retry its stopped link
-//! refused, recorded by the same rule (#1833).
+//! Audit (#2617). A peer sets the node's state through the node's own
+//! server, which takes DeviceCommunicationControl without a password here.
+//! (Before #2617 PR 5b these ran on a client-only node and held the
+//! node's state through a server seat taken from its ingress by hand; a
+//! node with a Device seats its own server, and a node has one.) Beside
+//! them, a request whose retry its stopped link refused, recorded by the
+//! same rule (#1833).
 use super::*;
-use bacnet_client::client::ClientOptions;
-use bacnet_endpoint_core::seat::ServerSeat;
+use bacnet_client::client::{BACnetClient, ClientOptions};
+use bacnet_server::server::DccPolicy;
+use bacnet_types::enums::EnableDisable;
 
-/// A server seat on the session, whose hold on the node's
-/// DeviceCommunicationControl state the test sets.
-fn node_dcc(session: &EndpointSession<TestTransport>) -> ServerSeat<TestTransport> {
-    session
-        .ingress
-        .as_ref()
-        .unwrap()
-        .server_seat(Arc::clone(&session.coordinator))
-        .unwrap()
+/// A peer that sets the node's DeviceCommunicationControl through the
+/// node's server.
+struct Controller {
+    client: BACnetClient<TestTransport>,
+    node: Vec<u8>,
+}
+
+impl Controller {
+    /// Restrict the node's initiation (`true`) or enable it again: the
+    /// node's client follows before the server answers.
+    async fn set(&self, restricted: bool) {
+        let mode = if restricted {
+            EnableDisable::DISABLE_INITIATION
+        } else {
+            EnableDisable::ENABLE
+        };
+        self.client
+            .device_communication_control(&self.node[..], mode, None, None)
+            .await
+            .unwrap();
+    }
+
+    async fn stop(self) {
+        self.client.stop().await.unwrap();
+    }
+}
+
+/// An audited node, unstarted, whose server takes DeviceCommunicationControl
+/// without a password, and the peer that sets it.
+async fn controlled(sink: &NetworkLayer<TestTransport>) -> (Node<TestTransport>, Controller) {
+    let link = crate::node::bus_port::bus_port();
+    let node_mac = link.local_mac().to_vec();
+    let server = allowing().dcc_policy(DccPolicy::LegacyPermissive);
+    let node = node_with(link, database(false), sink, server).await;
+    let client = BACnetClient::generic_builder()
+        .transport(crate::node::bus_port::bus_port())
+        .apdu_timeout_ms(1_000)
+        .apdu_retries(0)
+        .build()
+        .await
+        .unwrap();
+    (
+        node,
+        Controller {
+            client,
+            node: node_mac,
+        },
+    )
 }
 
 /// One audited read answered, and its record.
@@ -35,7 +77,7 @@ async fn read_and_record(
     let request = receive(requests).await;
     let (invoke, rp) = read_request(&request);
     send(peer, &request.source_mac, ack(invoke, &rp)).await;
-    assert!(timeout(WAIT, read).await.unwrap().unwrap().is_ok());
+    assert!(bounded_for(WAIT, read).await.unwrap().is_ok());
     notification(&receive(records).await, false).0
 }
 
@@ -47,19 +89,22 @@ async fn read_and_record(
 async fn disable_initiation_refuses_an_audited_request_before_admission() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
-    session.client_config.apdu_timeout_ms = 60_000;
-    session.start().await.unwrap();
-    let client = client_of(&session);
-    let source = Arc::clone(session.source_audit.as_ref().unwrap());
-    let seat = node_dcc(&session);
+    let (mut node, controller) = controlled(&sink).await;
+    node.client_config.requests = node
+        .client_config
+        .requests
+        .with_apdu_timeout(std::time::Duration::from_secs(60));
+    node.start().await.unwrap();
+    unclocked(&node).await;
+    let client = client_of(&node);
+    let source = Arc::clone(node.source_audit.as_ref().unwrap());
     let first = read_and_record(&client, &peer, &mut requests, &mut records).await;
     assert_eq!(
         first.source_timestamp,
         Some(BACnetTimeStamp::SequenceNumber(0))
     );
 
-    seat.dcc.set(true);
+    controller.set(true).await;
     let refused = start_read(
         &client,
         peer.local_mac(),
@@ -67,7 +112,7 @@ async fn disable_initiation_refuses_an_audited_request_before_admission() {
         None,
     );
     assert!(matches!(
-        timeout(WAIT, refused).await.unwrap().unwrap(),
+        bounded_for(WAIT, refused).await.unwrap(),
         Err(Error::InitiationDisabled { sent: false })
     ));
     assert_eq!(source.available_operations(), 64);
@@ -79,8 +124,7 @@ async fn disable_initiation_refuses_an_audited_request_before_admission() {
     // all the same.
     drop(client);
     let exempt = Arc::new(
-        session
-            .client_with(ClientOptions::default().with_node_dcc_override(true))
+        node.client_with(ClientOptions::default().with_node_dcc_override(true))
             .unwrap(),
     );
     let record = read_and_record(&exempt, &peer, &mut requests, &mut records).await;
@@ -91,16 +135,16 @@ async fn disable_initiation_refuses_an_audited_request_before_admission() {
     assert_eq!(record.result, None);
     drop(exempt);
 
-    seat.dcc.set(false);
-    let client = client_of(&session);
+    controller.set(false).await;
+    let client = client_of(&node);
     let after = read_and_record(&client, &peer, &mut requests, &mut records).await;
     assert_eq!(
         after.source_timestamp,
         Some(BACnetTimeStamp::SequenceNumber(2))
     );
     drop(client);
-    drop(seat);
-    session.stop().await.unwrap();
+    controller.stop().await;
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -111,18 +155,21 @@ async fn disable_initiation_refuses_an_audited_request_before_admission() {
 async fn a_request_waiting_for_the_database_takes_no_sequence_number() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
-    session.client_config.apdu_timeout_ms = 60_000;
-    session.start().await.unwrap();
-    let client = client_of(&session);
-    let seat = node_dcc(&session);
-    let source = Arc::clone(session.source_audit.as_ref().unwrap());
+    let (mut node, controller) = controlled(&sink).await;
+    node.client_config.requests = node
+        .client_config
+        .requests
+        .with_apdu_timeout(std::time::Duration::from_secs(60));
+    node.start().await.unwrap();
+    unclocked(&node).await;
+    let client = client_of(&node);
+    let source = Arc::clone(node.source_audit.as_ref().unwrap());
     let first = read_and_record(&client, &peer, &mut requests, &mut records).await;
     assert_eq!(
         first.source_timestamp,
         Some(BACnetTimeStamp::SequenceNumber(0))
     );
-    let db = Arc::clone(session.database.as_ref().unwrap());
+    let db = Arc::clone(node.database.as_ref().unwrap());
     let guard = db.write().await;
     let waiting = start_read(
         &client,
@@ -130,25 +177,25 @@ async fn a_request_waiting_for_the_database_takes_no_sequence_number() {
         PropertyIdentifier::PRESENT_VALUE,
         None,
     );
-    eventually(WAIT, "the read holds a slot", async || {
+    wait_until_for(WAIT, "the read holds a slot", async || {
         source.available_operations() != 64
     })
     .await;
-    seat.dcc.set(true);
+    controller.set(true).await;
     drop(guard);
     assert!(matches!(
-        timeout(WAIT, waiting).await.unwrap().unwrap(),
+        bounded_for(WAIT, waiting).await.unwrap(),
         Err(Error::InitiationDisabled { sent: false })
     ));
-    seat.dcc.set(false);
+    controller.set(false).await;
     let next = read_and_record(&client, &peer, &mut requests, &mut records).await;
     assert_eq!(
         next.source_timestamp,
         Some(BACnetTimeStamp::SequenceNumber(1))
     );
     drop(client);
-    drop(seat);
-    session.stop().await.unwrap();
+    controller.stop().await;
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -161,11 +208,14 @@ async fn a_request_waiting_for_the_database_takes_no_sequence_number() {
 async fn a_slot_waiter_does_not_go_out_once_initiation_is_disabled() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
-    session.client_config.apdu_timeout_ms = 60_000;
-    session.start().await.unwrap();
-    let client = client_of(&session);
-    let seat = node_dcc(&session);
+    let (mut node, controller) = controlled(&sink).await;
+    node.client_config.requests = node
+        .client_config
+        .requests
+        .with_apdu_timeout(std::time::Duration::from_secs(60));
+    node.start().await.unwrap();
+    unclocked(&node).await;
+    let client = client_of(&node);
     // One more than the peer's lane holds (#2652).
     let reads: Vec<_> = (0..=LANE_SHARE)
         .map(|_| {
@@ -181,7 +231,7 @@ async fn a_slot_waiter_does_not_go_out_once_initiation_is_disabled() {
     for _ in 0..LANE_SHARE {
         sent.push(receive(&mut requests).await);
     }
-    seat.dcc.set(true);
+    controller.set(true).await;
     // A request made now is refused at once, while its lane's slots are
     // held: at its registration, before it would wait for one.
     let late = start_read(
@@ -199,7 +249,7 @@ async fn a_slot_waiter_does_not_go_out_once_initiation_is_disabled() {
     ));
     // Held while the waiter is admitted: it is refused before it would
     // wait for the database (#2755).
-    let db = Arc::clone(session.database.as_ref().unwrap());
+    let db = Arc::clone(node.database.as_ref().unwrap());
     let guard = db.write().await;
     let request = sent.pop().unwrap();
     let (invoke, rp) = read_request(&request);
@@ -232,15 +282,15 @@ async fn a_slot_waiter_does_not_go_out_once_initiation_is_disabled() {
     assert!(records.try_recv().is_err());
     // The admitted took sequence numbers 0 up and the waiter none: once
     // the node enables initiation, the next record has the next number.
-    seat.dcc.set(false);
+    controller.set(false).await;
     let next = read_and_record(&client, &peer, &mut requests, &mut records).await;
     assert_eq!(
         next.source_timestamp,
         Some(BACnetTimeStamp::SequenceNumber(LANE_SHARE as u16))
     );
     drop(client);
-    drop(seat);
-    session.stop().await.unwrap();
+    controller.stop().await;
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -253,12 +303,14 @@ async fn a_slot_waiter_does_not_go_out_once_initiation_is_disabled() {
 async fn an_audited_request_whose_retry_is_withheld_is_recorded_as_failed() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
-    session.client_config.apdu_timeout_ms = 1_000;
-    session.client_config.apdu_retries = 2;
-    session.start().await.unwrap();
-    let client = client_of(&session);
-    let seat = node_dcc(&session);
+    let (mut node, controller) = controlled(&sink).await;
+    node.client_config.requests = node
+        .client_config
+        .requests
+        .with_apdu_timeout(std::time::Duration::from_secs(1));
+    node.client_config.requests = node.client_config.requests.with_apdu_retries(2);
+    node.start().await.unwrap();
+    let client = client_of(&node);
     let read = start_read(
         &client,
         peer.local_mac(),
@@ -267,9 +319,9 @@ async fn an_audited_request_whose_retry_is_withheld_is_recorded_as_failed() {
     );
     let request = receive(&mut requests).await;
     let (invoke, _) = read_request(&request);
-    seat.dcc.set(true);
+    controller.set(true).await;
     assert!(matches!(
-        timeout(WAIT, read).await.unwrap().unwrap(),
+        bounded_for(WAIT, read).await.unwrap(),
         Err(Error::InitiationDisabled { sent: true })
     ));
     assert!(requests.try_recv().is_err(), "no retry went");
@@ -279,13 +331,13 @@ async fn an_audited_request_whose_retry_is_withheld_is_recorded_as_failed() {
         record.result,
         Some((ErrorClass::SERVICES, ErrorCode::COMMUNICATION_DISABLED))
     );
-    eventually(WAIT, "the invoke ID is free", async || {
-        session.coordinator.active_count().unwrap() == 0
+    wait_until_for(WAIT, "the invoke ID is free", async || {
+        node.coordinator.active_count().unwrap() == 0
     })
     .await;
     drop(client);
-    drop(seat);
-    session.stop().await.unwrap();
+    controller.stop().await;
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -306,7 +358,7 @@ async fn a_request_its_link_stranded_is_recorded_as_cut_off() {
     let refusing = Arc::new(AtomicBool::new(false));
     let to_peer = peer.local_mac().to_vec();
     let link = TestTransport::builder()
-        .inner(crate::session::bus_port::bus_port())
+        .inner(crate::node::bus_port::bus_port())
         .unicast(SendMode::Forward)
         .broadcast(SendMode::Forward)
         .on_send({
@@ -323,16 +375,19 @@ async fn a_request_its_link_stranded_is_recorded_as_cut_off() {
             }
         })
         .build();
-    let mut session = session_on(link, database(false), SessionRole::ClientOnly, &sink);
-    session.client_config.apdu_timeout_ms = 1_000;
-    session.client_config.apdu_retries = 1;
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node_on(link, database(false), &sink).await;
+    node.client_config.requests = node
+        .client_config
+        .requests
+        .with_apdu_timeout(std::time::Duration::from_secs(1));
+    node.client_config.requests = node.client_config.requests.with_apdu_retries(1);
+    node.start().await.unwrap();
+    let client = client_of(&node);
     let present = PropertyIdentifier::PRESENT_VALUE;
     let read = start_read(&client, peer.local_mac(), present, None);
     let (invoke, _) = read_request(&receive(&mut requests).await);
     refusing.store(true, Ordering::SeqCst);
-    let ended = timeout(WAIT, read).await.unwrap().unwrap();
+    let ended = bounded_for(WAIT, read).await.unwrap();
     assert!(
         matches!(ended, Err(Error::RequestCutOff { sent: true })),
         "{ended:?}"
@@ -347,13 +402,51 @@ async fn a_request_its_link_stranded_is_recorded_as_cut_off() {
     assert!(quiet.is_err(), "one record");
     // The link refuses the next request's first send: nothing went out.
     let refused = start_read(&client, peer.local_mac(), present, None);
-    let refused = timeout(WAIT, refused).await.unwrap().unwrap();
+    let refused = bounded_for(WAIT, refused).await.unwrap();
     assert!(matches!(refused, Err(Error::State(..))), "{refused:?}");
     let quiet = timeout(Duration::from_millis(100), records.recv()).await;
     assert!(quiet.is_err(), "no record for a request that went nowhere");
     assert!(requests.try_recv().is_err(), "no retry went");
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
+    peer.stop().await.unwrap();
+    sink.stop().await.unwrap();
+}
+
+/// A seated client that records its requests (#3149), while the node
+/// restricts initiation: the request is refused as any is, with nothing
+/// sent, and its one record says not sent, with no invoke ID.
+#[tokio::test(start_paused = true)]
+async fn disable_initiation_refuses_a_recorded_request_as_not_sent() {
+    use bacnet_client::client::outcome::{Outcome, channel};
+    let (peer, mut requests) = network().await;
+    let (sink, _records) = network().await;
+    let (mut node, controller) = controlled(&sink).await;
+    node.start().await.unwrap();
+    let (made, mut made_records) = channel(4);
+    let options = ClientOptions::default().with_request_records(Arc::new(made));
+    let client = Arc::new(node.client_with(options).unwrap());
+
+    controller.set(true).await;
+    let refused = start_read(
+        &client,
+        peer.local_mac(),
+        PropertyIdentifier::PRESENT_VALUE,
+        None,
+    );
+    assert!(matches!(
+        bounded_for(WAIT, refused).await.unwrap(),
+        Err(Error::InitiationDisabled { sent: false })
+    ));
+    let record = made_records.try_recv().expect("the read's record");
+    assert!(made_records.try_recv().is_err(), "one record");
+    assert_eq!((record.outcome, record.invoke_id), (Outcome::NotSent, None));
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(requests.try_recv().is_err(), "the refused read went");
+
+    drop(client);
+    controller.stop().await;
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }

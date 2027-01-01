@@ -12,8 +12,10 @@ mod attach_pipe;
 mod attach_runtime;
 #[cfg(any(unix, windows))]
 mod attach_shared;
+mod audit_log;
 mod bbmd;
 mod budget;
+mod cert_files;
 mod confirm;
 mod discover_paging;
 mod discovery;
@@ -23,6 +25,7 @@ mod inventory;
 mod inventory_cost;
 mod inventory_limits;
 mod known;
+mod ledger_file;
 mod legacy;
 mod limits;
 mod listen;
@@ -33,11 +36,14 @@ mod paging;
 mod plan;
 mod protocol;
 mod resources;
+mod reverts;
 mod safety;
 mod schema;
 mod site;
+mod tiers;
 mod trends;
 mod unknown_choices;
+mod writers;
 mod writes;
 
 use std::collections::VecDeque;
@@ -57,6 +63,7 @@ use bacnet_transport::port::{ReceivedNpdu, TransportPort};
 use bacnet_transport::test_transport::{SendMode, StartMode, TestTransport, TestTransportHandle};
 use bacnet_types::enums::{EngineeringUnits, PropertyIdentifier, Segmentation};
 use bacnet_types::primitives::PropertyValue;
+use bacnet_types::protocol_revision::ProtocolRevision as Rev;
 use serde_json::{Value, json};
 use tokio::io::{
     AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, ReadHalf, WriteHalf,
@@ -338,27 +345,30 @@ impl Lab {
         extra: u32,
         indexed_only: bool,
     ) -> Self {
-        Self::build(policy, delay, extra, indexed_only, false).await
+        Self::build(policy, delay, extra, indexed_only, false, Rev::R22).await
     }
 
     /// [`start_with`](Self::start_with), with the site's other objects
     /// too: trend logs and event enrollments in alarm ([`site::objects`]).
     pub(crate) async fn start_site(policy: Policy, delay: Duration) -> Self {
-        Self::build(policy, delay, 0, false, true).await
+        Self::build(policy, delay, 0, false, true, Rev::R22).await
     }
 
+    /// The lab, the device claiming `revision` (its aliases 22).
     async fn build(
         policy: Policy,
         delay: Duration,
         extra: u32,
         indexed_only: bool,
         site: bool,
+        revision: Rev,
     ) -> Self {
         // The lab devices don't segment, so a long answer is cut short
         // (MORE_ITEMS) and the tools page across answers (#2617).
         let identity = DeviceIdentity::new(LAB, 260)
             .unwrap()
             .with_segmentation(Segmentation::NO_SEGMENTATION)
+            .with_protocol_revision(revision)
             .with_name("Lab device");
         let database = build_database_with_extra(&identity, lab_objects(extra, site)).unwrap();
         let (client_port, server_port) =
@@ -414,8 +424,9 @@ impl Lab {
             Arc::clone(&faults),
         );
         let config = ClientConfig {
-            apdu_timeout_ms: 1_000,
-            apdu_retries: 0,
+            requests: bacnet_types::request_settings::RequestSettings::new()
+                .with_apdu_timeout(Duration::from_secs(1))
+                .with_apdu_retries(0),
             ..ClientConfig::default()
         };
         let frames = recording.sent();
@@ -569,7 +580,7 @@ impl Lab {
             self.serving.await.unwrap();
         }
         drop(self.mcp);
-        let Ok(mut low) = Arc::try_unwrap(self.low) else {
+        let Ok(low) = Arc::try_unwrap(self.low) else {
             panic!("the server let go of the client");
         };
         low.stop().await.unwrap();

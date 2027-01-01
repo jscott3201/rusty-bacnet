@@ -1,7 +1,9 @@
 //! Real CLI processes writing values by name (#2075): what `read` prints
 //! for an enumeration, a named bit string or a date-time is what `write`
 //! takes, so a value read pastes back as a write. Constructed values
-//! (schedule days, calendar entries, destinations) are typed as JSON.
+//! (schedule days, calendar entries, destinations) are typed as JSON. The
+//! writes run on a profile, every tier accepted (#2979).
+#![cfg(feature = "tui")]
 #[allow(dead_code)]
 mod support;
 
@@ -41,20 +43,22 @@ async fn server() -> (BACnetServer<BipTransport>, String) {
     (server, target)
 }
 
+/// `args[0]` to the lab device at `target` with the rest of `args`: a
+/// read on the transport flags, a write on profile `lab`, every tier
+/// accepted.
 async fn cli(target: &str, args: &[&str]) -> std::process::Output {
-    let mut all = vec![
-        "--interface",
-        "127.0.0.1",
-        "--port",
-        "0",
-        "--format",
-        "json",
-        "--allow-write",
-    ];
+    let mut all = vec!["--format", "json"];
     all.push(args[0]);
     all.push(target);
     all.extend(&args[1..]);
-    support::run(all).await
+    if args[0].starts_with("write") {
+        let config = support::profile::store(0, false);
+        all.extend(["--allow-write", "--accept-tier", "t3", "--profile", "lab"]);
+        return support::profile::run_in(config.path(), all).await;
+    }
+    let mut flags = vec!["--interface", "127.0.0.1", "--port", "0"];
+    flags.extend(all);
+    support::run(flags).await
 }
 
 async fn ok(target: &str, args: &[&str]) -> String {

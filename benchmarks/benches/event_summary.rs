@@ -220,7 +220,8 @@ fn enrollment_summary_request(
         priority_filter: None,
         notification_class_filter: None,
     }
-    .encode(&mut encoded);
+    .encode(&mut encoded)
+    .unwrap();
     encoded.to_vec()
 }
 

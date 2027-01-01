@@ -43,7 +43,7 @@ async fn local_write_fires_cov_notification() {
         .unwrap();
     let server_mac = server.local_mac().to_vec();
 
-    let mut client = make_client().await;
+    let client = make_client().await;
     let mut cov_rx = client.cov_notifications();
 
     // 1. Subscribe to COV on AO:1 (unconfirmed, 300s lifetime).
@@ -53,9 +53,8 @@ async fn local_write_fires_cov_notification() {
         .unwrap();
 
     // Drain the initial COV notification emitted at subscription time.
-    let initial = tokio::time::timeout(Duration::from_secs(2), cov_rx.recv())
+    let initial = bounded(cov_rx.recv())
         .await
-        .expect("timed out waiting for initial COV notification")
         .expect("COV channel closed")
         .into_object()
         .expect("a single-object notification");
@@ -75,9 +74,8 @@ async fn local_write_fires_cov_notification() {
         .await
         .unwrap();
 
-    let received = tokio::time::timeout(Duration::from_secs(2), cov_rx.recv())
+    let received = bounded(cov_rx.recv())
         .await
-        .expect("timed out waiting for COV notification after local write")
         .expect("COV channel closed")
         .into_object()
         .expect("a single-object notification");

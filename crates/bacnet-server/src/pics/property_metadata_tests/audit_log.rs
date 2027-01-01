@@ -1,25 +1,10 @@
 use super::*;
 use PropertyIdentifier as P;
+use bacnet_objects::log_persistence::LockPolicy;
 use bacnet_objects::{
-    audit::{AuditLogObject, AuditLogPersistence, AuditLogSnapshot},
+    audit::{AuditLogObject, test_support},
     traits::BACnetObject,
 };
-use bacnet_types::error::Error;
-use std::sync::{Arc, Mutex};
-
-#[derive(Default)]
-struct MemoryPersistence(Mutex<Option<AuditLogSnapshot>>);
-
-impl AuditLogPersistence for MemoryPersistence {
-    fn load(&self, _expected_object: ObjectIdentifier) -> Result<Option<AuditLogSnapshot>, Error> {
-        Ok(self.0.lock().unwrap().clone())
-    }
-
-    fn commit(&self, snapshot: &AuditLogSnapshot) -> Result<(), Error> {
-        *self.0.lock().unwrap() = Some(snapshot.clone());
-        Ok(())
-    }
-}
 
 #[test]
 fn pics_audit_log_property_metadata_is_exact() {
@@ -37,9 +22,11 @@ fn pics_audit_log_property_metadata_is_exact() {
         (P::TOTAL_RECORD_COUNT, false, false),
         (P::STATUS_FLAGS, false, false),
         (P::EVENT_STATE, false, false),
+        (P::RELIABILITY, true, false),
         (P::PROPERTY_LIST, false, false),
     ];
-    let object = AuditLogObject::new(7, "AL-7", 4, Arc::new(MemoryPersistence::default())).unwrap();
+    let object =
+        AuditLogObject::new(7, "AL-7", 4, test_support::memory(), LockPolicy::Require).unwrap();
     let required: Vec<_> =
         bacnet_objects::property_metadata::required_properties(&object.property_metadata())
             .collect();
@@ -72,7 +59,7 @@ fn pics_audit_log_property_metadata_is_exact() {
 #[test]
 fn pics_audit_log_forwarding_metadata_is_optional_and_read_only() {
     let mut object =
-        AuditLogObject::new(7, "AL-7", 4, Arc::new(MemoryPersistence::default())).unwrap();
+        AuditLogObject::new(7, "AL-7", 4, test_support::memory(), LockPolicy::Require).unwrap();
     object.set_member_of(Some(
         bacnet_types::constructed::BACnetDeviceObjectReference {
             device_identifier: Some(ObjectIdentifier::new(ObjectType::DEVICE, 20).unwrap()),

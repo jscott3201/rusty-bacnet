@@ -9,6 +9,12 @@
 //! for a network no router knows (Clause 6.6.3.2). Without duplicate
 //! suppression one circulates for good. With [`Options::duplicates`] each
 //! router takes the first copy and drops the ones that come back.
+//!
+//! A relayed copy whose SNET names a network the table holds behind
+//! another port is dropped before either rule (#2837), so a Who-Is-Router
+//! or global broadcast from a network of the ring goes round at most once.
+//! One from a network no ring router knows still needs the duplicate
+//! record.
 
 mod fixture;
 
@@ -58,6 +64,8 @@ struct Run {
     duplicates: usize,
     /// Of them, the ones dropped as the receiving router's own.
     own: usize,
+    /// Of them, the ones dropped for an SNET behind another port.
+    elsewhere: usize,
     /// Global broadcasts each router delivered to its own application.
     globals: [usize; 3],
 }
@@ -86,6 +94,7 @@ fn pass_round(routers: &mut [TestRouter], mut wire: VecDeque<OnWire>) -> Run {
         deliveries: 0,
         duplicates: 0,
         own: 0,
+        elsewhere: 0,
         globals: [0; 3],
     };
     while let Some((network, from, frame)) = wire.pop_front() {
@@ -105,6 +114,9 @@ fn pass_round(routers: &mut [TestRouter], mut wire: VecDeque<OnWire>) -> Run {
                 match outcome {
                     Outcome::Discarded(Discard::Duplicate) => run.duplicates += 1,
                     Outcome::Discarded(Discard::OwnSource) => run.own += 1,
+                    Outcome::Discarded(Discard::SourceBehindOtherPort { .. }) => {
+                        run.elsewhere += 1;
+                    }
                     Outcome::Local { global: true, .. } => run.globals[index] += 1,
                     _ => {}
                 }
@@ -120,22 +132,39 @@ fn pass_round(routers: &mut [TestRouter], mut wire: VecDeque<OnWire>) -> Run {
 }
 
 /// The messages that are passed on with no hop count: three with no
-/// origin, and a Who-Is-Router for network 9, which no router knows,
-/// passed on with X's.
+/// origin, and a Who-Is-Router for network 9, which no router knows, that
+/// X passes on for [`FAR`], a node on a network no ring router knows.
 fn relayed() -> [(&'static str, Vec<u8>); 4] {
     [
         ("I-Am-Router", i_am(&[9])),
         ("Router-Busy", busy(&[9])),
         ("Router-Available", available(&[])),
-        ("Who-Is-Router", who_is_router(9)),
+        ("Who-Is-Router", far_who_is_router(9)),
     ]
 }
+
+/// A node on network 50, which no ring router knows.
+const FAR: Address<'static> = Address {
+    network: 50,
+    mac: &[0x05],
+};
 
 fn who_is_router(network: u16) -> Vec<u8> {
     message(
         NetworkMessageType::WHO_IS_ROUTER_TO_NETWORK,
         &network.to_be_bytes(),
     )
+}
+
+/// [`FAR`]'s Who-Is-Router for `network`, as X passes it on.
+fn far_who_is_router(network: u16) -> Vec<u8> {
+    fixture::bytes(&Npdu {
+        source: Some(FAR),
+        ..Npdu::message(
+            NetworkMessageType::WHO_IS_ROUTER_TO_NETWORK,
+            &network.to_be_bytes(),
+        )
+    })
 }
 
 fn i_am(list: &[u16]) -> Vec<u8> {
@@ -170,7 +199,7 @@ fn with_suppression_each_router_takes_the_first_copy_only() {
     // come back round are dropped. A Router-Busy or Router-Available,
     // kept by its sender too: each router takes it once from each of its
     // two neighbours, so it goes round once each way before the third
-    // copy from one neighbour is dropped. A Who-Is-Router, kept by X as
+    // copy from one neighbour is dropped. A Who-Is-Router, kept by FAR as
     // its origin, goes as an I-Am-Router does (#2020).
     for ((name, frame), deliveries) in relayed().into_iter().zip([5, 10, 10, 5]) {
         let mut routers = ring(options);
@@ -183,6 +212,23 @@ fn with_suppression_each_router_takes_the_first_copy_only() {
             .sum();
         assert_eq!(dropped, 2, "{name}");
     }
+}
+
+/// X's own Who-Is-Router, relayed with network 1 as its SNET, goes round
+/// once with no duplicate record: each copy that reaches the ring router
+/// whose port to network 1 is another port is dropped there (#2837).
+#[test]
+fn a_search_from_a_ring_network_stops_at_the_source_check() {
+    let mut routers = ring(Options::HOSTED);
+    let run = circulate(&mut routers, who_is_router(9));
+    // Routers 0 and 2 hear X; router 1 hears each one's relay and passes
+    // both on, to router 2 and router 0, which drop them.
+    assert_eq!((run.deliveries, run.elsewhere), (6, 2), "{run:?}");
+    let dropped: Vec<u32> = routers
+        .iter()
+        .map(|router| router.counters().source_behind_other_port_drops)
+        .collect();
+    assert_eq!(dropped, [1, 0, 1]);
 }
 
 /// The looped copies are neither applied nor passed on: network 9 stays
@@ -352,27 +398,43 @@ fn a_routers_own_global_broadcast_is_dropped_when_it_comes_back() {
     let on = fixture::options(|options| options.duplicates = Some(Duplicates::DEFAULT));
     // From the egress address, each port's copy is bare, so each of the
     // others hears two origins, router 0 on network 1 and on network 2,
-    // and takes both. Named from port 0, every copy is from router 0 on
-    // network 1, and with suppression the second copy at each of the
-    // others is dropped before it reaches router 0.
-    for (source, options, deliveries, globals) in [
-        (SourceSelection::EgressPort, Options::HOSTED, 6, [0, 2, 2]),
-        (SourceSelection::EgressPort, on, 6, [0, 2, 2]),
+    // and takes both; router 0 drops both copies as its own, though each
+    // comes in through the port of the other network (#2837 counts the
+    // router's own as its own). Named from port 0, every copy is from
+    // router 0 on network 1: router 2, whose port to network 1 is the
+    // other one, drops router 1's relay of it (#2837), and with
+    // suppression router 1 drops router 2's as a repeat, so only one copy
+    // gets back to router 0, or none.
+    for (source, options, deliveries, globals, own, elsewhere) in [
         (
-            SourceSelection::Port(PortId(0)),
+            SourceSelection::EgressPort,
             Options::HOSTED,
             6,
             [0, 2, 2],
+            2,
+            0,
         ),
-        (SourceSelection::Port(PortId(0)), on, 4, [0, 1, 1]),
+        (SourceSelection::EgressPort, on, 6, [0, 2, 2], 2, 0),
+        (
+            SourceSelection::Port(PortId(0)),
+            Options::HOSTED,
+            5,
+            [0, 2, 1],
+            1,
+            1,
+        ),
+        (SourceSelection::Port(PortId(0)), on, 4, [0, 1, 1], 0, 1),
     ] {
         let mut routers = ring(options);
         let run = own_global(&mut routers, source);
         let case = format!("{source:?}, duplicates {}", options.duplicates.is_some());
         assert_eq!(run.deliveries, deliveries, "{case}: {run:?}");
         assert_eq!(run.globals, globals, "{case}: never to router 0's own");
-        let own = if deliveries == 6 { 2 } else { 0 };
-        assert_eq!(run.own, own, "{case}: {run:?}");
+        assert_eq!(
+            (run.own, run.elsewhere),
+            (own, elsewhere),
+            "{case}: {run:?}"
+        );
         assert_eq!(routers[0].counters().own_source_drops, own as u32, "{case}");
     }
 }
@@ -427,6 +489,8 @@ fn only_the_routers_exact_address_is_its_own() {
         })
     };
     let addr = |network, mac| Address { network, mac };
+    // Each comes in through the port of the network its SNET names, the
+    // only one through which an SNET the table holds passes (#2837).
     for (source, own) in [
         (addr(2, OWN_1), true),
         (addr(1, OWN_0), true),
@@ -437,11 +501,16 @@ fn only_the_routers_exact_address_is_its_own() {
     ] {
         for frame in [global(source), search(source)] {
             let mut router = router_with(&fixture::two_ports(), Options::HOSTED);
+            let (port, link) = if source.network == 2 {
+                (1, fixture::R7)
+            } else {
+                (0, NODE_A)
+            };
             let (outcome, sent) = deliver_broadcast(
                 &mut router,
                 &mut Permissive,
-                0,
-                NODE_A,
+                port,
+                link,
                 &frame,
                 Instant::ZERO,
             );

@@ -99,7 +99,7 @@ async fn start_returns_without_waiting_for_silent_devices() {
         assert_eq!(event_state(&h, bv(k)).await, offnormal, "BV-{k}");
     }
     let mut looked_for = Vec::new();
-    until("a Who-Is for each device", || {
+    wait_until("a Who-Is for each device", async || {
         looked_for.extend(who_is_sent(&h).into_iter().map(|(_, who_is)| who_is));
         looked_for.len() == TARGETS as usize
     })
@@ -123,7 +123,7 @@ async fn start_returns_without_waiting_for_silent_devices() {
 async fn stop_while_the_devices_are_looked_for_leaves_nothing() {
     let mut h = started().await;
     let log = h.server.test_network().transport().sent();
-    until("the Who-Is", || !who_is_sent(&h).is_empty()).await;
+    wait_until("the Who-Is", async || !who_is_sent(&h).is_empty()).await;
     assert!(
         !h.server.request_tasks.is_empty(),
         "the fanout waits in a task"
@@ -178,7 +178,7 @@ async fn the_plans_cov_fanout_follows_its_alarms() {
         })
         .unwrap();
     let mut looked_for = 0;
-    until("a Who-Is for each device", || {
+    wait_until("a Who-Is for each device", async || {
         looked_for += who_is_sent(&h).len();
         looked_for == TARGETS as usize
     })
@@ -188,7 +188,7 @@ async fn the_plans_cov_fanout_follows_its_alarms() {
         let mac = [10, 0, 0, 20 + k as u8, 0xBA, 0xC0];
         deliver(&h, &i_am(9 + k), &mac, None).await;
     }
-    until("the report", || cov_reports(&h) == 1).await;
+    wait_until("the report", async || cov_reports(&h) == 1).await;
     let frames = h.server.test_network().transport().sent().frames();
     let report = frames.iter().position(is_cov).unwrap();
     let alarms: Vec<_> = (frames.iter().enumerate())

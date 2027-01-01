@@ -14,8 +14,9 @@
 use super::super::*;
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_objects::event_enrollment::EventEnrollmentObject;
+use bacnet_objects::host::EnrollmentEval;
 use bacnet_objects::property_metadata::PropertyMetadata;
-use bacnet_objects::traits::{BACnetObject, EnrollmentEval, EventReporting};
+use bacnet_objects::traits::{BACnetObject, EventReporting};
 use bacnet_types::constructed::{BACnetDeviceObjectPropertyReference, BACnetEventParameter};
 use bacnet_types::enums::EngineeringUnits;
 use std::borrow::Cow;

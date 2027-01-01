@@ -1,4 +1,5 @@
-//! Where `control` and `reinit` take the device's password from (#2915).
+//! Where `control`, `reinit` and `sc-cert activate` take the device's
+//! password from (#2915).
 //!
 //! A `--password` value can be read by other local users (`ps`) and stays
 //! in shell history, so the password can also come from:
@@ -15,7 +16,8 @@
 //!
 //! Each source has the flag's refusals: an empty password and one over
 //! [`MAX_PASSWORD_CHARS`] characters are refused before anything is sent,
-//! and no refusal repeats the password.
+//! and no refusal repeats the password. `sc-cert activate` refuses
+//! `--password-stdin` ([`STDIN_AT_A_TERMINAL`]).
 
 use std::ffi::OsString;
 use std::fmt;
@@ -33,7 +35,7 @@ pub(crate) const NO_PROMPT: &str = "--password with no value reads BACNET_PASSWO
      isn't set, or asks at a prompt, which this build of bacnet lacks (it needs the tui \
      feature); set BACNET_PASSWORD or use --password-stdin";
 
-/// The password options of `control` and `reinit`.
+/// The password options of `control`, `reinit` and `sc-cert activate`.
 #[derive(Clone, Default, clap::Args)]
 pub(crate) struct PasswordArgs {
     /// Password, at most 20 characters. Give the flag with no value (last,
@@ -109,19 +111,34 @@ fn ask_unechoed() -> Result<String, PasswordRefusal> {
     Err(PasswordRefusal(NO_PROMPT.to_owned()))
 }
 
-/// Resolve the password of a `control` or `reinit` command line
-/// ([`PasswordArgs::resolve`]); no other command carries one.
+/// Resolve the password of a `control`, `reinit` or `sc-cert activate`
+/// command line ([`PasswordArgs::resolve`]); no other command carries one.
 pub(crate) fn resolve(
     cli: &mut super::Cli,
     sources: &mut dyn PasswordSources,
 ) -> Result<(), PasswordRefusal> {
     match &mut cli.command {
+        Some(super::Command::ScCert {
+            step: super::ScCertStep::Activate { password, .. },
+        }) if password.password_stdin => Err(PasswordRefusal(STDIN_AT_A_TERMINAL.to_owned())),
         Some(
-            super::Command::Control { password, .. } | super::Command::Reinit { password, .. },
+            super::Command::Control { password, .. }
+            | super::Command::Reinit { password, .. }
+            | super::Command::ScCert {
+                step: super::ScCertStep::Activate { password, .. },
+            },
         ) => password.resolve(sources),
         _ => Ok(()),
     }
 }
+
+/// Why `sc-cert activate` refuses `--password-stdin`, before anything is
+/// read: the step reads the device instance from the terminal, so its
+/// standard input is never a pipe, and a line typed there would echo.
+pub(crate) const STDIN_AT_A_TERMINAL: &str = "sc-cert activate takes no --password-stdin: \
+     the step is confirmed by typing the device instance at a terminal, so standard input is \
+     that terminal, not a pipe; give --password with no value to read BACNET_PASSWORD or to \
+     type the password at a prompt that doesn't echo it";
 
 /// A password refused before anything is sent. Its text never holds the
 /// password.

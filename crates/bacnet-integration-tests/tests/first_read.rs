@@ -15,6 +15,7 @@ use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_server::server::BACnetServer;
 use bacnet_services::read_property::ReadPropertyRequest;
+use bacnet_test_support::bounded_for;
 use bacnet_transport::tap::{TapDirection, TapPeer, TappedFrame};
 use bacnet_types::enums::{
     ConfirmedServiceChoice, EngineeringUnits, ObjectType, PropertyIdentifier,
@@ -24,7 +25,6 @@ use bytes::Bytes;
 use process::{Process, WAIT};
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use tokio::sync::{oneshot, watch};
-use tokio::time::timeout;
 
 struct Server {
     address: SocketAddr,
@@ -97,9 +97,8 @@ impl Server {
 
     async fn close(mut self) -> Vec<TappedFrame> {
         self.stop.take().unwrap().send(()).unwrap();
-        timeout(WAIT, self.done.wait_for(Option::is_some))
+        bounded_for(WAIT, self.done.wait_for(Option::is_some))
             .await
-            .unwrap()
             .unwrap()
             .as_ref()
             .unwrap()
@@ -249,10 +248,7 @@ async fn dropped_cancelled_and_panicking_callers_reap_the_child() {
         .unwrap();
         let mut retired = child.retirement();
         let mut bytes = [0; 2048];
-        let (_, source) = timeout(WAIT, peer.recv_from(&mut bytes))
-            .await
-            .unwrap()
-            .unwrap();
+        let (_, source) = bounded_for(WAIT, peer.recv_from(&mut bytes)).await.unwrap();
         // Receiving its request proves the child is alive and owns this socket.
         assert!(UdpSocket::bind(source).is_err());
         match mode {
@@ -313,9 +309,8 @@ async fn server_owner_stops_after_caller_panic_or_cancellation() {
         } else {
             result.is_cancelled()
         });
-        timeout(WAIT, stopped.wait_for(Option::is_some))
+        bounded_for(WAIT, stopped.wait_for(Option::is_some))
             .await
-            .unwrap()
             .unwrap()
             .as_ref()
             .unwrap()
@@ -354,10 +349,7 @@ fn child_and_server_retire_even_when_the_callers_runtime_shuts_down() {
             let server_address = server.address;
             let server_done = server.done.clone();
             let mut bytes = [0; 2048];
-            let (_, child_address) = timeout(WAIT, peer.recv_from(&mut bytes))
-                .await
-                .unwrap()
-                .unwrap();
+            let (_, child_address) = bounded_for(WAIT, peer.recv_from(&mut bytes)).await.unwrap();
             let (started, ready) = oneshot::channel();
             tokio::spawn(async move {
                 let _child = child;
@@ -377,9 +369,8 @@ fn child_and_server_retire_even_when_the_callers_runtime_shuts_down() {
         let completion = process::retired(&mut child_done).await;
         assert!(completion.cancelled);
         assert!(!completion.output.status.success());
-        timeout(WAIT, server_done.wait_for(Option::is_some))
+        bounded_for(WAIT, server_done.wait_for(Option::is_some))
             .await
-            .unwrap()
             .unwrap()
             .as_ref()
             .unwrap()

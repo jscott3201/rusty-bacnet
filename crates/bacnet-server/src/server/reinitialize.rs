@@ -13,7 +13,7 @@ use crate::handlers::device_mgmt::PasswordRefusal;
 use bacnet_device_core::reply::error_apdu;
 
 /// Carries out a ReinitializeDevice request (Clause 16.4) on a full server,
-/// standalone or on an endpoint session.
+/// standalone or on an endpoint node.
 ///
 /// It is called only for a request that decoded, passed its password check
 /// and names a state the clause defines. `Ok(())` sends the SimpleACK; an
@@ -63,7 +63,10 @@ use bacnet_device_core::reply::error_apdu;
 ///   port, not across ports. A refusal then is answered the same way and
 ///   leaves them pending. With no handler set, a registered port's
 ///   pending-activation rows refuse writes, since nothing could activate
-///   them.
+///   them. A BACnet/SC port's waiting values are saved to the server's
+///   storage ([`ServerConfig::sc_port_persistence`]) before the handler
+///   runs, and put back before the Error reply if the request is then
+///   refused, the handler's refusal included.
 /// - **Colour outputs on an in-process restart.** A server start drives each
 ///   Color and Color Temperature output to its default (#1526). An
 ///   application that carries WARMSTART or COLDSTART out in process, without
@@ -93,13 +96,13 @@ use bacnet_device_core::reply::error_apdu;
 pub type ReinitializeHandler =
     Arc<dyn Fn(&ReinitializeContext, &mut ObjectDatabase) -> Result<(), Error> + Send + Sync>;
 
-/// Records an accepted ReinitializeDevice request on an endpoint session
+/// Records an accepted ReinitializeDevice request on an endpoint node
 /// (#1564): the Table 19-5 operation and the requester, called under the
-/// database guard once the request is accepted. The session gives it to the
+/// database guard once the request is accepted. The node gives it to the
 /// full server on its seat when its source Audit Reporter is configured
 /// (#2617).
-pub type EndpointReinitializeAudit = Arc<
-    dyn Fn(&mut ObjectDatabase, AuditOperation, &bacnet_objects::device::AuditWriteSource)
+pub type ReinitializeAudit = Arc<
+    dyn Fn(&mut ObjectDatabase, AuditOperation, &bacnet_objects::host::AuditWriteSource)
         + Send
         + Sync,
 >;
@@ -166,21 +169,28 @@ impl PartialEq for AfterReplyHooks {
 
 impl Eq for AfterReplyHooks {}
 
-/// The after-reply hooks of an accepted request, taken from its context.
-/// Empty for a request answered with an Error.
+/// The after-reply hooks of an accepted request, taken from its context,
+/// with the reconnect of any BACnet/SC link the request swapped ahead of
+/// them. No hook for a request answered with an Error but that reconnect,
+/// for the links swapped ahead of a later port's refusal.
+///
+/// The reconnect is a hook, not a field of its own: every confirmed
+/// request's future holds this value across its awaits, so it keeps the
+/// size it had (#2852).
 #[derive(Default)]
 #[must_use = "an accepted request's hooks run once its reply is handed off"]
 pub(in crate::server) struct AfterReply(Vec<AfterReplyHook>);
 
 impl AfterReply {
-    /// Whether no hook waits, as for every refusal.
+    /// Whether no hook waits, as for every refusal ahead of a swap.
     #[cfg(test)]
     pub(in crate::server) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
-    /// Run each hook in registration order, once the SimpleACK has been
-    /// handed to the transport, with no server lock held. A panicking hook
+    /// Run each hook in registration order, once the reply has been handed
+    /// to the transport, with no server lock held: the reconnect of the
+    /// BACnet/SC links swapped first, when there is one. A panicking hook
     /// is logged and the rest still run.
     pub(in crate::server) fn run(self) {
         for hook in self.0 {
@@ -188,6 +198,13 @@ impl AfterReply {
                 warn!("ReinitializeDevice after-reply hook panicked");
             }
         }
+    }
+
+    /// Put the reconnect of the links an activation swapped ahead of every
+    /// other hook. It runs here, or, dropped unrun, by its own timer, once.
+    #[inline(never)]
+    fn reconnect_first(&mut self, reconnect: super::sc_port_activation::Reconnect) {
+        self.0.insert(0, Box::new(move || reconnect.run()));
     }
 }
 
@@ -238,7 +255,6 @@ impl ReinitializeContext {
     /// For a binding's tests of a handler built on [`after_reply`](Self::after_reply),
     /// so built only for tests and with the `test-support` feature.
     #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
     pub fn run_after_reply_for_test(&self) -> usize {
         let hooks = self.after_reply.take();
         let count = hooks.0.len();
@@ -274,13 +290,13 @@ impl ReinitializeContext {
     /// The requester as an endpoint's source Audit record names it: its
     /// address, the originating one when routed, with the request's invoke
     /// ID.
-    pub(in crate::server) fn audit_source(&self) -> bacnet_objects::device::AuditWriteSource {
+    pub(in crate::server) fn audit_source(&self) -> bacnet_objects::host::AuditWriteSource {
         use bacnet_types::constructed::{BACnetAddress, BACnetRecipient};
         let (network_number, mac_address) = match &self.source_network {
             Some(source) => (source.network, source.mac_address.clone()),
             None => (0, self.source_mac.clone()),
         };
-        bacnet_objects::device::AuditWriteSource {
+        bacnet_objects::host::AuditWriteSource {
             device: BACnetRecipient::Address(BACnetAddress {
                 network_number,
                 mac_address,
@@ -330,64 +346,186 @@ impl Requester {
     }
 }
 
-/// Answer a ReinitializeDevice request: decode it, check its password with
-/// `check_password` and its state, then run `handler` with the database
-/// write-locked. With no handler, or for a state Clause 16.4 does not
-/// define, a request that decodes is refused with SERVICES /
-/// SERVICE_REQUEST_DENIED before its password is compared (#2938): it is
-/// refused whatever the password, so the answer can't depend on it.
-///
-/// `on_accepted` runs only once the request is accepted, meaning the handler
-/// accepted it and any Network Port activation succeeded, under the same
-/// guard and with no suspension before the reply is built: the place for the
-/// DCC restart transition and the Audit record (#1564).
-///
-/// A SimpleACK comes back with the hooks the handler registered, for the
-/// caller to run once it has handed the reply off. An Error comes back with
-/// none: they were dropped here.
+/// Both passes of a ReinitializeDevice request, [`checked`] and then
+/// [`guarded`], for a caller with no lock of its own to take between them.
+#[cfg(test)]
 pub(in crate::server) async fn response(
     db: &RwLock<ObjectDatabase>,
     request: &ConfirmedRequestPdu,
     check_password: impl FnOnce(&Requester, Option<&str>) -> Result<(), PasswordRefusal>,
     handler: Option<&ReinitializeHandler>,
     requester: Requester,
-    on_accepted: impl FnOnce(&ReinitializeContext, &mut ObjectDatabase),
+    sc: ScPorts<'_>,
+    report: impl FnMut(Report<'_>, &mut ObjectDatabase),
 ) -> (Apdu, AfterReply) {
+    let first = checked(db, request, check_password, handler, &requester, sc).await;
+    let answered = guarded(db, request, first, handler, requester, sc, report).await;
+    answered.settle().await
+}
+
+/// What [`checked`] found: the request's state, with the activations
+/// staged for the BACnet/SC ports or the first one refused.
+pub(in crate::server) struct Checked<'a>(Result<(ReinitializedState, ScDecided<'a>), Error>);
+
+/// The activations staged on the BACnet/SC ports, or a refusal.
+type ScDecided<'a> = Result<Staged<'a>, super::sc_port_gate::Refused>;
+
+use super::sc_port_activation::Staged;
+
+/// The first pass of [`guarded`]'s answer, with no guard held and nothing of the
+/// caller's locked: decode the request, check its password and state,
+/// and for ACTIVATE_CHANGES or WARMSTART stage the BACnet/SC ports'
+/// activations ([`ScPortGate::stage_activation`]): the policy decides
+/// each, the link prepares what waits, and storage is given what is to
+/// be in effect. A policy may take its time here; it holds up this
+/// request alone.
+///
+/// [`ScPortGate::stage_activation`]: super::sc_port_gate::ScPortGate::stage_activation
+pub(in crate::server) async fn checked<'a>(
+    db: &RwLock<ObjectDatabase>,
+    request: &ConfirmedRequestPdu,
+    check_password: impl FnOnce(&Requester, Option<&str>) -> Result<(), PasswordRefusal>,
+    handler: Option<&ReinitializeHandler>,
+    requester: &Requester,
+    sc: ScPorts<'a>,
+) -> Checked<'a> {
     let checked = handlers::device_mgmt::reinitialize_state(
         &request.service_request,
         handler.is_none(),
-        |supplied| check_password(&requester, supplied),
+        |supplied| check_password(requester, supplied),
     );
-    let outcome = match checked {
-        Ok(state) => match handler {
-            Some(handler) => {
-                let context = ReinitializeContext::new(
-                    state,
-                    requester.source_mac,
-                    requester.source_network,
-                    requester.provenance,
-                    request.invoke_id,
-                );
-                let mut db = db.write().await;
-                // After the password (#2938): this refusal depends on the
-                // device's pending Network Port settings, not the request.
-                let outcome = check_network_ports(state, &mut db)
-                    .and_then(|()| invoke(handler, &context, &mut db))
-                    .and_then(|()| activate_network_ports(state, &mut db));
-                // Taken under the guard, so a clone the handler kept adds
-                // nothing later. A refusal drops them here, unrun.
-                let hooks = context.after_reply.take();
-                outcome.map(|()| {
-                    on_accepted(&context, &mut db);
-                    hooks
-                })
-            }
-            // Refused above already; kept so no path accepts without one.
-            None => Err(services_error(ErrorCode::SERVICE_REQUEST_DENIED)),
-        },
-        Err(error) => Err(error),
+    let state = match checked {
+        Ok(state) => state,
+        Err(error) => return Checked(Err(error)),
     };
-    match outcome {
+    // After the password, with no guard held across the policy.
+    let decided = if handler.is_some() && activates(state) {
+        let asker = super::sc_port_gate::Asker {
+            config: sc.config,
+            source_mac: &requester.source_mac,
+            source_network: requester.source_network.as_ref(),
+            provenance: &requester.provenance,
+            invoke_id: request.invoke_id,
+        };
+        let storage = sc.config.sc_port_persistence.as_ref();
+        sc.gate.stage_activation(db, &asker, storage).await
+    } else {
+        Ok(Staged::none(sc.gate))
+    };
+    Checked(Ok((state, decided)))
+}
+
+/// Answer a ReinitializeDevice request: decode it, check its password with
+/// `check_password` and its state ([`checked`]), then run `handler` with
+/// the database write-locked. With no handler, or for a state Clause 16.4 does not
+/// define, a request that decodes is refused with SERVICES /
+/// SERVICE_REQUEST_DENIED before its password is compared (#2938): it is
+/// refused whatever the password, so the answer can't depend on it.
+///
+/// `report` gets [`Report::Accepted`] only once the request is accepted,
+/// meaning the handler accepted it and any Network Port activation
+/// succeeded, under the same guard and with no suspension before the reply
+/// is built: the place for the DCC restart transition and the Audit record
+/// (#1564).
+///
+/// **BACnet/SC ports** (#2852, `sc_port_gate`). A password alone never
+/// puts a BACnet/SC port's waiting values into effect: a hub that relays
+/// the request sees the password and can send it again. So for
+/// ACTIVATE_CHANGES or WARMSTART, after the password, what waits on those
+/// ports is copied under a read guard; with no guard held the policy is
+/// asked about each port's activation, for the change generation copied,
+/// the link prepares the copy, and storage is given what is to be in
+/// effect (`sc_port_activation`). Under the write guard, ahead of the
+/// B/IP check and the handler, a port with values waiting and no decision
+/// for its current generation refuses the request (a write landed after
+/// the copy, or nothing waited then), and after the B/IP activation what
+/// each decided port's link prepared is swapped in. A refusal answers an
+/// Error, with nothing put into effect on a BACnet/SC port and, when it
+/// comes ahead of the handler, on any port; `report` gets
+/// [`Report::ScPort`] for each port activated or refused, those activated
+/// ahead of a later port's refusal included. Storage is put back in step
+/// with the values in effect by [`Answered::settle`], with no guard or
+/// slot held, before the reply goes out.
+///
+/// A SimpleACK comes back with the hooks the handler registered, for the
+/// caller to run once it has handed the reply off. An Error comes back with
+/// none: they were dropped here. Either carries the reconnect of the links
+/// swapped.
+///
+/// This is the second of two passes: [`checked`], the first, decodes the
+/// request, checks the password and has the BACnet/SC ports' activations
+/// decided, with nothing locked; a caller takes any lock of its own
+/// between the two.
+pub(in crate::server) async fn guarded<'a>(
+    db: &RwLock<ObjectDatabase>,
+    request: &ConfirmedRequestPdu,
+    first: Checked<'a>,
+    handler: Option<&ReinitializeHandler>,
+    requester: Requester,
+    sc: ScPorts<'_>,
+    mut report: impl FnMut(Report<'_>, &mut ObjectDatabase),
+) -> Answered<'a> {
+    let mut staged = None;
+    let mut reconnects = Vec::new();
+    let outcome = match (first.0, handler) {
+        (Ok((state, decided)), Some(handler)) => {
+            let context = ReinitializeContext::new(
+                state,
+                requester.source_mac,
+                requester.source_network,
+                requester.provenance,
+                request.invoke_id,
+            );
+            let mut db = db.write().await;
+            let outcome = decided.and_then(|mut held| {
+                // The ports that went into effect, for the report: a
+                // refusal past the first leaves those in effect.
+                let mut activated = Vec::new();
+                let other = |error| (None, error);
+                let run = (|| {
+                    if activates(state) {
+                        sc.gate.check_decided(&db, &held)?;
+                    }
+                    // After the password (#2938): this refusal depends on the
+                    // device's pending Network Port settings, not the request.
+                    check_network_ports(state, &mut db).map_err(other)?;
+                    invoke(handler, &context, &mut db).map_err(other)?;
+                    activate_network_ports(state, &mut db).map_err(other)?;
+                    sc.gate
+                        .activate(&mut db, &mut held, &mut activated, &mut reconnects)
+                })();
+                for (port, in_effect) in &activated {
+                    report(Report::ScPort(*port, &Ok(()), Some(in_effect)), &mut db);
+                }
+                // Under the guard: which ports a refusal left with storage
+                // ahead, and what goes back.
+                held.left_ahead(&db);
+                staged = Some(held);
+                run
+            });
+            // Taken under the guard, so a clone the handler kept adds
+            // nothing later. A refusal drops them here, unrun.
+            let hooks = context.after_reply.take();
+            match outcome {
+                Ok(()) => {
+                    report(Report::Accepted(&context), &mut db);
+                    Ok(hooks)
+                }
+                Err((port, error)) => {
+                    let refused = Err(error);
+                    if let Some(port) = port {
+                        report(Report::ScPort(port, &refused, None), &mut db);
+                    }
+                    refused.map(|()| hooks)
+                }
+            }
+        }
+        // Refused in the first pass already; kept so no path accepts
+        // without a handler.
+        (Ok(_), None) => Err(services_error(ErrorCode::SERVICE_REQUEST_DENIED)),
+        (Err(error), _) => Err(error),
+    };
+    let (reply, mut after) = match outcome {
         Ok(hooks) => {
             let ack = Apdu::SimpleAck(SimpleAck {
                 invoke_id: request.invoke_id,
@@ -399,13 +537,60 @@ pub(in crate::server) async fn response(
             error_apdu(request.invoke_id, request.service_choice, &error),
             AfterReply::default(),
         ),
+    };
+    if let Some(reconnect) = super::sc_port_activation::Reconnect::new(reconnects) {
+        after.reconnect_first(reconnect);
     }
+    Answered {
+        reply,
+        after,
+        staged,
+    }
+}
+
+/// [`guarded`]'s answer, before storage is put back in step with what it
+/// left in effect.
+#[must_use = "storage is settled before the reply goes out"]
+pub(in crate::server) struct Answered<'a> {
+    reply: Apdu,
+    after: AfterReply,
+    staged: Option<Staged<'a>>,
+}
+
+impl Answered<'_> {
+    /// With no guard and no slot held: put each BACnet/SC port's storage
+    /// back to the values in effect where a refusal left it ahead, as
+    /// found under the guard ([`Staged::settle`]), then give the reply and
+    /// its after-reply work back. The activations' turn is given up here.
+    pub(in crate::server) async fn settle(self) -> (Apdu, AfterReply) {
+        if let Some(staged) = self.staged {
+            staged.settle().await;
+        }
+        (self.reply, self.after)
+    }
+}
+
+/// What [`checked`] and [`guarded`] need for a BACnet/SC port's activation.
+#[derive(Clone, Copy)]
+pub(in crate::server) struct ScPorts<'a> {
+    pub(in crate::server) gate: &'a super::sc_port_gate::ScPortGate,
+    pub(in crate::server) config: &'a ServerConfig,
+}
+
+/// What [`guarded`] reports under its guard.
+pub(in crate::server) enum Report<'a> {
+    /// The request was accepted.
+    Accepted(&'a ReinitializeContext),
+    /// A BACnet/SC port's waiting values were put into effect, with the
+    /// digests of what is now in effect, or their activation was refused.
+    ScPort(ObjectIdentifier, &'a Result<(), Error>, Option<&'a str>),
 }
 
 /// Full-server acceptance also owns the DCC restart transition and the
 /// request's Audit record (#1564), through `audit`, the requester's. Acquire
 /// the timer slot before the handler's database lock, as DCC
-/// replacement/expiry do.
+/// replacement/expiry do, and after the first pass, which may wait on a
+/// policy.
 ///
 /// An accepted restart that ends DISABLE_INITIATION records only its
 /// DEVICE_RESET: the implicit re-enable is part of the reset, not a
@@ -417,26 +602,52 @@ pub(in crate::server) async fn server_response<T: TransportPort + 'static>(
     audit: &mut super::audit_reporter::WriteAudit<'_, T>,
 ) -> (Apdu, AfterReply) {
     let cov_resume = services.cov_table.read().await.timed().clone();
-    let mut slot = services.dcc_timer.lock().await;
     let mut restart_accepted = false;
     // The password goes through the throttle both services share (#2915).
     let passwords = &services.dcc_outcomes.passwords;
     let check_password = |requester: &Requester, supplied: Option<&str>| {
         let configured = services.config.reinit_password.as_deref();
         let routed = requester.source_network.as_ref();
-        let checked = passwords.check(configured, supplied, &requester.source_mac, routed);
+        let claimed = (&requester.source_mac[..], routed);
+        let checked = passwords.check(configured, supplied, claimed, &requester.provenance);
         if let Err(refusal) = checked {
             passwords.record_reinit(refusal);
         }
         checked
     };
-    let reply = response(
+    let handler = services.config.on_reinitialize.as_ref();
+    let sc = ScPorts {
+        gate: &services.sc_ports,
+        config: &services.config,
+    };
+    // The policy decides a BACnet/SC port's activation in the first pass,
+    // and may take its time: the timer slot is taken only after it, as
+    // DeviceCommunicationControl takes it after its own policy, so a slow
+    // policy holds up neither that service nor a DISABLE timer's expiry.
+    let first = checked(
         &services.db,
         request,
         check_password,
-        services.config.on_reinitialize.as_ref(),
+        handler,
+        &requester,
+        sc,
+    )
+    .await;
+    let mut slot = services.dcc_timer.lock().await;
+    let answered = guarded(
+        &services.db,
+        request,
+        first,
+        handler,
         requester,
-        |context, db| {
+        sc,
+        |report, db| {
+            let context = match report {
+                Report::Accepted(context) => context,
+                Report::ScPort(port, result, in_effect) => {
+                    return audit.sc_port_activation(db, port, result, in_effect);
+                }
+            };
             if matches!(
                 context.state,
                 ReinitializedState::WARMSTART | ReinitializedState::COLDSTART
@@ -447,7 +658,7 @@ pub(in crate::server) async fn server_response<T: TransportPort + 'static>(
             if let Some(operation) = audit_operation(context.state) {
                 audit.device_operation(db, operation);
                 // A node's source Audit records it too (#2617).
-                if let Some(observer) = &services.config.accepted_reinitialize_audit {
+                if let Some(observer) = &services.accepted_reinitialize {
                     observer(db, operation, &context.audit_source());
                 }
             }
@@ -459,7 +670,9 @@ pub(in crate::server) async fn server_response<T: TransportPort + 'static>(
         // retains the aborted handle for later replacement/shutdown cleanup.
         super::dcc_timer::cancel(&mut slot).await;
     }
-    reply
+    // Storage is settled with neither the guard nor the slot held.
+    drop(slot);
+    answered.settle().await
 }
 
 /// The Audit operation an accepted request in `state` records (Clause 19.6,
@@ -592,7 +805,10 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
 }
 
 impl<T: TransportPort + 'static> ServerBuilder<T> {
-    /// Set the password required for ReinitializeDevice requests.
+    /// Set the password required for ReinitializeDevice requests. It needs
+    /// [`on_reinitialize`](Self::on_reinitialize): without a handler every
+    /// such request is refused before its password is compared, so the
+    /// build refuses a password alone with [`Error::InvalidConfig`].
     pub fn reinit_password(mut self, password: impl Into<String>) -> Self {
         self.config.reinit_password = Some(password.into());
         self
@@ -613,7 +829,10 @@ impl<T: TransportPort + 'static> ServerBuilder<T> {
 }
 
 impl BipServerBuilder {
-    /// Set the password required for ReinitializeDevice requests.
+    /// Set the password required for ReinitializeDevice requests. It needs
+    /// [`on_reinitialize`](Self::on_reinitialize): without a handler every
+    /// such request is refused before its password is compared, so the
+    /// build refuses a password alone with [`Error::InvalidConfig`].
     pub fn reinit_password(mut self, password: impl Into<String>) -> Self {
         self.config.reinit_password = Some(password.into());
         self
@@ -635,7 +854,10 @@ impl BipServerBuilder {
 
 #[cfg(feature = "sc-tls")]
 impl super::ScServerBuilder {
-    /// Set the password required for ReinitializeDevice requests.
+    /// Set the password required for ReinitializeDevice requests. It needs
+    /// [`on_reinitialize`](Self::on_reinitialize): without a handler every
+    /// such request is refused before its password is compared, so the
+    /// build refuses a password alone with [`Error::InvalidConfig`].
     pub fn reinit_password(mut self, password: impl Into<String>) -> Self {
         self.config.reinit_password = Some(password.into());
         self

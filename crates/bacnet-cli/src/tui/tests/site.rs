@@ -23,10 +23,12 @@ use bacnet_encoding::npdu::decode_npdu;
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_server::server::BACnetServer;
+use bacnet_services::who_is::IAmRequest;
 use bacnet_transport::port::{ReceivedNpdu, TransportPort};
 use bacnet_transport::test_transport::TestTransport;
 use bacnet_types::MacAddr;
-use bacnet_types::enums::{ConfirmedServiceChoice, Segmentation};
+use bacnet_types::enums::{ConfirmedServiceChoice, ObjectType, Segmentation};
+use bacnet_types::primitives::ObjectIdentifier;
 use bytes::Bytes;
 use ratatui::crossterm::event::KeyCode;
 use tokio::sync::mpsc;
@@ -43,6 +45,55 @@ use crate::tui::worker::{EVENT_CHANNEL_CAPACITY, EventSink, session};
 const UNRECOGNIZED_SERVICE: u8 = 9;
 /// Abort reason: the answer would need segmentation (Clause 20.1.6).
 const SEGMENTATION_NOT_SUPPORTED: u8 = 4;
+/// Abort reason: the device is out of resources.
+const OUT_OF_RESOURCES: u8 = 9;
+/// Device 4194303 as an object identifier: whichever device answers.
+const WILDCARD_DEVICE: [u8; 4] = [0x02, 0x3F, 0xFF, 0xFF];
+
+/// How a device that doesn't say which it is answers a ReadProperty of its
+/// Device object's Object_Identifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OwnId {
+    /// By the wildcard instance: an OBJECT / UNKNOWN_OBJECT error.
+    Refused,
+    /// By the wildcard instance: an ack naming Analog Value 1.
+    OtherObject,
+    /// By the wildcard instance: an ack for the wildcard instance itself,
+    /// which the client doesn't take for the device's.
+    WildcardAck,
+    /// By any instance: a PROPERTY / READ_ACCESS_DENIED error.
+    Denied,
+}
+
+impl OwnId {
+    /// The APDU answering `invoke_id`'s ReadProperty in `npdu`, when it is
+    /// one this device doesn't say which it is to.
+    fn answer(self, npdu: &[u8], invoke_id: u8, service: u8) -> Option<Vec<u8>> {
+        const WILDCARD: [u8; 4] = [0x02, 0x3F, 0xFF, 0xFF];
+        const VALUE_1: [u8; 4] = [0x00, 0x80, 0x00, 0x01];
+        const LAB: [u8; 4] = [0x02, 0x00, 0x00, 100];
+        // The object as an RP's [0], then Object_Identifier (75) as its [1].
+        let by_wildcard = [&[0x0C][..], &WILDCARD, &[0x19, 75]].concat();
+        let asked = match self {
+            Self::Denied => &[0x19, 75][..],
+            _ => &by_wildcard,
+        };
+        if service != ConfirmedServiceChoice::READ_PROPERTY.to_raw() || !npdu.ends_with(asked) {
+            return None;
+        }
+        let ack = |object: [u8; 4], value: [u8; 4]| {
+            let head = [0x30, invoke_id, service, 0x0C];
+            [&head[..], &object, &[0x19, 75, 0x3E, 0xC4], &value, &[0x3F]].concat()
+        };
+        let error = |class, code| vec![0x50, invoke_id, service, 0x91, class, 0x91, code];
+        Some(match self {
+            Self::Refused => error(1, 31),
+            Self::OtherObject => ack(LAB, VALUE_1),
+            Self::WildcardAck => ack(WILDCARD, LAB),
+            Self::Denied => error(2, 27),
+        })
+    }
+}
 
 /// How a server's port departs from a well-behaved device.
 #[derive(Debug, Clone, Copy, Default)]
@@ -51,6 +102,9 @@ pub(super) struct Quirks {
     pub(super) refuse_rpm: bool,
     /// Abort the first ReadPropertyMultiple as too large to send.
     pub(super) abort_first_rpm: bool,
+    /// Abort the first confirmed request of this service (its number) as
+    /// out of resources, in place of the device, which never sees it.
+    pub(super) abort_first: Option<u8>,
     /// Answer no confirmed request at all.
     pub(super) silent: bool,
     /// Reject SubscribeCOV and SubscribeCOVProperty as unknown services: a
@@ -76,12 +130,27 @@ pub(super) struct Quirks {
     /// Swallow this many confirmed requests, retries included, then
     /// answer: a device that was away for a while.
     pub(super) swallow_first: u8,
+    /// Fail a ReadProperty of Object_List by the wildcard instance with an
+    /// OBJECT / UNKNOWN_OBJECT error, as a device that answers it for its
+    /// own instance alone.
+    pub(super) refuse_wildcard_list: bool,
+    /// Don't say which device it is, this way.
+    pub(super) own_id: Option<OwnId>,
     /// How long frames take to reach this port: a slow device, whose
     /// requests stay outstanding that long.
     pub(super) latency: Duration,
     /// How much longer this device's acknowledgements of SubscribeCOV take
     /// than its other frames: its first notification arrives before them.
     pub(super) slow_cov_ack: Duration,
+    /// Give this number as the Time_Of_Device_Restart, read alone, that the
+    /// served device doesn't have (#3233).
+    pub(super) restarts: Option<u8>,
+    /// Refuse to say which device this is: the wildcard instance is no
+    /// object there.
+    pub(super) nameless: bool,
+    /// Name this device, asked for that alone, and be no other: another one
+    /// took the address of the served one.
+    pub(super) names: Option<u8>,
 }
 
 struct Port {
@@ -114,14 +183,31 @@ pub(super) struct Hub {
 impl Hub {
     /// Stop answering confirmed requests after the device's initial behavior was observed.
     pub(super) fn silence(&self, mac: &[u8]) {
+        self.quirks(mac, |quirks| quirks.silent = true);
+    }
+
+    /// Change how the port with `mac` departs from a well-behaved device.
+    pub(super) fn quirks(&self, mac: &[u8], change: impl FnOnce(&mut Quirks)) {
         let mut inner = self.inner.lock().unwrap();
-        inner
+        let port = inner
             .ports
             .iter_mut()
             .find(|port| port.mac.as_slice() == mac)
-            .expect("known test device")
-            .quirks
-            .silent = true;
+            .expect("known test device");
+        change(&mut port.quirks);
+    }
+
+    /// Device `instance` announces itself from `mac`, whoever is there.
+    pub(super) fn announce(&self, mac: &[u8], instance: u32) {
+        let mut npdu = bytes::BytesMut::from(&[0x01, 0x00, 0x10, 0x00][..]);
+        IAmRequest {
+            object_identifier: ObjectIdentifier::new(ObjectType::DEVICE, instance).unwrap(),
+            max_apdu_length: 1476,
+            segmentation_supported: Segmentation::NO_SEGMENTATION,
+            vendor_id: 0,
+        }
+        .encode(&mut npdu);
+        deliver(self, &MacAddr::from_slice(mac), &npdu, None);
     }
 
     /// The most confirmed requests that were ever outstanding at once to
@@ -295,14 +381,56 @@ fn deliver(hub: &Hub, source: &MacAddr, npdu: &[u8], to: Option<&[u8]>) {
                 let object_name = [[0x09, 77], [0x19, 77]]
                     .iter()
                     .any(|tag| npdu.windows(2).any(|pair| pair == tag));
+                // The wildcard Device as an RP's [0], then Object_List (76)
+                // as its [1].
+                let wildcard_list = [0x0C, 0x02, 0x3F, 0xFF, 0xFF, 0x19, 76];
+                let no_list = port.quirks.refuse_wildcard_list
+                    && npdu.windows(7).any(|octets| octets == wildcard_list);
+                let restarts = port.quirks.restarts.filter(|_| {
+                    let alone = service == ConfirmedServiceChoice::READ_PROPERTY.to_raw();
+                    alone && npdu.ends_with(&[0x19, 203])
+                });
+                let named = npdu.windows(4).any(|octets| octets == WILDCARD_DEVICE);
+                // Object_Identifier (75) of a Device object, read alone.
+                let another = port.quirks.names.filter(|_| {
+                    let alone = service == ConfirmedServiceChoice::READ_PROPERTY.to_raw();
+                    alone && npdu.ends_with(&[0x19, 75])
+                });
+                let its = |device: &u8| named || npdu.ends_with(&[*device, 0x19, 75]);
+                let nameless = match another {
+                    Some(device) => !its(&device),
+                    None => read && named && port.quirks.nameless,
+                };
                 let refused = (port.quirks.refuse_state_text && state_text)
                     || (port.quirks.refuse_object_name && object_name);
-                let answer = if (rpm && port.quirks.refuse_rpm) || (cov && port.quirks.refuse_cov) {
+                let own_id = port.quirks.own_id;
+                let own_id = own_id.and_then(|how| how.answer(npdu, invoke_id, service));
+                let answer = if let Some(apdu) = own_id {
+                    Some([vec![0x01, 0x00], apdu].concat())
+                } else if (rpm && port.quirks.refuse_rpm) || (cov && port.quirks.refuse_cov) {
                     Some(vec![0x01, 0x00, 0x60, invoke_id, UNRECOGNIZED_SERVICE])
                 } else if read && refused {
                     // Error PDU: class PROPERTY (2), code UNKNOWN_PROPERTY (32).
                     Some(vec![
                         0x01, 0x00, 0x50, invoke_id, service, 0x91, 2, 0x91, 32,
+                    ])
+                } else if let Some(value) = restarts
+                    .map(|restarts| vec![0x3E, 0x19, restarts, 0x3F])
+                    .or(another
+                        .filter(its)
+                        .map(|device| vec![0x3E, 0xC4, 0x02, 0, 0, device, 0x3F]))
+                {
+                    // A ComplexACK of what was asked with a sequence number,
+                    // or with the identifier of a Device object.
+                    let asked = &npdu[npdu.len() - 7..];
+                    let mut answer = vec![0x01, 0x00, 0x30, invoke_id, service];
+                    answer.extend_from_slice(asked);
+                    answer.extend_from_slice(&value);
+                    Some(answer)
+                } else if nameless {
+                    // Error PDU: class OBJECT (1), code UNKNOWN_OBJECT (31).
+                    Some(vec![
+                        0x01, 0x00, 0x50, invoke_id, service, 0x91, 1, 0x91, 31,
                     ])
                 } else if rpm && port.quirks.abort_first_rpm {
                     port.quirks.abort_first_rpm = false;
@@ -313,7 +441,10 @@ fn deliver(hub: &Hub, source: &MacAddr, npdu: &[u8], to: Option<&[u8]>) {
                         invoke_id,
                         SEGMENTATION_NOT_SUPPORTED,
                     ])
-                } else if rpm && port.quirks.fail_rpm {
+                } else if port.quirks.abort_first == Some(service) {
+                    port.quirks.abort_first = None;
+                    Some(vec![0x01, 0x00, 0x71, invoke_id, OUT_OF_RESOURCES])
+                } else if (rpm && port.quirks.fail_rpm) || no_list {
                     // Error PDU: class OBJECT (1), code UNKNOWN_OBJECT (31).
                     Some(vec![
                         0x01, 0x00, 0x50, invoke_id, service, 0x91, 1, 0x91, 31,
@@ -379,10 +510,14 @@ fn deliver(hub: &Hub, source: &MacAddr, npdu: &[u8], to: Option<&[u8]>) {
     }
 }
 
-pub(super) async fn bounded<T>(future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(60), future)
-        .await
-        .expect("in-process TUI test exceeded its deadline")
+/// How long one step of an in-process TUI test may take: these tests keep
+/// the 60 s they have had since #963, longer than the shared default.
+const TUI_STEP: Duration = Duration::from_secs(60);
+
+/// `future`'s output, or a panic naming the caller after [`TUI_STEP`].
+#[track_caller]
+pub(super) fn bounded<F: IntoFuture>(future: F) -> impl Future<Output = F::Output> {
+    bacnet_test_support::bounded_for(TUI_STEP, future)
 }
 
 /// A device with only its Device object, vendor 0, that doesn't segment.
@@ -409,7 +544,8 @@ pub(super) struct Server {
     pub(super) octet: u8,
     /// Its device instance.
     pub(super) instance: u32,
-    /// Its objects; a bare Device object when `None`.
+    /// Its objects; a bare Device object when `None`. The Device claims
+    /// the revision the database was built for.
     pub(super) database: Option<ObjectDatabase>,
     /// How its port misbehaves.
     pub(super) quirks: Quirks,
@@ -513,7 +649,12 @@ impl Site {
         let mut started = Vec::new();
         for server in servers {
             let (identity, database) = match server.database {
-                Some(database) => (lab_identity(server.instance), database),
+                // The Device claims the revision its database was built for.
+                Some(database) => {
+                    let claim = database.protocol_revision();
+                    let identity = lab_identity(server.instance).with_protocol_revision(claim);
+                    (identity, database)
+                }
                 None => bare_device(server.instance),
             };
             let identity = match server.max_apdu {

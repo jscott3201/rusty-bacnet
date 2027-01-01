@@ -20,18 +20,18 @@ use crate::client::{Discover, Find, ResolveScope, Scope};
 /// The client at station 1 of network 1, a router at station 254 of
 /// networks 1, 2 and 3, and on network 2 station 5 and on network 3
 /// station 6, both claiming N.
-struct Routed {
-    near: Arc<Bus>,
-    three: Arc<Bus>,
+pub(super) struct Routed {
+    pub(super) near: Arc<Bus>,
+    pub(super) three: Arc<Bus>,
     router: BACnetRouter,
-    servers: Vec<BACnetServer<TestTransport>>,
-    client: Client<TestTransport>,
-    sent: SendLog,
+    pub(super) servers: Vec<BACnetServer<TestTransport>>,
+    pub(super) client: Client<TestTransport>,
+    pub(super) sent: SendLog,
 }
 
 impl Routed {
     /// The lab, its client's port made by `port` on the near network.
-    async fn new(port: fn(&Arc<Bus>) -> TestTransport) -> Self {
+    pub(super) async fn new(port: impl FnOnce(&Arc<Bus>) -> TestTransport) -> Self {
         let (near, two, three) = (Bus::new(), Bus::new(), Bus::new());
         let ports = [(&near, 1), (&two, 2), (&three, 3)]
             .into_iter()
@@ -56,14 +56,14 @@ impl Routed {
     }
 
     /// Discover every network.
-    async fn discover(&self) -> Vec<Discovered> {
+    pub(super) async fn discover(&self) -> Vec<Discovered> {
         self.client
             .discover(Discover::global().wait(Duration::from_millis(500)))
             .await
             .unwrap()
     }
 
-    async fn stop(mut self) {
+    pub(super) async fn stop(mut self) {
         stop(std::mem::take(&mut self.servers)).await;
         self.router.stop().await.unwrap();
     }
@@ -310,8 +310,7 @@ async fn an_address_on_the_own_network_is_local() {
         lab.client.device(2002).await.unwrap().address(),
         local.address()
     );
-    let held = lab.client.limits().gate(&local.address()).acquire_owned();
-    let held = held.await.unwrap();
+    let held = lab.client.limits().turn(&local.address()).await.unwrap();
     let read = tokio::time::timeout(Duration::from_secs(10), name_of(&aliased)).await;
     assert!(read.is_err(), "the aliased name went past the local gate");
     drop(held);
@@ -358,8 +357,7 @@ async fn handles_named_before_the_number_is_learned_are_local_after() {
     assert_eq!(following.address(), local.address());
     let by_instance = lab.client.device(2002).await.unwrap();
     assert_eq!(by_instance.address(), local.address());
-    let held = lab.client.limits().gate(&local.address()).acquire_owned();
-    let held = held.await.unwrap();
+    let held = lab.client.limits().turn(&local.address()).await.unwrap();
     for handle in [&pinned, &following] {
         let read = tokio::time::timeout(Duration::from_secs(10), name_of(handle)).await;
         assert!(read.is_err(), "{handle:?} went past the local gate");

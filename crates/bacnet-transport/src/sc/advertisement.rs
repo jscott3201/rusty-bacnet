@@ -46,9 +46,20 @@ struct ListenerStatus {
     shutdown: tokio::sync::watch::Receiver<bool>,
     vmac: Vmac,
     uuid: [u8; 16],
+    /// The port configuration it accepts through, whose accept setting
+    /// says whether it accepts now (#2852).
+    port: Option<crate::sc_tls::ScPortTls>,
 }
 
 impl DirectIntake {
+    /// Whether the listener accepts through `port` (#2852).
+    #[cfg(feature = "sc-tls")]
+    pub(super) fn listens_through(&self, port: &crate::sc_tls::ScPortTls) -> bool {
+        (self.listener.as_ref())
+            .and_then(|listener| listener.port.as_ref())
+            .is_some_and(|listening| listening.same(port))
+    }
+
     pub(super) async fn recv(&mut self) -> Option<ReceivedNpdu> {
         match &mut self.npdus {
             Some(rx) => {
@@ -71,6 +82,10 @@ impl DirectIntake {
                 !*listener.shutdown.borrow()
                     && listener.vmac == _conn.local_vmac
                     && listener.uuid == _conn.device_uuid
+                    && listener
+                        .port
+                        .as_ref()
+                        .is_none_or(crate::sc_tls::ScPortTls::accepts)
             });
         #[cfg(not(feature = "sc-tls"))]
         false
@@ -97,7 +112,8 @@ impl<W: WebSocketPort> super::ScTransport<W> {
     /// `with_advertised_uris` for known URIs (AB.3.3), or leave the list empty.
     ///
     /// Rejects an already-started transport, duplicate registration or mismatched
-    /// VMAC/UUID before binding. Configure the device UUID first. Other errors
+    /// VMAC/UUID before binding, and one whose start failed as closed for
+    /// good. Configure the device UUID first. Other errors
     /// are those of [`crate::sc_tls::DirectListener::start`].
     ///
     /// ```no_run
@@ -122,6 +138,10 @@ impl<W: WebSocketPort> super::ScTransport<W> {
         config: crate::sc_tls::DirectAcceptConfig,
     ) -> Result<(Self, crate::sc_tls::DirectListener), bacnet_types::error::Error> {
         let unstarted = self.ws.get_mut_locked().is_some();
+        // A failed start used the socket: closed, as a start says (#3027).
+        if !unstarted && self.connection.is_none() && !self.stop_gate.is_stopped() {
+            return Err(self.start_refused());
+        }
         if !unstarted || self.direct_intake.npdus.is_some() {
             return Err(bacnet_types::error::Error::state(
                 bacnet_types::error::Lifecycle::AlreadyStarted,
@@ -133,6 +153,13 @@ impl<W: WebSocketPort> super::ScTransport<W> {
                 "SC direct listener identity does not match transport",
             ));
         }
+        // A listener of another configuration than the hub's: the link
+        // takes no port change (#2852).
+        let port = config.port().cloned();
+        let bound = self.observer.port_tls.locked().clone();
+        if !bound.is_some_and(|bound| port.as_ref().is_some_and(|port| port.same(&bound))) {
+            self.forget_hub_port();
+        }
         let (listener, rx) =
             crate::sc_tls::DirectListener::start_shared(config, self.direct_membership.clone())
                 .await?;
@@ -143,6 +170,7 @@ impl<W: WebSocketPort> super::ScTransport<W> {
                 shutdown: listener.shutdown_status(),
                 vmac: self.local_vmac,
                 uuid: self.device_uuid,
+                port,
             }),
         };
         Ok((self, listener))
@@ -215,7 +243,7 @@ pub(super) async fn reject<W: WebSocketPort>(
     );
     let mut bytes = BytesMut::new();
     encode_sc_message(&mut bytes, &nak);
-    if let Err(e) = budget.send(ws, &bytes).await? {
+    if let Err(e) = budget.send(ws, bytes.freeze()).await? {
         warn!("BACnet/SC advertisement NAK send error: {}", e);
     }
     Ok(true)
@@ -279,11 +307,8 @@ mod tests {
         }
         // Must-Understand destination options are faults, not replies.
         let mut mu = solicitation(None, None, &[]);
-        mu.dest_options.push(crate::sc_frame::ScOption {
-            option_type: 2,
-            must_understand: true,
-            data: Vec::new(),
-        });
+        mu.dest_options
+            .push(crate::sc_frame::ScOption::new(2, true, Vec::new()).unwrap());
         assert_eq!(solicited_advertisement_destination(&mu), None);
     }
 
@@ -305,10 +330,10 @@ mod tests {
         // The predicate accepts exactly the wire shapes the rejection gate
         // lets through as valid solicitations.
         let wire_valid = [0x05u8, 0x00, 0x22, 0x33];
-        let msg = decode_sc_message(&wire_valid).unwrap();
+        let msg = decode_sc_message(&bytes::Bytes::copy_from_slice(&wire_valid)).unwrap();
         assert_eq!(solicited_advertisement_destination(&msg), Some(None));
         let wire_payload = [0x05u8, 0x00, 0x22, 0x33, 0x00];
-        let msg = decode_sc_message(&wire_payload).unwrap();
+        let msg = decode_sc_message(&bytes::Bytes::copy_from_slice(&wire_payload)).unwrap();
         assert_eq!(solicited_advertisement_destination(&msg), None);
     }
 }

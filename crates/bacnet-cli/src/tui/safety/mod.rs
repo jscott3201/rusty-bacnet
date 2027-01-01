@@ -16,25 +16,55 @@
 
 pub(crate) mod audit;
 pub(crate) mod manage;
+pub(crate) mod revert;
 
-pub(crate) use bacnet_tool::safety::{
-    DEFAULT_MINUTES, Effect, FrontEnd, Gate, Level, MAX_MINUTES, Occupancy, Outcome, Planned,
-    Preview, Tier, WriteSpec, ledger,
-};
 #[cfg(test)]
-pub(crate) use bacnet_tool::safety::{Stored, plan};
+pub(crate) use bacnet_tool::safety::Stored;
+pub(crate) use bacnet_tool::safety::{
+    DEFAULT_MINUTES, Effect, Gate, Level, MAX_MINUTES, Occupancy, Outcome, Planned, Preview, Tier,
+    WriteSpec, ledger,
+};
 
-use self::ledger::Entry;
+use self::ledger::{Entry, OpenError};
 use super::profile::Safety;
+use bacnet_tool::safety::desk::Sent;
 
-/// A change waiting for its confirmation: a write preview, or a device
-/// management request. Both go through the one confirmation dialog.
+/// Why the session's ledger file can't be used (#2985), kept in parts so
+/// the ledger view shows the reason first and the file on a line of its
+/// own: however long the path, it never pushes the reason out of view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Unusable {
+    /// What is wrong: what in it was refused, or why it couldn't be read.
+    pub(crate) why: String,
+    /// The file.
+    pub(crate) path: String,
+}
+
+impl From<&OpenError> for Unusable {
+    fn from(error: &OpenError) -> Self {
+        let why = match error {
+            OpenError::Refused { why, .. } => format!("refused: {why}"),
+            OpenError::Unreadable { error, .. } => format!("unreadable: {error}"),
+            other => other.to_string(),
+        };
+        Self {
+            why,
+            path: error.path().display().to_string(),
+        }
+    }
+}
+
+/// A change waiting for its confirmation: a write preview, a device
+/// management request, or one device's entries in a revert-all. All go
+/// through the one confirmation dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Change {
     /// One WriteProperty or a WritePropertyMultiple batch.
     Write(Box<Preview>),
     /// DeviceCommunicationControl or ReinitializeDevice.
     Device(Box<manage::Request>),
+    /// One device's entries in a revert-all (#2968).
+    Revert(Box<revert::Revert>),
 }
 
 impl Change {
@@ -43,6 +73,7 @@ impl Change {
         match self {
             Self::Write(preview) => preview.device,
             Self::Device(request) => request.device,
+            Self::Revert(revert) => revert.group.device,
         }
     }
 
@@ -51,6 +82,7 @@ impl Change {
         match self {
             Self::Write(preview) => preview.gate.clone(),
             Self::Device(request) => request.gate(),
+            Self::Revert(revert) => revert.gate(),
         }
     }
 }
@@ -70,11 +102,15 @@ pub(crate) enum SafetyCommand {
         /// The session ran out.
         expired: bool,
     },
-    /// The user declined a confirmation; recorded, nothing sent. A device
-    /// management request comes without its password.
+    /// The user declined a confirmation, or it closed unanswered; recorded,
+    /// nothing sent. A device management request comes without its
+    /// password.
     Declined {
         /// What was declined.
         change: Change,
+        /// Its session ended while it was open: a reconnect or a disconnect
+        /// cleared it (#3022). Recorded with the reason `session-ended`.
+        ended: bool,
     },
     /// Read what the writes need and preview them.
     Prepare {
@@ -104,10 +140,14 @@ pub(crate) enum SafetyCommand {
         /// What was confirmed, password included.
         request: Box<manage::Request>,
     },
-    /// Undo every ledger entry, newest first.
+    /// Undo ledger entries, newest first: those confirmed, each as the
+    /// ledger held it when confirmed (#2968). One the ledger has changed
+    /// since stays.
     Revert {
         /// Request id, echoed.
         req: u64,
+        /// The entries confirmed.
+        entries: Vec<Entry>,
     },
     /// Leave the ledger's entries in place on exit, and say so in the log.
     Keep,
@@ -127,6 +167,10 @@ pub(crate) enum SafetyEvent {
         run: String,
         /// The ledger, entries from earlier runs included.
         ledger: Vec<Entry>,
+        /// Why the ledger file can't be used, and the file, when it can't
+        /// (#2985): it was refused or couldn't be read, so none of its
+        /// entries are listed or reverted, and no write is recorded.
+        refused: Option<Unusable>,
     },
     /// Armed for this many minutes.
     Armed {
@@ -149,13 +193,12 @@ pub(crate) enum SafetyEvent {
         /// The preview.
         preview: Box<Preview>,
     },
-    /// Writes, or a device management request, ended: each target's label
-    /// and outcome.
+    /// Writes, or a device management request, ended: each target's result.
     Done {
         /// The request it answers.
         req: u64,
         /// Per write.
-        outcomes: Vec<(String, Outcome)>,
+        outcomes: Vec<Sent>,
     },
     /// The ledger changed.
     Ledger(Vec<Entry>),
@@ -165,5 +208,9 @@ pub(crate) enum SafetyEvent {
         req: u64,
         /// Entries that could not be reverted.
         failed: usize,
+        /// Each entry confirmed but not reverted, its outcome saying why
+        /// (#2988), and each reverted whose outcome the audit log doesn't
+        /// hold (#2969).
+        left: Vec<Sent>,
     },
 }

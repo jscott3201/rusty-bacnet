@@ -40,9 +40,10 @@ fn write_tagged<S: EncodeSink + ?Sized>(
     let length = header_length(sink, contents)?;
     let mut header = [0; MAX_HEADER];
     let mut tail = &mut header[..];
-    let header_len = encode_tag_to_sink(&mut tail, tag, class, length)
-        .expect("seven octets hold any tag header");
-    sink.write_parts(&[&header[..header_len], lead, payload])?;
+    // Seven octets hold any tag header, so the staging write isn't refused.
+    let header_len = encode_tag_to_sink(&mut tail, tag, class, length)?;
+    let header = crate::sink::staged(&header, header_len)?;
+    sink.write_parts(&[header, lead, payload])?;
     Ok(header_len + contents)
 }
 

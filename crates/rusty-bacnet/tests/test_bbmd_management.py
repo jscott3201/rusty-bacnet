@@ -14,7 +14,7 @@ from rusty_bacnet import (
     BacnetError, BacnetTimeoutError, Bbmd,
 )
 from bvll_peer import RawPeer
-from test_endpoint_stub_parity import (
+from test_node_stub_parity import (
     installed_stub, runtime_arg_kinds, stub_arg_kinds, stub_classes, stub_method,
 )
 
@@ -28,14 +28,14 @@ class BbmdManagementTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(owner.stop(), 10)
 
     async def bbmd(self, instance, **options):
-        server = BACnetServer(instance, interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1", bbmd=Bbmd(**options))
+        server = BACnetServer.bip(instance, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1", bbmd=Bbmd(**options))
         await asyncio.wait_for(server.start(), 10)
         self.addAsyncCleanup(self.stop, server)
         return server, await server.local_address()
 
     async def client(self):
-        client = BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
+        client = BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
         await asyncio.wait_for(client.__aenter__(), 10)
         self.addAsyncCleanup(self.stop, client)
         return client
@@ -106,7 +106,7 @@ class BbmdManagementTests(unittest.IsolatedAsyncioTestCase):
                                     (BacnetBvlcNakError, BacnetTimeoutError)))
 
     async def test_bad_arguments_and_lifecycle(self):
-        client = BACnetClient(interface="127.0.0.1", port=0)
+        client = BACnetClient.bip(interface="127.0.0.1", port=0)
         with self.assertRaisesRegex(RuntimeError, "not started"):
             await client.read_bdt("127.0.0.1:47808")
         for bad in ("not an address", "0.0.0.0:47808", "127.0.0.1:0"):

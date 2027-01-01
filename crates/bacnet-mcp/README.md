@@ -34,8 +34,14 @@ Turtle, and, when a profile allows it, write and revert values.
   tiers, ledger and audit log (`bacnet-tool::safety`): the client's
   confirmation may approve T1 writes only, a plan grant the writes it
   names, and the confirmation state is sealed for its caller, single use
-  and short-lived.
+  and short-lived. A write off the T1 allow-list is T3 at any priority, a
+  plan never covers a write whose tier comes from the object type nor a
+  property whose value is a priority, an address or a place to write or
+  report to, or what an object writes at its own priority,
+  and a Command object's Present_Value, Program_Change, a Network
+  Port's Command and File_Size of a File a BACnet/SC port keeps a certificate
+  in are never sent.
 
-Experimental in 0.16; the API (`McpServer`, `Policy`) may change in any
+Experimental in 0.17; the API (`McpServer`, `Policy`) may change in any
 release before 1.0. The design is
 [`docs/design/mcp.md`](https://github.com/jscott3201/rusty-bacnet/blob/dev/docs/design/mcp.md).

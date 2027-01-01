@@ -5,8 +5,8 @@
 use super::super::*;
 use super::*;
 use bacnet_objects::event_enrollment::EventEnrollmentEvalState;
+use bacnet_objects::host::EnrollmentEval;
 use bacnet_objects::property_metadata::PropertyMetadata;
-use bacnet_objects::traits::EnrollmentEval;
 use bacnet_types::constructed::ChangeOfValueCriteria;
 use std::borrow::Cow;
 

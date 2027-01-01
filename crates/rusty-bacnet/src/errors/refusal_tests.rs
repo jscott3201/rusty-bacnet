@@ -3,7 +3,9 @@
 //! untyped error they replace did, whose text led with its prefix.
 
 use super::*;
-use bacnet_types::error::{Lifecycle, PersistenceError, PersistenceErrorKind, Refusal};
+use bacnet_types::error::{
+    Lifecycle, PersistenceError, PersistenceErrorKind, Refusal, TogetherError,
+};
 
 /// Every lifecycle state raises `BacnetStateError` (also a `BacnetError`
 /// and a `RuntimeError`) with its text and the state's name in `state`;
@@ -23,7 +25,7 @@ fn local_refusals_raise_their_class_with_their_text() {
                 "already_started",
             ),
             (
-                Error::state(Lifecycle::NotRunning, "endpoint session is not running"),
+                Error::state(Lifecycle::NotRunning, "endpoint node is not running"),
                 "not_running",
             ),
             (
@@ -59,12 +61,14 @@ fn local_refusals_raise_their_class_with_their_text() {
         }
         assert!(class.getattr("state").unwrap().is_none());
         let refusals = [
-            Error::invalid_config("endpoint session queue capacity must be greater than zero"),
+            Error::invalid_config("endpoint node queue capacity must be greater than zero"),
             Error::invalid_argument("invalid local Network-Number-Is NPDU"),
-            Error::unsupported("source Audit requires the session's link"),
+            Error::unsupported("source Audit requires the node's link"),
             Error::LimitReached(
                 Refusal::new("A router needs 1 to {} ports, not {}").with_values(255, 256),
             ),
+            // Held back from requests kept together (#3231), unsent.
+            Error::Together(TogetherError::TimeOver),
             // Persisted state (#1833), damaged or a backend's failure: the
             // base class too, as the untyped text it replaces was.
             Error::from(
@@ -192,6 +196,65 @@ fn the_bindings_own_lifecycle_checks_raise_the_state_error() {
             assert_eq!(value.str().unwrap().to_str().unwrap(), text);
             let named: String = value.getattr("state").unwrap().extract().unwrap();
             assert_eq!(named, state, "{text}");
+        }
+    });
+}
+
+/// A routing-table query whose client's receive side ended by itself
+/// (#3173), as its link failing ends it, raises the base exception with the
+/// error's text, as a request's `ReceiveEnded` does: not the state error a
+/// stop raises.
+#[test]
+fn a_routing_table_query_the_receive_end_cut_off_raises_the_base_exception() {
+    use bacnet_client::client::{ReceiveEnd, RoutingTableError};
+    Python::initialize();
+    Python::attach(|py| {
+        let ended = RoutingTableError::ReceiveEnded {
+            end: ReceiveEnd::LinkClosed,
+        };
+        let text = ended.to_string();
+        let raised = routing_table_err(ended);
+        let value = raised.value(py);
+        assert!(value.get_type().is(py.get_type::<BacnetError>()), "{text}");
+        assert_eq!(value.str().unwrap().to_str().unwrap(), text);
+        assert!(text.contains("receive side ended"), "{text}");
+    });
+}
+
+/// What a router's application port refuses a client's send with, while the
+/// router runs, is a `BacnetTransportError` and no `BacnetStateError`: a
+/// port that is down names its network, with errno `ENETDOWN` (#2875), and
+/// a network the router doesn't know has errno `ENETUNREACH`.
+#[test]
+fn a_running_routers_refusals_raise_a_transport_error_with_their_errno() {
+    use bacnet_network::router::{OriginateError, OriginateFailure};
+    use std::io::ErrorKind;
+    Python::initialize();
+    Python::attach(|py| {
+        for (kind, failure, errno, text) in [
+            (
+                ErrorKind::NetworkDown,
+                OriginateFailure::PortDown { network: 2 },
+                "ENETDOWN",
+                "network 2 is down",
+            ),
+            (
+                ErrorKind::NetworkUnreachable,
+                OriginateFailure::Refused(OriginateError::NoRoute),
+                "ENETUNREACH",
+                "",
+            ),
+        ] {
+            let raised = to_py_err(Error::Transport(std::io::Error::new(kind, failure)));
+            assert!(raised.is_instance(py, transport_error_type(py).unwrap().bind(py)));
+            assert!(!raised.is_instance(py, state_error_type(py).unwrap().bind(py)));
+            let value = raised.value(py);
+            let expected = py.import("errno").unwrap().getattr(errno).unwrap();
+            assert!(
+                value.getattr("errno").unwrap().eq(expected).unwrap(),
+                "{errno}"
+            );
+            assert!(value.to_string().contains(text), "{value}");
         }
     });
 }

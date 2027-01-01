@@ -158,7 +158,14 @@ pub(crate) fn algorithms(der: &[u8]) -> ScCertificateAlgorithms {
 
 /// The two algorithms of a parsed certificate.
 pub(crate) fn of_certificate(certificate: &X509Certificate<'_>) -> ScCertificateAlgorithms {
-    let key = certificate.public_key();
+    ScCertificateAlgorithms::new(
+        of_public_key(certificate.public_key()),
+        ScSignatureAlgorithm::from_oid(&oid_text(&certificate.signature_algorithm.algorithm)),
+    )
+}
+
+/// The algorithm of a parsed public key.
+pub(crate) fn of_public_key(key: &SubjectPublicKeyInfo<'_>) -> ScPublicKeyAlgorithm {
     let curve = key
         .algorithm
         .parameters
@@ -170,13 +177,10 @@ pub(crate) fn of_certificate(certificate: &X509Certificate<'_>) -> ScCertificate
     let rsa_bits = RSAPublicKey::from_der(&key.subject_public_key.data)
         .ok()
         .map_or(0, |(_, rsa)| u16::try_from(rsa.key_size()).unwrap_or(0));
-    ScCertificateAlgorithms::new(
-        ScPublicKeyAlgorithm::from_oid(
-            &oid_text(&key.algorithm.algorithm),
-            curve.as_deref(),
-            rsa_bits,
-        ),
-        ScSignatureAlgorithm::from_oid(&oid_text(&certificate.signature_algorithm.algorithm)),
+    ScPublicKeyAlgorithm::from_oid(
+        &oid_text(&key.algorithm.algorithm),
+        curve.as_deref(),
+        rsa_bits,
     )
 }
 

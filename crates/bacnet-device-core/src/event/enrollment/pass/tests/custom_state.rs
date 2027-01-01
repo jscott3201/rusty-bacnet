@@ -2,7 +2,8 @@ use super::super::*;
 use super::integration::{ReferenceValueObject, indexed_reference_value, reference_value};
 use bacnet_objects::analog::{AnalogInputObject, AnalogValueObject};
 use bacnet_objects::binary::BinaryValueObject;
-use bacnet_objects::traits::BACnetObject;
+use bacnet_objects::host::EventNumbers;
+use bacnet_objects::traits::{BACnetObject, LocalInputValue};
 use bacnet_types::constructed::{
     BACnetEventParameter, BACnetPropertyStates, ChangeOfValueCriteria,
 };
@@ -257,31 +258,9 @@ fn source_less_unindexed_cov_does_not_reuse_a_retargeted_baseline() {
 
     db.get_mut(&second_oid)
         .unwrap()
-        .write_property(
-            PropertyIdentifier::OUT_OF_SERVICE,
-            None,
-            PropertyValue::Boolean(true),
-            None,
-        )
-        .unwrap();
-    db.get_mut(&second_oid)
+        .local_input()
         .unwrap()
-        .write_property_from(
-            PropertyIdentifier::PRESENT_VALUE,
-            None,
-            PropertyValue::Real(100.0),
-            None,
-            &crate::event::enrollment::pass::tests::helpers::test_origin(),
-        )
-        .unwrap();
-    db.get_mut(&second_oid)
-        .unwrap()
-        .write_property(
-            PropertyIdentifier::OUT_OF_SERVICE,
-            None,
-            PropertyValue::Boolean(false),
-            None,
-        )
+        .apply_local_input(LocalInputValue::present_value(PropertyValue::Real(100.0)))
         .unwrap();
     assert_eq!(evaluate_event_enrollments(&mut db, 1).len(), 1);
 }

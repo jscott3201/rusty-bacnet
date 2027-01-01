@@ -10,7 +10,6 @@ mod contention_tests;
 mod delayed_echo_tests;
 #[cfg(test)]
 mod differential;
-mod echo;
 #[cfg(test)]
 mod gap_tests;
 mod local_echo;
@@ -163,7 +162,9 @@ impl Sim {
                 return;
             }
             if let Some(grace) = spec.echo_grace {
-                host.filter.start(&write.frame, write.ended, grace);
+                host.filter
+                    .start(&write.frame, write.ended, grace)
+                    .expect("the filter holds any frame a simulated core sends");
                 write.hunting = true;
             } else {
                 self.host_complete(node);

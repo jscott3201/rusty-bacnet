@@ -15,6 +15,7 @@ use crate::handlers::{
 };
 use bacnet_device_core::read::ReadFailure;
 use bacnet_objects::trend::TrendLogObject;
+use bacnet_types::hex;
 
 /// The parity fixture with a Trend Log, whose Log_Buffer a read refuses.
 fn pin_database(identity: &bacnet_objects::DeviceIdentity) -> ObjectDatabase {
@@ -26,10 +27,6 @@ fn pin_database(identity: &bacnet_objects::DeviceIdentity) -> ObjectDatabase {
 
 fn ai(instance: u32) -> ObjectIdentifier {
     oid(ObjectType::ANALOG_INPUT, instance)
-}
-
-fn hex(octets: &[u8]) -> String {
-    octets.iter().map(|octet| format!("{octet:02x}")).collect()
 }
 
 /// What a request reads: per object, each property and its array index.
@@ -310,7 +307,7 @@ fn pinned(name: &str) -> Option<String> {
     .unwrap();
     PINS.iter()
         .find(|(pinned, _)| *pinned == name)
-        .map(|(_, pin)| pin.replace("{version}", &hex(&version)))
+        .map(|(_, pin)| pin.replace("{version}", &hex::encode(&version)))
 }
 
 /// Collects every answer that differs from its pin, so one run reports
@@ -320,7 +317,7 @@ struct Mismatches(Vec<String>);
 
 impl Mismatches {
     fn check(&mut self, name: &str, answer: &[u8]) {
-        let answer = hex(answer);
+        let answer = hex::encode(answer);
         if pinned(name).as_ref() != Some(&answer) {
             self.0.push(format!("(\"{name}\", \"{answer}\"),"));
         }
@@ -371,8 +368,8 @@ async fn rpm_answers_are_pinned() {
         let mut unbounded = BytesMut::new();
         handle_read_property_multiple(&parity.db, &body, &mut unbounded).unwrap();
         assert_eq!(
-            hex(&unbounded),
-            hex(service_ack(&server)),
+            hex::encode(&unbounded),
+            hex::encode(service_ack(&server)),
             "{}: the unbounded handler",
             case.name
         );
@@ -523,6 +520,6 @@ fn rpm_byte_limit_sweep_is_pinned() {
         first_fits,
         [16, 25, 31, 39, 54, 62, 80, 88, 128, 151, 161],
         "{}",
-        hex(ack)
+        hex::encode(ack)
     );
 }

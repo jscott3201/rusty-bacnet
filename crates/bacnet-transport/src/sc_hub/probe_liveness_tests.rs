@@ -46,7 +46,7 @@ impl Sim {
     async fn new(connector: Connector) -> Self {
         let tls = TestTls::new();
         let hub = start(&tls, ScHubProbePolicy::default()).await;
-        until(|| hub.hub.tasks.probe_sweeps.load(Ordering::Acquire) == 1).await;
+        until!(|| hub.hub.tasks.probe_sweeps.load(Ordering::Acquire) == 1).await;
         let mut peer = poll_io(ControlledPeer::open(&tls, &hub)).await;
         poll_io(peer.connect(VMAC[0])).await;
         Self {
@@ -84,7 +84,7 @@ impl Sim {
         if self.now_s.is_multiple_of(SCAN_S) {
             self.sweeps += 1;
             let want = self.sweeps;
-            until(|| self.hub.hub.tasks.probe_sweeps.load(Ordering::Acquire) == want).await;
+            until!(|| self.hub.hub.tasks.probe_sweeps.load(Ordering::Acquire) == want).await;
             self.after_sweep().await;
         }
         if let Connector::IgnoresProbes { timeout_s } = self.connector

@@ -3,6 +3,7 @@
 //! (#2227, #2228).
 use super::*;
 use crate::handlers::handle_audit_notification;
+use bacnet_objects::log_persistence::LockPolicy;
 use bacnet_services::audit::AuditNotificationRequest;
 
 /// Device `instance` whose APDU_Timeout is `apdu_timeout` (0 is invalid for
@@ -31,7 +32,7 @@ fn the_audit_helper_reads_apdu_timeout_from_the_named_device() {
     let request = AuditNotificationRequest {
         notifications: vec![notification(AuditOperation::WRITE)],
     };
-    let store = Arc::new(MemoryPersistence::default());
+    let store = Arc::new(HeldAuditStorage::default());
     let db = super::super::audit_notification_tests::database_with_device(store, 7, None);
     let mut db = Arc::into_inner(db).unwrap().into_inner();
     db.add(device(10, 3000)).unwrap();
@@ -64,8 +65,9 @@ fn the_audit_helper_reads_apdu_timeout_from_the_named_device() {
 /// the binding a peer holds for it.
 #[tokio::test(start_paused = true)]
 async fn the_sink_and_forwarder_follow_the_identity_device_beside_a_lower_one() {
-    let store = Arc::new(MemoryPersistence::default());
-    let mut log = AuditLogObject::new(7, "forwarder", 16, store.clone()).unwrap();
+    let store = Arc::new(HeldAuditStorage::default());
+    let mut log =
+        AuditLogObject::new(7, "forwarder", 16, store.clone(), LockPolicy::Require).unwrap();
     log.set_member_of(Some(BACnetDeviceObjectReference {
         device_identifier: Some(oid(ObjectType::DEVICE, 10)),
         ..parent()
@@ -91,8 +93,9 @@ async fn the_sink_and_forwarder_follow_the_identity_device_beside_a_lower_one() 
 /// from, so forwarding stays unconfigured, bound identity or not.
 #[tokio::test(start_paused = true)]
 async fn forwarding_stays_unconfigured_without_the_identity_device_object() {
-    let store = Arc::new(MemoryPersistence::default());
-    let mut log = AuditLogObject::new(7, "forwarder", 16, store.clone()).unwrap();
+    let store = Arc::new(HeldAuditStorage::default());
+    let mut log =
+        AuditLogObject::new(7, "forwarder", 16, store.clone(), LockPolicy::Require).unwrap();
     log.set_member_of(Some(parent()));
     let binding = DeviceBinding::local(oid(ObjectType::DEVICE, 20), [2]).unwrap();
     let (server, wire) = start_on(&[], log, Some(binding), 1476).await;

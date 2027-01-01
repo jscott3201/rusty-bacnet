@@ -49,7 +49,7 @@ async fn network_creation_stops_at_ten_thousand_objects() {
         .build()
         .await
         .unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_end)
         .build()
         .await

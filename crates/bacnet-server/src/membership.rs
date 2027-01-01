@@ -21,6 +21,7 @@
 //! (#2264, #2265). Lock order is the server's: the database guard, then the
 //! COV table.
 
+use bacnet_objects::host::MembershipChanges;
 use std::sync::Arc;
 
 use bacnet_objects::database::ObjectDatabase;
@@ -71,7 +72,7 @@ pub(crate) async fn settle_for_staging(
 /// objects they changed and those the queue names collected for COV.
 /// Returns whether there was any.
 pub(crate) fn drain(db_w: &mut ObjectDatabase, commit: &mut BackgroundCommit) -> bool {
-    let work = db_w.take_membership_work_internal();
+    let work = db_w.take_membership_work();
     if work.is_empty() {
         return false;
     }
@@ -99,7 +100,7 @@ pub(crate) async fn settle_committed(
 pub(crate) fn install_waker(db: &mut ObjectDatabase) -> Arc<Notify> {
     let notify = Arc::new(Notify::new());
     let waker = Arc::clone(&notify);
-    db.set_membership_waker_internal(Some(Arc::new(move || waker.notify_one())));
+    db.set_membership_waker(Some(Arc::new(move || waker.notify_one())));
     notify.notify_one();
     notify
 }

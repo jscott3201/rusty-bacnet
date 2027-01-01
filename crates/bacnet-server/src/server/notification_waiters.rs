@@ -28,7 +28,7 @@
 //! request fails, an Audit record is dropped or kept for a retry as it would
 //! be then, and a COV report is owed a look.
 //!
-//! A pool that keeps the server a reserve, an endpoint session's with a
+//! A pool that keeps the server a reserve, an endpoint node's with a
 //! server role, refuses the rest by that rule even with other IDs free: a
 //! server-only session's too, with no client attached to take them. So a
 //! head that was owed an ID wakes the pool's waits for one as it leaves the

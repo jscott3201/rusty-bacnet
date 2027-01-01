@@ -99,9 +99,9 @@ async fn source_read_range_choices_empty_and_multiple_items_both_modes() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     for confirmed in [false, true] {
-        let mut session = session(database(confirmed), SessionRole::Both, &sink);
-        session.start().await.unwrap();
-        let client = client_of(&session);
+        let mut node = node(database(confirmed), &sink).await;
+        node.start().await.unwrap();
+        let client = client_of(&node);
         let mut sequence = 0;
         for range in ranges() {
             for count in [0, 2] {
@@ -111,7 +111,7 @@ async fn source_read_range_choices_empty_and_multiple_items_both_modes() {
                 assert_eq!(rr.range, range);
                 let (expected, ack) = range_ack(invoke, &rr, count);
                 send(&peer, &request.source_mac, ack).await;
-                let actual = timeout(WAIT, read).await.unwrap().unwrap().unwrap();
+                let actual = bounded_for(WAIT, read).await.unwrap().unwrap();
                 assert_eq!(actual.object_identifier, expected.object_identifier);
                 assert_eq!(actual.property_identifier, expected.property_identifier);
                 assert_eq!(actual.property_array_index, expected.property_array_index);
@@ -153,8 +153,8 @@ async fn source_read_range_choices_empty_and_multiple_items_both_modes() {
                 }
             }
         }
-        session.stop().await.unwrap();
-        assert_eq!(session.active_leases(), 0);
+        node.stop().await.unwrap();
+        assert_eq!(node.active_leases(), 0);
     }
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
@@ -167,9 +167,9 @@ async fn source_read_range_segmented_answer_is_reassembled_and_recorded() {
     use bacnet_encoding::apdu::SegmentAck;
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(database(false), &sink).await;
+    node.start().await.unwrap();
+    let client = client_of(&node);
     let read = range_start(&client, peer.local_mac(), None);
     let request = receive(&mut requests).await;
     let (invoke, rr) = range_request(&request);
@@ -199,7 +199,7 @@ async fn source_read_range_segmented_answer_is_reassembled_and_recorded() {
             "segment {sequence}: {acknowledged:?}"
         );
     }
-    let actual = timeout(WAIT, read).await.unwrap().unwrap().unwrap();
+    let actual = bounded_for(WAIT, read).await.unwrap().unwrap();
     assert_eq!(actual.item_count, expected.item_count);
     assert_eq!(actual.item_data, expected.item_data);
     assert_eq!(actual.first_sequence_number, expected.first_sequence_number);
@@ -210,8 +210,8 @@ async fn source_read_range_segmented_answer_is_reassembled_and_recorded() {
     assert_eq!(record.result, None);
     assert!(records.try_recv().is_err());
     drop(client);
-    session.stop().await.unwrap();
-    assert_eq!(session.active_leases(), 0);
+    node.stop().await.unwrap();
+    assert_eq!(node.active_leases(), 0);
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -223,9 +223,10 @@ async fn source_read_range_segmented_answer_is_reassembled_and_recorded() {
 async fn source_read_range_terminal_errors_are_reported() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(database(false), &sink).await;
+    node.start().await.unwrap();
+    unclocked(&node).await;
+    let client = client_of(&node);
     for case in 0..8 {
         let read = range_start(&client, peer.local_mac(), None);
         let request = receive(&mut requests).await;
@@ -281,7 +282,7 @@ async fn source_read_range_terminal_errors_are_reported() {
         if let Some(reply) = reply {
             send(&peer, &request.source_mac, reply).await;
         }
-        assert!(timeout(WAIT, read).await.unwrap().unwrap().is_err());
+        assert!(bounded_for(WAIT, read).await.unwrap().is_err());
         let (record, _) = notification(&receive(&mut records).await, false);
         assert_eq!(record.result, Some(expected), "case{case}");
         assert_eq!(record.invoke_id, Some(invoke_id));
@@ -292,8 +293,8 @@ async fn source_read_range_terminal_errors_are_reported() {
         assert!(record.target_value.is_none());
     }
     assert!(requests.try_recv().is_err());
-    session.stop().await.unwrap();
-    assert_eq!(session.active_leases(), 0);
+    node.stop().await.unwrap();
+    assert_eq!(node.active_leases(), 0);
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -302,9 +303,10 @@ async fn source_read_range_terminal_errors_are_reported() {
 async fn source_read_range_invalid_preflight_does_not_consume_sequence_or_lease() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(database(false), &sink).await;
+    node.start().await.unwrap();
+    unclocked(&node).await;
+    let client = client_of(&node);
     for (property, index, range) in [
         (PropertyIdentifier::ALL, None, None),
         (PropertyIdentifier::REQUIRED, None, None),
@@ -371,13 +373,9 @@ async fn source_read_range_invalid_preflight_does_not_consume_sequence_or_lease(
             .await
             .is_err()
     );
-    assert_eq!(session.active_leases(), 0);
+    assert_eq!(node.active_leases(), 0);
     assert_eq!(
-        session
-            .source_audit
-            .as_ref()
-            .unwrap()
-            .available_operations(),
+        node.source_audit.as_ref().unwrap().available_operations(),
         64
     );
     assert!(requests.try_recv().is_err());
@@ -392,7 +390,7 @@ async fn source_read_range_invalid_preflight_does_not_consume_sequence_or_lease(
         record.source_timestamp,
         Some(BACnetTimeStamp::SequenceNumber(0))
     );
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -407,9 +405,9 @@ async fn source_read_range_lenient_keeps_a_zero_first_sequence_page() {
 
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
-    session.start().await.unwrap();
-    let shared = client_of(&session);
+    let mut node = node(database(false), &sink).await;
+    node.start().await.unwrap();
+    let shared = client_of(&node);
     let request = ReadRangeRequest {
         object_identifier: target(),
         property_identifier: PropertyIdentifier::LOG_BUFFER,
@@ -441,7 +439,7 @@ async fn source_read_range_lenient_keeps_a_zero_first_sequence_page() {
             service_ack: bytes.freeze(),
         });
         send(&peer, &received.source_mac, pdu).await;
-        let outcome = timeout(WAIT, read).await.unwrap().unwrap();
+        let outcome = bounded_for(WAIT, read).await.unwrap();
         let (record, _) = notification(&receive(&mut records).await, false);
         match validation {
             ReadRangeValidation::Strict => {
@@ -463,8 +461,8 @@ async fn source_read_range_lenient_keeps_a_zero_first_sequence_page() {
         }
         assert_eq!(record.result, None, "{validation:?}");
     }
-    session.stop().await.unwrap();
-    assert_eq!(session.active_leases(), 0);
+    node.stop().await.unwrap();
+    assert_eq!(node.active_leases(), 0);
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -479,9 +477,9 @@ async fn read_log_page_finds_the_oldest_record_and_decodes_its_page() {
 
     let (peer, mut requests) = network().await;
     let (sink, _records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(database(false), &sink).await;
+    node.start().await.unwrap();
+    let client = client_of(&node);
     let mac = peer.local_mac().to_vec();
     let log = oid(ObjectType::TREND_LOG, 3);
     let read = tokio::spawn(async move {
@@ -551,27 +549,27 @@ async fn read_log_page_finds_the_oldest_record_and_decodes_its_page() {
         service_ack: bytes.freeze(),
     });
     send(&peer, &envelope.source_mac, pdu).await;
-    let page = timeout(WAIT, read).await.unwrap().unwrap().unwrap();
+    let page = bounded_for(WAIT, read).await.unwrap().unwrap();
     assert_eq!(page.records.len(), 2);
     assert_eq!(page.first_sequence_number, Some(1));
     assert_eq!(page.next, LogCursor::Sequence(3));
     assert!(!page.done);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
 
-/// A caller that goes away loses nothing: the session's task retries the
+/// A caller that goes away loses nothing: the node's task retries the
 /// ReadRange unchanged and records its answer once; a stop then ends a
 /// request still waiting and gives no further client.
 #[tokio::test(start_paused = true)]
 async fn source_read_range_cancelled_caller_keeps_one_retry_record_and_stop_releases() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
-    session.client_config.apdu_retries = 1;
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(database(false), &sink).await;
+    node.client_config.requests = node.client_config.requests.with_apdu_retries(1);
+    node.start().await.unwrap();
+    let client = client_of(&node);
     let read = range_start(&client, peer.local_mac(), None);
     let first = receive(&mut requests).await;
     let (invoke, rr) = range_request(&first);
@@ -590,11 +588,11 @@ async fn source_read_range_cancelled_caller_keeps_one_retry_record_and_stop_rele
     );
     let read = range_start(&client, peer.local_mac(), None);
     receive(&mut requests).await;
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     assert!(read.await.unwrap().is_err());
-    assert_eq!(session.active_leases(), 0);
+    assert_eq!(node.active_leases(), 0);
     drop(client);
-    assert!(session.client().is_err());
+    assert!(node.client().is_err());
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -604,9 +602,9 @@ async fn source_read_range_snapshot_and_generation_survive_recipient_change() {
     let (peer, mut requests) = network().await;
     let (old, mut old_records) = network().await;
     let (new, mut new_records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &old);
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(database(false), &old).await;
+    node.start().await.unwrap();
+    let client = client_of(&node);
     let read = range_start(&client, peer.local_mac(), None);
     let envelope = receive(&mut requests).await;
     let (invoke, rr) = range_request(&envelope);
@@ -614,10 +612,7 @@ async fn source_read_range_snapshot_and_generation_survive_recipient_change() {
         network_number: 0,
         mac_address: MacAddr::from_slice(new.local_mac()),
     });
-    session
-        .write_audit_recipient(Some(recipient))
-        .await
-        .unwrap();
+    node.write_audit_recipient(Some(recipient)).await.unwrap();
     assert_eq!(
         notification(&receive(&mut old_records).await, false)
             .0
@@ -657,8 +652,8 @@ async fn source_read_range_snapshot_and_generation_survive_recipient_change() {
         AuditOperation::READ
     );
     assert!(old_records.try_recv().is_err());
-    session.stop().await.unwrap();
-    assert_eq!(session.active_leases(), 0);
+    node.stop().await.unwrap();
+    assert_eq!(node.active_leases(), 0);
     peer.stop().await.unwrap();
     old.stop().await.unwrap();
     new.stop().await.unwrap();
@@ -668,15 +663,15 @@ async fn source_read_range_snapshot_and_generation_survive_recipient_change() {
 async fn source_read_range_drop_unblocks_retained_caller_and_releases_database() {
     let (peer, mut requests) = network().await;
     let (sink, _records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
-    session.start().await.unwrap();
-    let db = Arc::clone(session.database.as_ref().unwrap());
-    let client = client_of(&session);
+    let mut node = node(database(false), &sink).await;
+    node.start().await.unwrap();
+    let db = Arc::clone(node.database.as_ref().unwrap());
+    let client = client_of(&node);
     let read = range_start(&client, peer.local_mac(), None);
     receive(&mut requests).await;
-    let coordinator = Arc::clone(&session.coordinator);
-    drop(session);
-    assert!(timeout(WAIT, read).await.unwrap().unwrap().is_err());
+    let coordinator = Arc::clone(&node.coordinator);
+    drop(node);
+    assert!(bounded_for(WAIT, read).await.unwrap().is_err());
     assert!(
         client
             .read_range(
@@ -689,7 +684,7 @@ async fn source_read_range_drop_unblocks_retained_caller_and_releases_database()
             .await
             .is_err()
     );
-    eventually(WAIT, "the local Device can be removed", async || {
+    wait_until_for(WAIT, "the local Device can be removed", async || {
         db.write()
             .await
             .remove(&oid(ObjectType::DEVICE, 123))

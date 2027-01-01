@@ -7,18 +7,21 @@ use bacnet_types::error::Lifecycle;
 use bacnet_types::primitives::ObjectIdentifier;
 use bacnet_types::protocol_revision::ProtocolRevision;
 
-use super::retire;
 use super::{ObjectDatabase, revision};
-use crate::traits::{BACnetObject, Retirement};
+use crate::traits::BACnetObject;
 
 /// Whether a database claiming `claimed` would keep `object`: everything
 /// [`ObjectDatabase::with_object_adapter`] judges in what its callback
 /// leaves (#2846). That is the object's type and each of its rows against
 /// the claim ([`check_revision`](crate::property_metadata::check_revision)),
-/// and two things rows don't show: a bare
-/// [`ChannelObject`](crate::channel::ChannelObject) holding a colour value
-/// below revision 24, and a bare
-/// [`DeviceObject`](crate::device::DeviceObject) built for another claim.
+/// whether it would take `claimed` ([`BACnetObject::check_claim`]), and
+/// three things rows don't show: a Channel, wrapped or not, serving a colour
+/// value as Present_Value below revision 24, a bare
+/// [`DeviceObject`](crate::device::DeviceObject) built for another claim,
+/// and a Network Port, wrapped or not, that reads as a BACnet/SC port at 24
+/// or later (#2852).
+/// The object is judged as it stands, at the claim it was told last
+/// ([`BACnetObject::tell_claim`]); the hook then tells it `claimed`.
 ///
 /// A callback calls this on the object it is about to leave, with the
 /// database's [`protocol_revision`](ObjectDatabase::protocol_revision)
@@ -45,8 +48,14 @@ pub fn check_claim(
 ///   [`ObjectDatabase::retire_refused`] ends it as
 ///   [`remove`](ObjectDatabase::remove) ends an object.
 ///
-/// It does not convert into [`Error`] by itself, so a bare `?` can't drop
-/// the object unseen.
+/// It does not convert into [`Error`], so in a function returning
+/// `Result<_, Error>` (or another error type with no `From` for it) a bare
+/// `?` does not compile and the object can't be dropped unseen. It does
+/// implement [`core::error::Error`] and is `Send + Sync`, so a bare `?`
+/// into `Box<dyn core::error::Error>` (with or without `Send + Sync`), or
+/// into an `anyhow::Error`, does compile and drops the object with
+/// whatever it still commands. Handle it before such a `?`:
+/// `.map_err(|refused| db.retire_refused(refused).0)?`.
 #[must_use = "holds the object taken out of the database: add the original back or retire it"]
 pub struct AdapterRefused {
     /// The refusal.
@@ -103,9 +112,12 @@ impl ObjectDatabase {
     ///
     /// The slot is open to any object, so what the callback leaves in it is
     /// held to the claim as an added object is (#2846): rows newer than the
-    /// claim, or a [`DeviceObject`](crate::device::DeviceObject) of another
-    /// claim, are refused with [`Error::Revision`] in place of the
-    /// callback's result. Check first, inside the callback, and the swap
+    /// claim, a [`DeviceObject`](crate::device::DeviceObject) of another
+    /// claim, or a BACnet/SC Network Port at 24 or later (#2852), are
+    /// refused with [`Error::Revision`] in place of the callback's result.
+    /// An accepted adaptation, and a refused one, tells the Device whether
+    /// the database still holds a BACnet/SC port, as an add or a removal
+    /// does. Check first, inside the callback, and the swap
     /// never happens: [`check_claim`]`(claim, &wrapper)` judges exactly
     /// what the hook judges, with the database's
     /// [`protocol_revision`](Self::protocol_revision) read before the call.
@@ -184,19 +196,26 @@ impl ObjectDatabase {
             let object = self.take_out_quietly(oid);
             return Err(AdapterRefused { error, object });
         }
+        // The slot may hold a BACnet/SC port now, or no longer (#2852).
+        self.sc_port_membership_changed(*oid);
         Ok(Some(adapted))
     }
 
     /// End an object the adapter hook refused and took out, for a caller
     /// that can't put the original back (#2846): everything
     /// [`remove`](Self::remove) does to an object as it leaves, which the
-    /// quiet take-out left undone. The NULLs a Schedule or Staging object
-    /// owes the slots it holds are queued for the server, a timed object
-    /// retires as [`Retirement::Removed`] (a Load Control ends its
-    /// request, tells its application to stop and saves the request as
-    /// ended), an Audit Reporter's status is told, an Event Enrollment's
-    /// evaluator state is reset, and the enrollments that monitored the
-    /// object have theirs marked for a reset.
+    /// quiet take-out left undone, through the same code (#2882). The NULLs
+    /// a Schedule or Staging object owes the slots it holds are queued for
+    /// the server, a timed object retires as
+    /// [`Retirement::Removed`](crate::traits::Retirement::Removed) (a
+    /// Load Control ends its request, tells its application to stop and
+    /// saves the request as ended), an Audit Reporter's status is told, an
+    /// Event Enrollment's evaluator state is reset (a reset that fails is
+    /// recorded, as `remove` records it), and the enrollments that
+    /// monitored the object have theirs marked for a reset. What the
+    /// database keeps under the identifier is left alone when another
+    /// object has been added there since. Database_Revision, which the
+    /// take-out moved, doesn't move again.
     ///
     /// Returns the refusal and the retired object, as `remove` hands one
     /// back; both are `None`-safe: a refusal that took nothing out retires
@@ -209,23 +228,7 @@ impl ObjectDatabase {
         let Some(mut object) = object else {
             return (error, None);
         };
-        let oid = object.object_identifier();
-        if let Some(reporter) = object.audit_reporter() {
-            reporter.status_internal().configuration_changed();
-        }
-        if let Some(eval) = object.enrollment_eval_mut() {
-            let _ = eval.set_eval_state(Default::default());
-            let _ = eval.set_eval_source(None);
-        }
-        // What the database keeps under the identifier, unless another
-        // object has been added there since.
-        if !self.objects.contains_key(&oid) {
-            self.invalidate_enrollments_monitoring(&oid);
-            self.enrollment_eval_sources.remove(&oid);
-            self.invalid_enrollment_eval_state.remove(&oid);
-        }
-        retire(object.as_mut(), Retirement::Removed);
-        self.commander_removed(oid, object.as_mut());
+        self.end_removed(object.object_identifier(), object.as_mut());
         (error, Some(object))
     }
 
@@ -247,6 +250,7 @@ impl ObjectDatabase {
         self.list_removed(oid);
         self.audit_membership_changed(*oid, false);
         self.membership_changed(*oid, false);
+        self.sc_port_membership_changed(*oid);
         Some(object)
     }
 }
@@ -263,3 +267,7 @@ fn served_device() -> Error {
 #[cfg(test)]
 #[path = "adapter_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "adapter_retire_tests.rs"]
+mod retire_tests;

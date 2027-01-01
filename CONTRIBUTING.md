@@ -9,12 +9,17 @@ Issues, pull requests and CI all live on
   the bug report or feature request form. A packet capture (PCAP) of the
   exchange is welcome; leave out credentials and anything from a real network
   you don't want public.
-- **Where the project is going:** the public
-  [Rusty BACnet Roadmap](https://github.com/users/jscott3201/projects/4)
-  board shows every open issue by track, priority and target release. Its
-  **Good first issues** and **Needs decision** views are good places to start.
-  An issue with no milestone is in the backlog, and new issues join the board
-  automatically.
+- **Where the project is going:** the
+  [open issues](https://github.com/jscott3201/rusty-bacnet/issues) are the
+  public list of planned work, labelled by kind and by area. The
+  [good first issue](https://github.com/jscott3201/rusty-bacnet/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22good%20first%20issue%22)
+  and
+  [help wanted](https://github.com/jscott3201/rusty-bacnet/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22help%20wanted%22)
+  labels are good places to start. The maintainer plans releases in a private
+  tracker that syncs with these issues, so status and comments stay current
+  here. An issue's
+  [milestone](https://github.com/jscott3201/rusty-bacnet/milestones) names the
+  release it is planned for.
 - **Security vulnerabilities:** report them privately, as the
   [security policy](.github/SECURITY.md) describes, not in a public issue.
 
@@ -23,7 +28,7 @@ Issues, pull requests and CI all live on
 `rust-toolchain.toml` pins the Rust release, which rustup selects in the
 checkout; the workspace requires Rust 1.95. The MSRV increases
 only in minor releases, to a stable release at least about six months old. Tests run with
-[cargo-nextest](https://nexte.st) 0.9.145 or later, which skips doctests, so
+[cargo-nextest](https://nexte.st) 0.9.151 or later, which skips doctests, so
 run `cargo test --doc` as well. The block below picks the features CI uses on
 your OS. On Linux, install a C toolchain, `pkg-config` and `libpcap-dev` first
 (Debian and Ubuntu names), because the list includes the CLI's packet capture;
@@ -45,9 +50,14 @@ cargo test --doc --workspace --exclude rusty-bacnet --locked --features "$FEATUR
 ```
 
 For a quicker loop, test only the crate you changed and the crates that
-depend on it (`cargo nextest run -p bacnet-server`). On a Mac,
+depend on it (`cargo nextest run -p bacnet-server`). `cargo check --tests`
+finds compile errors in about a third of the time of a test build, and
+`--profile agent` makes nextest print only failures and the summary. On a Mac,
 `bash scripts/ci/local-macos.sh` runs the whole gate. [docs/ci.md](docs/ci.md#local-checks)
 lists every check CI runs, with the commands.
+
+Local builds carry line numbers for backtraces but no variables for a
+debugger. For a build to step through, set `CARGO_PROFILE_DEV_DEBUG=full`.
 
 The Python bindings (`crates/rusty-bacnet`) build with maturin in a virtual
 environment. On Windows, activate it with `.venv\Scripts\activate`; the
@@ -57,8 +67,20 @@ BACnet/SC tests also need the `openssl` command:
 python -m venv .venv && source .venv/bin/activate
 python -m pip install "maturin>=1,<2"
 maturin develop --manifest-path crates/rusty-bacnet/Cargo.toml --locked
-python -m unittest discover -s crates/rusty-bacnet/tests
+python scripts/ci/run-python-tests.py crates/rusty-bacnet/tests   # every module, in parallel
 ```
+
+A change to the bindings' Python surface also updates the type stub,
+`crates/rusty-bacnet/rusty_bacnet.pyi`. CI checks the stub against the built
+module with mypy's stubtest; run it in the same virtual environment:
+
+```bash
+python -m pip install --require-hashes --only-binary :all: -r crates/rusty-bacnet/stubtest-requirements.txt
+python -m mypy.stubtest rusty_bacnet --allowlist crates/rusty-bacnet/stubtest-allowlist.txt
+```
+
+Fix what it reports in the stub. `stubtest-allowlist.txt` is only for what the
+stub can't express, each entry under a comment saying why.
 
 Clippy and rustdoc deny warnings, every public item needs a doc comment, and a
 Rust source file may hold at most 700 lines of code

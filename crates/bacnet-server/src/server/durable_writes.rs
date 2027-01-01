@@ -50,6 +50,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use bacnet_network::layer::NetworkLayer;
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::durable::{PendingWrite, SaveWait, StageStep};
 use bacnet_services::list_manipulation::ListElementRequest;
@@ -57,12 +58,14 @@ use bacnet_services::wpm::{
     WritePropertyAttempt, WritePropertyMultipleCursor, WritePropertyMultipleEvent,
 };
 use bacnet_services::write_property::WritePropertyRequest;
+use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use bytes::Bytes;
 use tokio::sync::RwLock;
 
 use crate::handlers;
+use crate::server::event_recipient_route::check_notification_recipients;
 
 /// How long a request that found an object busy waits before it stages
 /// again. The object drops a staged write its request has forgotten after a
@@ -371,6 +374,23 @@ impl DurableTarget {
         attempts
     }
 
+    /// Whether the server refuses this write on `network` before its object
+    /// sees it: a Notification Class Recipient_List with a link address on a
+    /// router's application port. It is then not staged, so storage never
+    /// holds the refused list (#3291). An AddListElement is judged by its
+    /// own check, before it makes a target.
+    pub(super) fn refused_on<T: TransportPort + 'static>(&self, network: &NetworkLayer<T>) -> bool {
+        let Change::Write {
+            property,
+            array_index,
+            value: TargetValue::Written(value),
+        } = &self.change
+        else {
+            return false;
+        };
+        check_notification_recipients(network, self.oid, *property, *array_index, value).is_err()
+    }
+
     /// The writes of `attempts` to stage, in object order and then request
     /// order; [`stage`] hands each object its writes together. `allowed`
     /// decides each attempt in turn before it is staged (#1321). The request
@@ -601,30 +621,46 @@ pub(super) const SLOW_SAVE_REPEAT: Duration = Duration::from_secs(30);
 ///
 /// An application holding the database is not waited for, as with the
 /// Command runs `stop()` ends: the objects then settle from a task once it
-/// lets go, and in any case put storage back when they are dropped. A task
+/// lets go, and in any case put storage back when they are dropped. The
+/// one exception is a database with a log in it that holds its storage
+/// through a lock (`logs_at_stop`, in [`storage_release`]): `stop()` then gives the guard
+/// [`RELEASE_GUARD_WAIT`], so that a read in flight does not leave a log's
+/// storage taken (#2921).
+/// `guard_wait` is what the wait for release tasks left of that bound:
+/// the two, and every wait for the guard here, share it
+/// ([`guard_at_stop`]). A task
 /// releasing a dropped local write's stage would look the same, so `stop()`
 /// waits for those first ([`StageReleases`], #2495).
-pub(super) async fn settle_forgotten(db: &Arc<RwLock<ObjectDatabase>>) {
+///
+/// Returns the objects whose storage may not hold everything they served
+/// when they let go of it ([`Unsaved`]); none when a task was left to do
+/// the work, which can only log them.
+pub(super) async fn settle_forgotten(
+    db: &Arc<RwLock<ObjectDatabase>>,
+    mut guard_wait: Duration,
+) -> Unsaved {
     for _ in 0..2 {
-        let waits = match db.try_write() {
-            Ok(mut db) => settle_all(&mut db),
-            Err(_) => {
-                settle_when_free(db);
-                return;
-            }
+        let Some(mut guard) = guard_at_stop(db, &mut guard_wait).await else {
+            settle_when_free(db);
+            return Unsaved::default();
         };
+        let waits = settle_all(&mut guard);
+        drop(guard);
         if waits.is_empty() {
-            return;
+            break;
         }
         wait_for_saves(db, &waits).await;
     }
+    release_storage(db, guard_wait).await
 }
 
-/// Settle `db`'s objects from a task once the application lets go of it.
-/// Nothing waits for their saves; a runtime that shuts down first drops the
-/// task, which is logged, and the objects then put storage back as they drop.
-/// The task may outlive every other handle on the database, so it lets go of
-/// its own off the runtime (#1513).
+/// Settle `db`'s objects from a task once the application lets go of it,
+/// then have them let go of their storage, as `stop()` does when it gets
+/// the guard itself. Nothing waits for the saves of an object that keeps
+/// its storage; a runtime that shuts down first drops the task, which is
+/// logged, and the objects then put storage back as they drop. The task
+/// may outlive every other handle on the database, so it lets go of its
+/// own off the runtime (#1513).
 fn settle_when_free(db: &Arc<RwLock<ObjectDatabase>>) {
     tracing::info!("The database is held at stop(); staged writes settle once it is free");
     let db = Arc::clone(db);
@@ -633,8 +669,14 @@ fn settle_when_free(db: &Arc<RwLock<ObjectDatabase>>) {
             "runtime dropped the task settling staged writes after stop(); \
              each object puts storage back when it is dropped",
         ));
-        settle_all(&mut *db.write().await);
+        let releases = {
+            let mut guard = db.write().await;
+            settle_all(&mut guard);
+            take_releases(&mut guard)
+        };
         waiting.0 = None;
+        // Nobody is left to hand the failures to: each was logged.
+        let _ = finish_releases(&db, releases).await;
         drop(super::drop_database_off_runtime(db));
     });
 }
@@ -871,6 +913,11 @@ impl Drop for HeldStage {
 #[path = "stage_releases.rs"]
 pub(super) mod stage_releases;
 pub(super) use stage_releases::StageReleases;
+
+#[path = "storage_release.rs"]
+mod storage_release;
+pub(super) use storage_release::{RELEASE_GUARD_WAIT, Unsaved};
+use storage_release::{finish_releases, guard_at_stop, release_storage, take_releases};
 
 #[cfg(test)]
 #[path = "held_stage_tests.rs"]

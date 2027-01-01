@@ -79,7 +79,7 @@ async fn reply(rx: &mut mpsc::Receiver<ReceivedNpdu>) -> Apdu {
 }
 
 async fn options<T: TransportPort + 'static, P: TransportPort>(
-    mut client: BACnetClient<T>,
+    client: BACnetClient<T>,
     peer: &P,
     rx: &mut mpsc::Receiver<ReceivedNpdu>,
 ) {

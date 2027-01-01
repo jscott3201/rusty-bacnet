@@ -6,7 +6,7 @@ import sys
 import unittest
 
 from rusty_bacnet import (
-    BACnetClient, BACnetServer, BacnetError, BacnetTransportError, BipEndpoint,
+    BACnetClient, BACnetNode, BACnetServer, BacnetError, BacnetTransportError,
 )
 from test_sc_hub_lifecycle import HubTlsFixture
 
@@ -40,10 +40,10 @@ class ScHubBindTests(HubTlsFixture):
 
 
 class BipBindTests(unittest.IsolatedAsyncioTestCase):
-    async def test_endpoint_on_occupied_udp_port_raises_oserror(self):
+    async def test_node_on_occupied_udp_port_raises_oserror(self):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as occupied:
             occupied.bind(("0.0.0.0", 0))
-            endpoint = BipEndpoint(
+            endpoint = BACnetNode.bip(
                 device_instance=1001, vendor_id=42, interface="127.0.0.1",
                 port=occupied.getsockname()[1],
                 broadcast_address="127.255.255.255",
@@ -55,7 +55,7 @@ class BipBindTests(unittest.IsolatedAsyncioTestCase):
     async def test_server_on_occupied_udp_port_raises_oserror(self):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as occupied:
             occupied.bind(("0.0.0.0", 0))
-            server = BACnetServer(
+            server = BACnetServer.bip(
                 1002, interface="127.0.0.1", port=occupied.getsockname()[1])
             with self.assertRaises(OSError) as raised:
                 await asyncio.wait_for(server.start(), 10)
@@ -64,7 +64,7 @@ class BipBindTests(unittest.IsolatedAsyncioTestCase):
     async def test_client_on_occupied_udp_port_raises_oserror(self):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as occupied:
             occupied.bind(("0.0.0.0", 0))
-            client = BACnetClient(
+            client = BACnetClient.bip(
                 interface="127.0.0.1", port=occupied.getsockname()[1])
             with self.assertRaises(OSError) as raised:
                 await asyncio.wait_for(client.__aenter__(), 10)

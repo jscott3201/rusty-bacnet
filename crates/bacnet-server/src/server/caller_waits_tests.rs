@@ -12,16 +12,16 @@
 //! the call returns what a call awaited normally returns.
 
 use std::pin::Pin;
-use std::sync::Mutex as StdMutex;
 use std::task::{Context, Poll, Waker};
 
 use bacnet_encoding::apdu::{Apdu, ConfirmedRequest as ConfirmedRequestPdu, encode_apdu};
 use bacnet_encoding::npdu::{Npdu, encode_npdu};
 use bacnet_objects::analog::{AnalogInputObject, AnalogValueObject};
-use bacnet_objects::audit::{AuditLogObject, AuditLogPersistence, AuditLogSnapshot};
+use bacnet_objects::audit::{AuditLogObject, test_support};
 use bacnet_objects::binary::BinaryOutputObject;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_objects::life_safety::LifeSafetyPointObject;
+use bacnet_objects::log_persistence::LockPolicy;
 use bacnet_services::cov::SubscribeCOVRequest;
 use bacnet_services::read_property::ReadPropertyRequest;
 use bacnet_services::write_property::WritePropertyRequest;
@@ -56,21 +56,6 @@ fn oid(object_type: ObjectType, instance: u32) -> ObjectIdentifier {
 
 fn device() -> ObjectIdentifier {
     oid(ObjectType::DEVICE, 2772)
-}
-
-/// An Audit Log's storage, in memory.
-#[derive(Default)]
-struct Memory(StdMutex<Option<AuditLogSnapshot>>);
-
-impl AuditLogPersistence for Memory {
-    fn load(&self, _: ObjectIdentifier) -> Result<Option<AuditLogSnapshot>, Error> {
-        Ok(self.0.lock().unwrap().clone())
-    }
-
-    fn commit(&self, snapshot: &AuditLogSnapshot) -> Result<(), Error> {
-        *self.0.lock().unwrap() = Some(snapshot.clone());
-        Ok(())
-    }
 }
 
 struct Node {
@@ -108,7 +93,7 @@ async fn node() -> Node {
     db.add(Box::new(LifeSafetyPointObject::new(1, "Smoke").unwrap()))
         .unwrap();
     db.add(Box::new(
-        AuditLogObject::new(7, "Audit", 16, Arc::new(Memory::default()) as _).unwrap(),
+        AuditLogObject::new(7, "Audit", 16, test_support::memory(), LockPolicy::Require).unwrap(),
     ))
     .unwrap();
     let server = BACnetServer::generic_builder()

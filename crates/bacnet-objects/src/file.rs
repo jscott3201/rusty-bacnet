@@ -55,8 +55,8 @@ const MAX_RECORD_CAP: u64 = DEFAULT_MAX_RECORD_COUNT;
 /// preload data regardless of `Read_Only` or the later network-write growth
 /// caps, while AtomicWriteFile continues to use `FileStorage` and enforce both.
 /// Payload operations reject a shape that does not match the active
-/// `File_Access_Method` before mutating the object.
-#[doc(hidden)]
+/// `File_Access_Method` before mutating the object. An object lends it from
+/// [`BACnetObject::file_configuration`].
 pub trait FileConfiguration: Send + Sync {
     /// Select the active File access method without converting either payload.
     fn set_access_method(&mut self, method: FileAccessMethod);
@@ -257,7 +257,7 @@ impl FileObject {
             description: String::new(),
             file_type: file_type.into(),
             file_size: 0,
-            modification_date: crate::clock::UNSPECIFIED_DATETIME,
+            modification_date: crate::clock::UNSPECIFIED_DATE_TIME,
             archive: false,
             read_only: false,
             file_access_method: FileAccessMethod::STREAM_ACCESS.to_raw(),

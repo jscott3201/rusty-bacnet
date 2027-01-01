@@ -15,8 +15,8 @@ async fn connect(tls: &TestTls, hub: &CountedHub, id: u8) -> ClientWs {
 }
 
 async fn settled(hub: &CountedHub, expected: usize) {
-    until(|| hub.active.load(Ordering::Acquire) == expected).await;
-    until(|| hub.hub.tasks.len() == expected + 1).await; // live clients + heartbeat
+    until!(|| hub.active.load(Ordering::Acquire) == expected).await;
+    until!(|| hub.hub.tasks.len() == expected + 1).await; // live clients + heartbeat
     assert_eq!(hub.clients.lock().await.len(), expected);
 }
 
@@ -57,7 +57,7 @@ async fn replacement_and_heartbeat_retirement_each_recover_beyond_512_blocked_re
             };
             activity.store(0, Ordering::Release);
             source.send(unicast_wire([0x43; 6])).await.unwrap();
-            until(|| activity.load(Ordering::Acquire) > 0).await;
+            until!(|| activity.load(Ordering::Acquire) > 0).await;
             // Admission/activity barrier: the real source dispatch reached its
             // held target sink. Its own Close sink remains available.
             if replace {

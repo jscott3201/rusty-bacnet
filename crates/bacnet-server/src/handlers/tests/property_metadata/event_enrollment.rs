@@ -49,6 +49,9 @@ fn rpm_metadata_selectors_are_exact_for_event_enrollment() {
             PropertyIdentifier::EVENT_DETECTION_ENABLE,
             PropertyIdentifier::NOTIFICATION_CLASS,
             PropertyIdentifier::EVENT_TIME_STAMPS,
+            // The enrollment applies fault algorithms (#2959).
+            PropertyIdentifier::FAULT_TYPE,
+            PropertyIdentifier::FAULT_PARAMETERS,
             PropertyIdentifier::STATUS_FLAGS,
             PropertyIdentifier::RELIABILITY,
         ]
@@ -61,8 +64,6 @@ fn rpm_metadata_selectors_are_exact_for_event_enrollment() {
             PropertyIdentifier::EVENT_MESSAGE_TEXTS_CONFIG,
             PropertyIdentifier::EVENT_ALGORITHM_INHIBIT_REF,
             PropertyIdentifier::EVENT_ALGORITHM_INHIBIT,
-            PropertyIdentifier::FAULT_TYPE,
-            PropertyIdentifier::FAULT_PARAMETERS,
             PropertyIdentifier::TIME_DELAY_NORMAL,
         ]
     );

@@ -202,7 +202,9 @@ const fn by_identifier(property: P) -> Option<ValueType> {
         | P::VENDOR_NAME
         | P::FILE_TYPE
         | P::NODE_SUBTYPE
-        | P::STATE_DESCRIPTION => single(D::CharacterString),
+        | P::STATE_DESCRIPTION
+        | P::SC_PRIMARY_HUB_URI
+        | P::SC_FAILOVER_HUB_URI => single(D::CharacterString),
         P::OUT_OF_SERVICE
         | P::EVENT_DETECTION_ENABLE
         | P::EVENT_ALGORITHM_INHIBIT
@@ -232,7 +234,12 @@ const fn by_identifier(property: P) -> Option<ValueType> {
         | P::TIMER_RUNNING
         | P::TRIGGER
         | P::BBMD_ACCEPT_FD_REGISTRATIONS
-        | P::BACNET_IP_NAT_TRAVERSAL => single(D::Boolean),
+        | P::BACNET_IP_NAT_TRAVERSAL
+        // Addendum 135-2020bv's Schedule row (revision 24, #2853).
+        | P::WRITE_EVERY_SCHEDULED_ACTION
+        | P::SC_DIRECT_CONNECT_INITIATE_ENABLE
+        | P::SC_DIRECT_CONNECT_ACCEPT_ENABLE
+        | P::SC_HUB_FUNCTION_ENABLE => single(D::Boolean),
         P::APDU_LENGTH
         | P::APDU_SEGMENT_TIMEOUT
         | P::APDU_TIMEOUT
@@ -302,7 +309,14 @@ const fn by_identifier(property: P) -> Option<ValueType> {
         | P::BACNET_IPV6_UDP_PORT
         | P::FD_SUBSCRIPTION_LIFETIME
         | P::IPV6_PREFIX_LENGTH
-        | P::BACKUP_FAILURE_TIMEOUT => single(D::Unsigned),
+        | P::BACKUP_FAILURE_TIMEOUT
+        | P::MAX_BVLC_LENGTH_ACCEPTED
+        | P::MAX_NPDU_LENGTH_ACCEPTED
+        | P::SC_MINIMUM_RECONNECT_TIME
+        | P::SC_MAXIMUM_RECONNECT_TIME
+        | P::SC_CONNECT_WAIT_TIMEOUT
+        | P::SC_DISCONNECT_WAIT_TIMEOUT
+        | P::SC_HEARTBEAT_TIMEOUT => single(D::Unsigned),
         P::UTC_OFFSET => single(D::Integer),
         P::AVERAGE_VALUE
         | P::MAXIMUM_VALUE
@@ -391,7 +405,8 @@ const fn by_identifier(property: P) -> Option<ValueType> {
         | P::CAR_MOVING_DIRECTION
         | P::CAR_DRIVE_STATUS
         | P::ESCALATOR_MODE
-        | P::OPERATION_DIRECTION => single(D::Enumerated),
+        | P::OPERATION_DIRECTION
+        | P::SC_HUB_CONNECTOR_STATE => single(D::Enumerated),
         P::STATUS_FLAGS
         | P::EVENT_ENABLE
         | P::ACKED_TRANSITIONS
@@ -416,7 +431,9 @@ const fn by_identifier(property: P) -> Option<ValueType> {
         | P::ELEVATOR_GROUP
         | P::MACHINE_ROOM_ID
         | P::COLOR_REFERENCE
-        | P::OVERRIDE_COLOR_REFERENCE => single(D::ObjectIdentifier),
+        | P::OVERRIDE_COLOR_REFERENCE
+        | P::OPERATIONAL_CERTIFICATE_FILE
+        | P::CERTIFICATE_SIGNING_REQUEST_FILE => single(D::ObjectIdentifier),
         P::ACTIVATION_TIME
         | P::EXPIRATION_TIME
         | P::MODIFICATION_DATE
@@ -454,6 +471,10 @@ const fn by_identifier(property: P) -> Option<ValueType> {
         P::ACCESS_EVENT_AUTHENTICATION_FACTOR => single(D::AuthenticationFactor),
         P::LANDING_CALL_CONTROL => single(D::LandingCallStatus),
         P::FD_BBMD_ADDRESS | P::BACNET_IP_GLOBAL_ADDRESS => single(D::HostNPort),
+        P::SC_PRIMARY_HUB_CONNECTION_STATUS | P::SC_FAILOVER_HUB_CONNECTION_STATUS => {
+            single(D::ScHubConnection)
+        }
+        P::CURRENT_HEALTH | P::COMMAND_VALIDATION_RESULT => single(D::Health),
         P::AUDIT_NOTIFICATION_RECIPIENT => single(D::Recipient),
         P::CURRENT_COMMAND_PRIORITY => single(D::OptionalUnsigned),
         P::CLIENT_COV_INCREMENT => single(D::ClientCov),
@@ -475,7 +496,9 @@ const fn by_identifier(property: P) -> Option<ValueType> {
         | P::GROUP_MEMBER_NAMES
         | P::FLOOR_TEXT
         | P::CAR_DOOR_TEXT
-        | P::STAGE_NAMES => array(D::CharacterString),
+        | P::STAGE_NAMES
+        | P::SC_DIRECT_CONNECT_ACCEPT_URIS
+        | P::SC_HUB_FUNCTION_ACCEPT_URIS => array(D::CharacterString),
         P::OBJECT_LIST | P::STRUCTURED_OBJECT_LIST | P::CONFIGURATION_FILES | P::GROUP_MEMBERS => {
             array(D::ObjectIdentifier)
         }
@@ -506,6 +529,7 @@ const fn by_identifier(property: P) -> Option<ValueType> {
         P::EVENT_TIME_STAMPS => fixed(D::TimeStamp, 3),
         P::EVENT_MESSAGE_TEXTS | P::EVENT_MESSAGE_TEXTS_CONFIG => fixed(D::CharacterString, 3),
         P::PRIORITY => fixed(D::Unsigned, 3),
+        P::ISSUER_CERTIFICATE_FILES => fixed(D::ObjectIdentifier, 2),
         P::WEEKLY_SCHEDULE => fixed(D::DailySchedule, 7),
         P::STATE_CHANGE_VALUES => fixed(D::TimerStateChangeValue, 7),
         P::PRIORITY_ARRAY => fixed(D::PriorityValue, 16),
@@ -530,9 +554,9 @@ const fn by_identifier(property: P) -> Option<ValueType> {
         | P::EXIT_POINTS
         | P::MEMBERS
         | P::CREDENTIALS => list(D::DeviceObjectReference),
-        P::DEVICE_ADDRESS_BINDING | P::MANUAL_SLAVE_ADDRESS_BINDING | P::SLAVE_ADDRESS_BINDING => {
-            list(D::AddressBinding)
-        }
+        P::DEVICE_ADDRESS_BINDING
+        | P::MANUAL_SUBORDINATE_ADDRESS_BINDING
+        | P::SUBORDINATE_ADDRESS_BINDING => list(D::AddressBinding),
         P::TIME_SYNCHRONIZATION_RECIPIENTS
         | P::UTC_TIME_SYNCHRONIZATION_RECIPIENTS
         | P::RESTART_NOTIFICATION_RECIPIENTS
@@ -548,6 +572,9 @@ const fn by_identifier(property: P) -> Option<ValueType> {
         P::LOG_BUFFER => list(D::LogRecord),
         P::BBMD_BROADCAST_DISTRIBUTION_TABLE => list(D::BdtEntry),
         P::BBMD_FOREIGN_DEVICE_TABLE => list(D::FdtEntry),
+        P::SC_HUB_FUNCTION_CONNECTION_STATUS => list(D::ScHubFunctionConnection),
+        P::SC_DIRECT_CONNECT_CONNECTION_STATUS => list(D::ScDirectConnection),
+        P::SC_FAILED_CONNECTION_REQUESTS => list(D::ScFailedConnectionRequest),
         P::VIRTUAL_MAC_ADDRESS_TABLE => list(D::VmacEntry),
         P::ROUTING_TABLE => list(D::RouterEntry),
         P::LANDING_CALLS => list(D::LandingCallStatus),

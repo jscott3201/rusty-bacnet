@@ -1,7 +1,7 @@
 //! Ordinary send disposition and shared immutable peer bounds.
 use super::*;
 use crate::port::{DirectResponse, DirectResponseScope, DirectScIdentity};
-use crate::sc::direct_membership::{DirectMembership, DirectRole};
+use crate::sc::direct_membership::{Claim, DirectMembership, DirectRole};
 use std::{
     future::Future,
     task::{Context, Waker},
@@ -12,7 +12,13 @@ fn poll<F: Future>(f: std::pin::Pin<&mut F>) -> std::task::Poll<F::Output> {
 fn member(limits: (u16, u16)) -> (Arc<DirectMembership>, Arc<Membership>) {
     let owner = Arc::new(DirectMembership::default());
     let member = owner
-        .reserve([2; 16], [2; 6], [1; 16], [1; 6], DirectRole::Outbound, 1)
+        .reserve(
+            Claim::unverified([2; 16], [2; 6]),
+            [1; 16],
+            [1; 6],
+            DirectRole::Outbound,
+            1,
+        )
         .unwrap()
         .commit_with_limits(limits, Duration::from_secs(5));
     (owner, member)
@@ -94,7 +100,13 @@ async fn ordinary_direct_expired_queue_and_sealed_registry_never_reopen() {
     assert!(!request.can_start());
     assert!(matches!(send.await, Err(DirectSendError::Failed(_))));
     let pending = owner
-        .reserve([3; 16], [3; 6], [1; 16], [1; 6], DirectRole::Outbound, 2)
+        .reserve(
+            Claim::unverified([3; 16], [3; 6]),
+            [1; 16],
+            [1; 6],
+            DirectRole::Outbound,
+            2,
+        )
         .unwrap();
     owner.retire_all();
     owner.retire_all();
@@ -103,7 +115,13 @@ async fn ordinary_direct_expired_queue_and_sealed_registry_never_reopen() {
     assert!(owner.route(&[3; 6]).is_none());
     assert!(
         owner
-            .reserve([4; 16], [4; 6], [1; 16], [1; 6], DirectRole::Outbound, 2)
+            .reserve(
+                Claim::unverified([4; 16], [4; 6]),
+                [1; 16],
+                [1; 6],
+                DirectRole::Outbound,
+                2
+            )
             .is_err()
     );
     assert!(matches!(

@@ -124,7 +124,7 @@ pub struct BipTransport {
     interface: Ipv4Addr,
     port: u16,
     /// Fixed at construction: a restart rebinds the remembered actual port,
-    /// but only an explicitly requested one may be shared.
+    /// but the wildcard address shares only an explicitly requested one.
     requested_port: bool,
     /// See [`Self::set_share_wildcard_port`].
     share_wildcard_port: bool,
@@ -208,10 +208,16 @@ impl BipTransport {
     ///   [`set_share_port_by_address`](Self::set_share_port_by_address) asks
     ///   for an explicit address's own socket.
     /// - `port`: UDP port (default 47808 / 0xBAC0). Port zero asks for a
-    ///   private ephemeral port. The transport claims the port either way, so
-    ///   a second bind of it on this host fails; see
+    ///   private ephemeral port, open on every interface unless the transport
+    ///   binds its interface address's own socket. The transport claims the
+    ///   port either way, so a second bind of it on this host fails; see
     ///   [`set_share_wildcard_port`](Self::set_share_wildcard_port).
-    /// - `broadcast_address`: Directed broadcast address (e.g., `255.255.255.255`)
+    /// - `broadcast_address`: Directed broadcast address (e.g., `255.255.255.255`).
+    ///   On Windows a node whose broadcast address is its own address, as on
+    ///   loopback, hears no broadcast sent there: Windows reports that the
+    ///   datagram arrived as unicast, and the transport drops a broadcast
+    ///   that came by unicast. Linux and macOS report only the destination,
+    ///   so there it is handed up. Reach such a node by unicast.
     pub fn new(interface: Ipv4Addr, port: u16, broadcast_address: Ipv4Addr) -> Self {
         let fanout_policy = FanoutPolicy::default();
         let fanout_limiter = Arc::new(std::sync::Mutex::new(fanout::FanoutRateLimiter::new(
@@ -450,7 +456,7 @@ impl TransportPort for BipTransport {
         Some(self)
     }
 
-    fn retain_network_port_lease_internal(&mut self, lease: Arc<()>) -> Result<(), Error> {
+    fn retain_network_port_lease(&mut self, lease: Arc<()>) -> Result<(), Error> {
         // One text, the variant by cause: started (or a start tried), the
         // lease held already, or no single B/IP mode to lend.
         const REFUSED: &str =
@@ -774,6 +780,8 @@ impl TransportPort for BipTransport {
         let Some(stopping) = self.stop_gate.enter().await else {
             return Ok(());
         };
+        // The link closes here, before the first wait (#3160).
+        self.stop_gate.mark_closed();
         self.stop_at_once();
         self.tasks.stop().await;
         self.release_network_port_lease();
@@ -792,6 +800,12 @@ impl TransportPort for BipTransport {
         self.stop_gate.abort();
         self.stop_at_once();
         self.release_network_port_lease();
+    }
+
+    /// A stop has closed the link, or an abort come, since the last start
+    /// (#3160).
+    fn closed_on_purpose(&self) -> bool {
+        self.stop_gate.closed_on_purpose()
     }
 
     async fn send_unicast(&self, npdu: &[u8], mac: &[u8]) -> Result<(), Error> {
@@ -920,6 +934,8 @@ mod rate_limit_tests;
 #[cfg(test)]
 mod receive_counters_tests;
 #[cfg(test)]
+mod receive_error_tests;
+#[cfg(test)]
 mod response_amplification_tests;
 #[cfg(test)]
 mod send_budget_tests;
@@ -948,6 +964,8 @@ mod client_management_tests;
 mod foreign_lifecycle_tests;
 #[cfg(test)]
 mod foreign_retarget_tests;
+#[cfg(test)]
+mod link_spec_tests;
 #[cfg(test)]
 mod registration_schedule_tests;
 #[cfg(test)]

@@ -33,17 +33,66 @@ pub(super) struct FirstSockets<'a, W> {
     pub(super) observer: &'a ScObserver,
 }
 
+/// Puts the link back as it was before the start unless the first connect
+/// succeeded: when the start fails, and when it is dropped part way (#3027).
+/// The state reads Disconnected, the link has no hub and no settings, and
+/// the events stay sent.
+struct Unstarted<'a> {
+    state_tx: &'a watch::Sender<ScConnectionState>,
+    observer: &'a ScObserver,
+    connected: bool,
+}
+
+impl Drop for Unstarted<'_> {
+    fn drop(&mut self) {
+        if self.connected {
+            return;
+        }
+        self.observer.start_failed();
+        self.state_tx.send_if_modified(|state| {
+            let was = std::mem::replace(state, ScConnectionState::Disconnected);
+            was != ScConnectionState::Disconnected
+        });
+    }
+}
+
 impl<W: WebSocketPort> ScTransport<W> {
-    /// The first Connect exchange: on the initial hub's socket and, when
-    /// that fails and the failover hub may be tried, on the failover hub.
-    /// Returns the connected socket and its hub, or the initial hub's error.
+    /// The first Connect exchange, and once it succeeds, the transport's
+    /// VMAC, hub limits and link status taken from it. Returns the connected
+    /// socket and its hub, or the initial hub's error.
+    ///
+    /// A start that gives up, or is dropped before this returns, keeps
+    /// nothing of the attempt: the transport's VMAC and its link status read
+    /// as before it, though the events stay sent (#3027). Nothing awaits
+    /// after this returns, so a dropped start is caught here.
+    pub(super) async fn first_connect(
+        &mut self,
+        sockets: FirstSockets<'_, W>,
+    ) -> Result<(Arc<TappedSocket<W>>, ScActiveHub), Error> {
+        let (conn, observer) = (sockets.conn, sockets.observer);
+        let mut unstarted = Unstarted {
+            state_tx: sockets.state_tx,
+            observer,
+            connected: false,
+        };
+        let (ws, hub) = self.connect_either_hub(sockets).await?;
+        let c = conn.lock().await;
+        self.local_vmac = c.local_vmac;
+        self.hub_limits.publish(&c);
+        observer.connected(hub, c.hub_vmac, c.local_vmac, ws.link_tls());
+        unstarted.connected = true;
+        Ok((ws, hub))
+    }
+
+    /// The Connect exchange on the initial hub's socket and, when that fails
+    /// and the failover hub may be tried, on the failover hub.
     ///
     /// A socket whose Connect exchange failed and that the transport gives
     /// up gets the close for how it failed (#2520, `close_failed_connect`).
     /// The primary socket stays open after a failover only when a primary
     /// restore would try the Connect-Request on it again, which it does with
     /// reconnect on and no primary connector.
-    pub(super) async fn first_connect(
+    async fn connect_either_hub(
         &mut self,
         sockets: FirstSockets<'_, W>,
     ) -> Result<(Arc<TappedSocket<W>>, ScActiveHub), Error> {
@@ -69,7 +118,6 @@ impl<W: WebSocketPort> ScTransport<W> {
             dial_failover_ws(failover_connector, failover, timeout).await
         };
         let Some(failover) = failover else {
-            self.local_vmac = conn.lock().await.local_vmac;
             close_failed_connect(&**primary, &primary_err).await;
             return Err(primary_err);
         };
@@ -177,6 +225,9 @@ pub(super) struct PrimaryRestoreContext<'a, W> {
     pub(super) restore_disconnect_task: &'a Arc<StdMutex<Option<JoinHandle<()>>>>,
     pub(super) state_tx: &'a watch::Sender<ScConnectionState>,
     pub(super) connect_timeout_ms: u64,
+    /// How long the Disconnect-Request to the failover hub waits for its
+    /// answer (#2852).
+    pub(super) disconnect_wait: Duration,
     pub(super) hub_limits: &'a HubLimits,
     pub(super) observer: &'a ScObserver,
 }
@@ -214,17 +265,21 @@ pub(super) async fn publish_primary_restore<W: WebSocketPort>(
     *current = Some(restored_ws.clone());
     ctx.hub_limits.publish(&c);
     ctx.state_tx.send_replace(c.state);
-    let hub_vmac = c.hub_vmac;
+    let (hub_vmac, local_vmac) = (c.hub_vmac, c.local_vmac);
     drop(c);
     drop(current);
     ctx.observer.primary_restored();
-    ctx.observer
-        .connected(ScActiveHub::Primary, hub_vmac, restored_ws.link_tls());
+    ctx.observer.connected(
+        ScActiveHub::Primary,
+        hub_vmac,
+        local_vmac,
+        restored_ws.link_tls(),
+    );
 
     let disconnect_ws = current_ws.clone();
-    let timeout = ctx.connect_timeout_ms;
+    let (timeout, ack_wait) = (ctx.connect_timeout_ms, ctx.disconnect_wait);
     let task = tokio::spawn(async move {
-        send_disconnect_request(&*disconnect_ws, disconnect_msg, timeout).await;
+        send_disconnect_request(&*disconnect_ws, disconnect_msg, timeout, ack_wait).await;
     });
     if let Some(previous) = ctx.restore_disconnect_task.locked().replace(task) {
         previous.abort();
@@ -233,20 +288,22 @@ pub(super) async fn publish_primary_restore<W: WebSocketPort>(
 }
 
 /// Leave the failover hub once the primary is back: a Disconnect-Request,
-/// a wait of at most the close grace for its Disconnect-ACK (or NAK), then a
-/// close with 1000, as the requester does in Annex AB.6.2.2 (#2520). Nothing
-/// else reads this socket now. The answering close is not awaited.
+/// a wait of at most `ack_wait`, the disconnect wait, for its
+/// Disconnect-ACK (or NAK), then a close with 1000, as the requester does in
+/// Annex AB.6.2.2 (#2520). Nothing else reads this socket now. The
+/// answering close is not awaited.
 async fn send_disconnect_request<W: WebSocketPort>(
     ws: &W,
     disconnect_msg: Option<ScMessage>,
     timeout_ms: u64,
+    ack_wait: Duration,
 ) {
     if let Some(msg) = disconnect_msg {
         let mut buf = BytesMut::new();
         encode_sc_message(&mut buf, &msg);
-        match tokio::time::timeout(Duration::from_millis(timeout_ms), ws.send(&buf)).await {
+        match tokio::time::timeout(Duration::from_millis(timeout_ms), ws.send(buf.freeze())).await {
             Ok(Ok(())) if ws.awaits_disconnect_ack() => {
-                let _ = tokio::time::timeout(super::CLOSE_GRACE, disconnect_answered(ws)).await;
+                let _ = tokio::time::timeout(ack_wait, disconnect_answered(ws)).await;
             }
             Ok(Ok(())) => {}
             Ok(Err(e)) => {
@@ -322,6 +379,7 @@ mod tests {
                     restore_disconnect_task: &disconnect,
                     state_tx: &state,
                     connect_timeout_ms: 500,
+                    disconnect_wait: crate::sc::CLOSE_GRACE,
                     hub_limits: &limits,
                     observer: &ScObserver::new(),
                 },

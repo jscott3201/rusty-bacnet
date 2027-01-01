@@ -7,6 +7,7 @@
 //! through later saves; dropped by the host's reset. Only a Device keeps
 //! one there.
 
+use crate::host::DeviceRuntime;
 use std::sync::Mutex as StdMutex;
 
 use bacnet_types::enums::ObjectType;
@@ -269,7 +270,7 @@ fn the_reset_drops_the_halves_and_a_half_held_while_off_stays() {
     let reset = |db: &mut ObjectDatabase, device: &ObjectIdentifier| {
         db.get_mut(device)
             .unwrap()
-            .device_authority_internal()
+            .device_authority()
             .unwrap()
             .reset_written_zone()
     };
@@ -318,7 +319,7 @@ fn a_staged_reset_saves_once() {
     }));
     let (mut db, device) = served(&storage, &ZoneClock::new(true));
     let object = db.get_mut(&device).unwrap();
-    let mut authority = object.device_authority_internal().unwrap();
+    let mut authority = object.device_authority().unwrap();
     let StageStep::Staged(wait) = authority.stage_zone_reset() else {
         panic!("expected a staged reset");
     };

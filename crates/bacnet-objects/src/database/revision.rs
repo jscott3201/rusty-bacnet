@@ -20,21 +20,23 @@
 //! what it states as Protocol_Revision is its own to keep in step, and a
 //! server refuses to start on one that differs from its identity.
 //!
-//! One limit is not the database's to see: a device on a BACnet/SC link
-//! can't claim revision 24 yet (#2852). The declared port of such a device
-//! has the same Network_Type as a loopback's, so the server refuses that
-//! claim at start, where the link is known
-//! ([`ProtocolRevision::check_data_link`]).
+//! A BACnet/SC port takes every claim: from 24 it reads SECURE_CONNECT and
+//! serves its BACnet/SC rows. What revision 24 asks of such a port beyond
+//! them (its settings and certificate Files take writes, and an activation
+//! puts them into effect) is its server's, whose start refuses the claim
+//! while it can't (#2852).
 
 use alloc::sync::Arc;
 
 use bacnet_types::error::Error;
 use bacnet_types::protocol_revision::{ProtocolRevision, RevisionError};
 
+use bacnet_types::enums::{ObjectType, PropertyIdentifier};
+
 use super::ObjectDatabase;
 use crate::device::DeviceObject;
 use crate::property_metadata::check_revision;
-use crate::traits::BACnetObject;
+use crate::traits::{BACnetObject, ClaimToken};
 
 impl ObjectDatabase {
     /// The Protocol_Revision this database's device claims: 22, or what
@@ -62,20 +64,18 @@ impl ObjectDatabase {
         self.protocol_revision
     }
 
-    /// Whether a server or an endpoint serves this database now: from the
-    /// end of a start that succeeded to the end of its stop, or to its
-    /// drop. A start that was refused never served it, so the database it
-    /// hands back is not served; nor is one whose server has stopped.
+    /// Whether a server or an endpoint serves this database now, until the
+    /// end of its stop or its drop. The mark starts before the start ends
+    /// (#2882): a server takes it once no refusal is left that would hand
+    /// the database back, and an endpoint earlier, at its start's
+    /// preflight, as it binds the database to its identity's Device. So a
+    /// task sharing an endpoint's database can see it served, and
+    /// [`set_protocol_revision`](Self::set_protocol_revision) refused, in a
+    /// start that then fails; the failed start lets go of the mark. A
+    /// database a refused start hands back is not served, nor is one whose
+    /// server or endpoint has stopped.
     pub fn is_served(&self) -> bool {
         Arc::strong_count(&self.serving) > 1
-    }
-
-    /// Mark the database as served for as long as the returned value
-    /// lives. The server and the endpoint take one as their start
-    /// succeeds and let go of it as they stop; nothing else should.
-    #[doc(hidden)]
-    pub fn serve_internal(&self) -> ServingInternal {
-        ServingInternal(Arc::clone(&self.serving))
     }
 
     /// Change the claim to `revision`, when every object held fits it and
@@ -83,7 +83,17 @@ impl ObjectDatabase {
     /// [`DeviceObject`]; lowering it is refused by the first object newer
     /// than `revision`, and by a Channel holding a colour value below 24
     /// ([`RevisionError::ChannelValue`], which names it). Either way a
-    /// refusal leaves the database as it was.
+    /// refusal leaves the database, and every object in it, as it was.
+    ///
+    /// Every object is told `revision` first
+    /// ([`BACnetObject::tell_claim`], which a wrapper forwards), then
+    /// judged, so each is judged by what it has at `revision`: a Schedule
+    /// lists Write_Every_Scheduled_Action at 24 and not at 22 while it is
+    /// FALSE. On a refusal every object is told the claim again. Each held
+    /// it before, unchanged since, so none refuses it unless its
+    /// [`tell_claim`](BACnetObject::tell_claim) goes back on an answer it
+    /// gave; such an object is logged with std and left at the claim it
+    /// was told last, while the database and every other object go back.
     ///
     /// A [`DeviceObject`] states its identity's revision, fixed when it was
     /// built, so a database holding one of another claim is refused: remove
@@ -102,51 +112,81 @@ impl ObjectDatabase {
             }
             .into());
         }
-        for object in self.objects.values() {
-            check_fits(revision, object)?;
+        let token = ClaimToken::new();
+        let mut refused = None;
+        self.objects.for_each_mut(|_, object| {
+            if let Err(error) = object.tell_claim(revision, &token) {
+                refused.get_or_insert(Error::from(error));
+            }
+        });
+        if refused.is_none() {
+            refused = self
+                .objects
+                .values()
+                .find_map(|object| check_fits(revision, object).err());
+        }
+        if let Some(error) = refused {
+            let claimed = self.protocol_revision;
+            self.objects.for_each_mut(|oid, object| {
+                if let Err(kept) = object.tell_claim(claimed, &token) {
+                    log_warn!(
+                        object = %oid,
+                        error = %kept,
+                        "an object refused its claim back; it keeps the one it was told last"
+                    );
+                }
+            });
+            return Err(error);
         }
         self.protocol_revision = revision;
-        self.objects
-            .for_each_mut(|_, object| tell_claim(revision, object.as_mut()));
         Ok(())
     }
 
-    /// Tell `object` the claim, as it comes in.
-    pub(super) fn tell_claim(&self, object: &mut (dyn BACnetObject + 'static)) {
-        tell_claim(self.protocol_revision, object);
+    /// Tell `object` the claim, as it comes in: judged at the claim it was
+    /// told before ([`check_claim`](Self::check_claim)).
+    pub(super) fn tell_claim(&self, object: &mut dyn BACnetObject) -> Result<(), Error> {
+        Ok(object.tell_claim(self.protocol_revision, &ClaimToken::new())?)
     }
 
     /// Why the claim keeps `object` out, if it does: its type or one of its
-    /// rows is newer than the claim, or it is a [`DeviceObject`] built for
-    /// another claim.
+    /// rows is newer than the claim, it serves a value newer than it, or it
+    /// is a [`DeviceObject`] built for another claim.
     pub(super) fn check_claim(&self, object: &(dyn BACnetObject + 'static)) -> Result<(), Error> {
         check_fits(self.protocol_revision, object)
     }
 }
 
 /// What a server or an endpoint holds while it serves a database
-/// ([`ObjectDatabase::serve_internal`]): the database counts as served
-/// until the last of them is dropped, wherever that happens, a drop of the
-/// server without a stop included.
-#[doc(hidden)]
+/// ([`HostedDatabase::serve`](crate::host::HostedDatabase::serve)): the
+/// database counts as served until the last of them is dropped, wherever
+/// that happens, a drop of the server without a stop included.
 #[derive(Debug)]
-pub struct ServingInternal(#[allow(dead_code, reason = "held, never read")] Arc<()>);
+pub struct Serving(#[allow(dead_code, reason = "held, never read")] pub(super) Arc<()>);
 
-/// Refuse `object` for a database claiming `claimed`.
+/// Refuse `object` for a database claiming `claimed`, judged as it stands,
+/// at the claim it was told last, or because it would refuse `claimed`
+/// ([`BACnetObject::check_claim`]).
 pub(super) fn check_fits(
     claimed: ProtocolRevision,
     object: &(dyn BACnetObject + 'static),
 ) -> Result<(), Error> {
-    check_revision(
-        claimed,
-        object.object_identifier().object_type(),
-        &object.property_metadata(),
-    )?;
-    if let Some(channel) = object
-        .as_stored_any(crate::traits::ObjectStorageAccess(()))
-        .downcast_ref::<crate::channel::ChannelObject>()
+    let object_type = object.object_identifier().object_type();
+    check_revision(claimed, object_type, &object.property_metadata())?;
+    object.check_claim(claimed)?;
+    // Read through the trait, so a wrapped Channel is judged by what it
+    // serves as one held as such is.
+    if object_type == ObjectType::CHANNEL
+        && claimed < ProtocolRevision::R24
+        && object
+            .read_property(PropertyIdentifier::PRESENT_VALUE, None)
+            .is_ok_and(|value| crate::channel::colour_choice(&value))
     {
-        channel.check_claim(claimed)?;
+        return Err(RevisionError::ChannelValue {
+            object: object.object_identifier(),
+            claimed,
+            needs: ProtocolRevision::R24,
+        }
+        .into());
     }
     match stock_claim(object) {
         Some(stated) if stated != claimed => Err(RevisionError::Mismatch {
@@ -165,21 +205,7 @@ pub(super) fn check_adapted(
     object: &mut (dyn BACnetObject + 'static),
 ) -> Result<(), Error> {
     check_fits(claimed, object)?;
-    tell_claim(claimed, object);
-    Ok(())
-}
-
-/// Give `object` the claim when what it takes depends on it: a Channel,
-/// whose value has choices newer than revision 22.
-fn tell_claim(claimed: ProtocolRevision, object: &mut (dyn BACnetObject + 'static)) {
-    if let Some(channel) = object
-        .as_stored_any_mut(crate::traits::ObjectStorageAccess(()))
-        .downcast_mut::<crate::channel::ChannelObject>()
-    {
-        // Checked before every call ([`check_fits`]).
-        let told = channel.set_protocol_revision(claimed);
-        debug_assert!(told.is_ok());
-    }
+    Ok(object.tell_claim(claimed, &ClaimToken::new())?)
 }
 
 /// The claim `object` states, when it is the bundled Device itself and not
@@ -195,3 +221,11 @@ fn stock_claim(object: &(dyn BACnetObject + 'static)) -> Option<ProtocolRevision
 #[cfg(test)]
 #[path = "revision_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "revision_told_tests.rs"]
+mod told_tests;
+
+#[cfg(test)]
+#[path = "revision_claimant_tests.rs"]
+mod claimant_tests;

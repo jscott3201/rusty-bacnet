@@ -29,15 +29,24 @@
 //! process identifiers is one notification, with one cap.
 //!
 //! The loop rules that need a destination's route are applied as each copy is
-//! sent ([`ForwardOrigin::admits`]). The server is one node on one network, so a
-//! received notification always arrives through Port_ID 0, and its network is
-//! the local one. Once the server knows that network's number, configured on
-//! the registered Network Port or learned from Network-Number-Is with or
-//! without one, the send path reads it from the network layer and turns a
-//! route naming it into a local route ([`RecipientRoute::localize`]). The loop
-//! rules see that local route, and the copy goes with no DNET.
+//! sent ([`ForwardOrigin::admits`]). On a link of its own the server is one
+//! node on one network, so a received notification arrives through Port_ID 0,
+//! and its network is the local one. Once the server knows that network's
+//! number, configured on the registered Network Port or learned from
+//! Network-Number-Is with or without one, the send path reads it from the
+//! network layer and turns a route naming it into a local route
+//! ([`RecipientRoute::localize`]). The loop rules see that local route, and
+//! the copy goes with no DNET.
+//!
+//! On a router's application port the server is on each of the router's
+//! networks. A received notification then brings the router port it came in
+//! on ([`RouterPort`]), whichever network its sender is on, and the rules take
+//! that port's network as the local one (#3379). The routes stay as they are:
+//! the port sends to its networks by number.
 
-use super::event_recipient_route::{RecipientRoute, system_utc_recipient_filter_time};
+use super::event_recipient_route::{
+    BroadcastStation, RecipientRoute, system_utc_recipient_filter_time,
+};
 use super::event_send::{AdmitsRoute, LaneEntry, LaneHandles, LanePayload, Settle};
 use super::event_suppression::EventSuppression;
 use super::*;
@@ -48,8 +57,8 @@ use bacnet_services::alarm_event::ForwardedEventNotification;
 use bacnet_types::constructed::BACnetRecipient;
 use std::sync::atomic::AtomicUsize;
 
-/// The Port_ID of the one network port this server receives through: a node
-/// that does not route numbers its port 0 (Clause 12.51.11).
+/// The Port_ID of the one network port a server on a link of its own receives
+/// through: a node that does not route numbers its port 0 (Clause 12.51.11).
 const RECEIVING_PORT: u8 = 0;
 
 /// The most destinations one notification is forwarded to, across every
@@ -130,7 +139,30 @@ pub(super) enum ForwardOrigin {
     Received(Reception),
 }
 
-/// How a received notification was addressed.
+/// The router port a notification came in on, for a server on a router's
+/// application port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct RouterPort {
+    /// The number of the network attached to the port.
+    network: u16,
+    /// The port's Port ID, counted from 1 in port order as the router's
+    /// routing table gives it (Clause 6.4.7).
+    id: u8,
+}
+
+impl RouterPort {
+    /// The port on `ingress_network`, one of the networks `attached` to the
+    /// router, in port order. `None` off a router.
+    fn of(ingress_network: Option<u16>, attached: &[u16]) -> Option<Self> {
+        let network = ingress_network?;
+        let index = attached.iter().position(|&at| at == network)?;
+        let id = u8::try_from(index + 1).ok()?;
+        Some(Self { network, id })
+    }
+}
+
+/// How a received notification arrived: how it was addressed, and the router
+/// port it came in on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Reception {
     /// Sent to a broadcast or multicast address, so every node on the
@@ -138,25 +170,40 @@ pub(super) struct Reception {
     pub(super) group: bool,
     /// Sent by global broadcast.
     pub(super) global: bool,
+    /// The router port it came in on; `None` on a link of the server's own.
+    pub(super) port: Option<RouterPort>,
 }
 
 impl Reception {
-    /// A notification addressed to this device alone.
+    /// A notification addressed to this device alone, on a link of its own.
     pub(super) const UNICAST: Self = Self {
         group: false,
         global: false,
+        port: None,
     };
 
-    /// The addressing of an unconfirmed request as the network layer saw it.
-    pub(super) fn of(received: &bacnet_network::layer::ReceivedApdu) -> Self {
+    /// An unconfirmed request as the network layer saw it, on a transport
+    /// `attached` to those networks ([`TransportPort::attached_networks`]).
+    pub(super) fn of(received: &bacnet_network::layer::ReceivedApdu, attached: &[u16]) -> Self {
         Self {
             group: received.is_group,
             global: received.global_broadcast,
+            port: RouterPort::of(received.ingress_network, attached),
+        }
+    }
+
+    /// A confirmed request, always addressed to this device alone, that
+    /// came in on `ingress_network`, one of the networks `attached`.
+    pub(super) fn confirmed(ingress_network: Option<u16>, attached: &[u16]) -> Self {
+        Self {
+            port: RouterPort::of(ingress_network, attached),
+            ..Self::UNICAST
         }
     }
 }
 
-/// Where a route takes a copy, as the loop rules see it.
+/// Where a route takes a copy, as the loop rules see it. The local network is
+/// the one the notification arrived from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reach {
     /// Every network, by global broadcast.
@@ -170,30 +217,47 @@ enum Reach {
 }
 
 impl Reach {
-    /// Classify `route`. The send path has already turned a route naming
-    /// the local network's number into a local one
-    /// ([`RecipientRoute::localize`]), so a route that still names a network
-    /// names a remote one.
-    fn of(route: &RecipientRoute) -> Self {
+    /// Classify `route` for a notification that came in on the router port
+    /// `arrival`. On a link of the server's own, with none, the send path
+    /// has already turned a route naming the local network's number into a
+    /// local one ([`RecipientRoute::localize`]), so a route that still names
+    /// a network names a remote one. On a router every network is named, and
+    /// the port's own is the local one.
+    fn of(route: &RecipientRoute, arrival: Option<RouterPort>) -> Self {
+        let here = |network: u16| arrival.is_some_and(|port| port.network == network);
+        let station = |mac: &[u8], one_station| {
+            // One in a broadcast form there reaches every station.
+            match arrival.and_then(|at| BroadcastStation::of(at.network, mac, one_station)) {
+                Some(_) => Self::LocalBroadcast,
+                None => Self::LocalNode,
+            }
+        };
         match route {
             RecipientRoute::GlobalBroadcast => Self::Everywhere,
             RecipientRoute::LocalBroadcast => Self::LocalBroadcast,
             RecipientRoute::LocalUnicast(_) | RecipientRoute::BoundLocalUnicast { .. } => {
                 Self::LocalNode
             }
+            RecipientRoute::RemoteBroadcast(network) if here(*network) => Self::LocalBroadcast,
+            RecipientRoute::RemoteUnicast { network, mac } if here(*network) => station(mac, false),
+            RecipientRoute::BoundRoutedUnicast {
+                network,
+                mac,
+                one_station,
+                ..
+            } if here(*network) => station(mac, *one_station),
             _ => Self::Elsewhere,
         }
     }
 }
 
 impl ForwardOrigin {
-    /// Whether a forwarded copy may go where `reach` says (Clause 12.51). No
-    /// copy goes by global broadcast. A received notification is not
-    /// broadcast back onto the network it arrived from, and one that arrived
-    /// by broadcast goes to no node on that network, since each already has
-    /// it.
-    fn admits(self, reach: Reach) -> bool {
-        match (self, reach) {
+    /// Whether a forwarded copy may take `route` (Clause 12.51). No copy goes
+    /// by global broadcast. A received notification is not broadcast back onto
+    /// the network it arrived from, and one that arrived by broadcast goes to
+    /// no node on that network, since each already has it.
+    fn admits(self, route: &RecipientRoute) -> bool {
+        match (self, Reach::of(route, self.router_port())) {
             (_, Reach::Everywhere) => false,
             (ForwardOrigin::Local, _) => true,
             (ForwardOrigin::Received(_), Reach::LocalBroadcast) => false,
@@ -205,7 +269,16 @@ impl ForwardOrigin {
     fn receiving_port(self) -> Option<u8> {
         match self {
             ForwardOrigin::Local => None,
-            ForwardOrigin::Received(_) => Some(RECEIVING_PORT),
+            ForwardOrigin::Received(_) => {
+                Some(self.router_port().map_or(RECEIVING_PORT, |port| port.id))
+            }
+        }
+    }
+
+    fn router_port(self) -> Option<RouterPort> {
+        match self {
+            ForwardOrigin::Local => None,
+            ForwardOrigin::Received(reception) => reception.port,
         }
     }
 }
@@ -357,8 +430,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                 continue;
             }
             sent.extend(recipients.iter().cloned());
-            let admits: AdmitsRoute =
-                Arc::new(move |route: &RecipientRoute| origin.admits(Reach::of(route)));
+            let admits: AdmitsRoute = Arc::new(move |route: &RecipientRoute| origin.admits(route));
             let payload = Arc::new(LanePayload::forwarded(
                 notification,
                 admits,

@@ -160,7 +160,9 @@ fn stage_and_write<S: EncodeSink + ?Sized, const N: usize>(
 ) -> Result<usize, SinkFull> {
     let mut encoded = [0; N];
     let mut tail = &mut encoded[..];
-    stage(&mut tail).expect("each reference fits its bounded staging buffer");
+    // Each caller's `N` holds its longest reference, so staging isn't
+    // refused.
+    stage(&mut tail)?;
     let used = N - tail.len();
     if let Some(available) = sink.remaining_capacity()
         && available < used {
@@ -169,6 +171,6 @@ fn stage_and_write<S: EncodeSink + ?Sized, const N: usize>(
                 available,
             });
         }
-    sink.write(&encoded[..used])?;
+    sink.write(crate::sink::staged(&encoded, used)?)?;
     Ok(used)
 }

@@ -6,7 +6,7 @@ use bacnet_types::enums::ObjectType;
 async fn subscribe_cov_invalid_typed_requests_do_not_admit_or_send() {
     let (transport, mut peer) = LoopbackTransport::pair(vec![1], vec![2]);
     let mut received = peer.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(transport)
         .build()
         .await

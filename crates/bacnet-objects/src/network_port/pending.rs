@@ -23,7 +23,7 @@
 //! global address and be two-hop only), so they can be written in any
 //! order. The rows take
 //! writes only when the port's owner answers ReinitializeDevice
-//! (`set_activation_internal`); otherwise a written value could never take
+//! (`set_activation`); otherwise a written value could never take
 //! effect, and the write is WRITE_ACCESS_DENIED.
 
 use bacnet_types::bip_port::{BbmdChanges, ForeignDeviceChanges};
@@ -232,6 +232,13 @@ impl NetworkPortObject {
         }
         self.activate_multicast()?;
         Ok(true)
+    }
+
+    /// Drop every waiting value, a NORMAL port's group too: the rows read
+    /// what the transport works with again.
+    pub(super) fn discard_changes(&mut self) {
+        self.pending = Pending::default();
+        self.multicast.clear_pending();
     }
 
     /// Put the mode's waiting values into effect, and clear them.

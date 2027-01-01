@@ -1,5 +1,5 @@
 //! What the full client's source Audit holds and lets go (#2617): the
-//! session's stop cuts an operation off and records nothing, the client's
+//! node's stop cuts an operation off and records nothing, the client's
 //! records one that went out with its outcome unknown, a caller that gives
 //! up before admission sends nothing, requests the Reporter doesn't cover
 //! go as they are, and a segmented request takes the same path.
@@ -10,21 +10,24 @@ use bacnet_services::text_message::TextMessageRequest;
 use bacnet_services::who_is::IAmRequest;
 use bacnet_types::enums::{MessagePriority, Segmentation};
 
-/// An audited read waiting for its answer when the session stops gets an
+/// An audited read waiting for its answer when the node stops gets an
 /// error, frees its invoke ID and records nothing. One whose caller went
 /// away, cut off by the client's own stop or drop after it went out, may
 /// have been carried out, so it is recorded, as a request whose retry
 /// DeviceCommunicationControl withheld is, with COMMUNICATION, OTHER for
 /// its unknown outcome (#1833).
 #[tokio::test(start_paused = true)]
-async fn an_audited_operation_cut_off_by_a_stop_is_recorded_unless_the_session_stopped() {
+async fn an_audited_operation_cut_off_by_a_stop_is_recorded_unless_the_node_stopped() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    for cut in ["session stop", "client stop", "client drop"] {
-        let mut session = session(database(false), SessionRole::Both, &sink);
-        session.client_config.apdu_timeout_ms = 60_000;
-        session.start().await.unwrap();
-        let client = client_of(&session);
+    for cut in ["node stop", "client stop", "client drop"] {
+        let mut node = node(database(false), &sink).await;
+        node.client_config.requests = node
+            .client_config
+            .requests
+            .with_apdu_timeout(std::time::Duration::from_secs(60));
+        node.start().await.unwrap();
+        let client = client_of(&node);
         let read = start_read(
             &client,
             peer.local_mac(),
@@ -33,22 +36,22 @@ async fn an_audited_operation_cut_off_by_a_stop_is_recorded_unless_the_session_s
         );
         let request = receive(&mut requests).await;
         let (invoke, rp) = read_request(&request);
-        if cut == "session stop" {
-            session.stop().await.unwrap();
-            assert!(timeout(WAIT, read).await.unwrap().unwrap().is_err());
+        if cut == "node stop" {
+            node.stop().await.unwrap();
+            assert!(bounded_for(WAIT, read).await.unwrap().is_err());
             drop(client);
         } else {
-            // The caller goes away; the session's task keeps the read until
+            // The caller goes away; the node's task keeps the read until
             // the client stops.
             read.abort();
             let _ = read.await;
-            let Ok(mut client) = Arc::try_unwrap(client) else {
+            let Ok(client) = Arc::try_unwrap(client) else {
                 panic!("the read's task let its client go")
             };
             if cut == "client stop" {
                 client.stop().await.unwrap();
                 // A stopped client's next request is refused at once, as
-                // on any closed seat, before the session admits it: it
+                // on any closed seat, before the node admits it: it
                 // takes no slot.
                 let next = client.read_property(
                     peer.local_mac(),
@@ -58,8 +61,8 @@ async fn an_audited_operation_cut_off_by_a_stop_is_recorded_unless_the_session_s
                 );
                 let error = Box::pin(next).await.unwrap_err();
                 assert!(error.to_string().contains("seat has closed"), "{error}");
-                let source = Arc::clone(session.source_audit.as_ref().unwrap());
-                eventually(WAIT, "every slot is free", async || {
+                let source = Arc::clone(node.source_audit.as_ref().unwrap());
+                wait_until_for(WAIT, "every slot is free", async || {
                     source.available_operations() == 64
                 })
                 .await;
@@ -67,11 +70,11 @@ async fn an_audited_operation_cut_off_by_a_stop_is_recorded_unless_the_session_s
             drop(client);
         }
         send(&peer, &request.source_mac, ack(invoke, &rp)).await;
-        eventually(WAIT, "invoke IDs are free", async || {
-            session.coordinator.active_count().unwrap() == 0
+        wait_until_for(WAIT, "invoke IDs are free", async || {
+            node.coordinator.active_count().unwrap() == 0
         })
         .await;
-        if cut == "session stop" {
+        if cut == "node stop" {
             assert!(
                 timeout(Duration::from_millis(100), records.recv())
                     .await
@@ -92,7 +95,7 @@ async fn an_audited_operation_cut_off_by_a_stop_is_recorded_unless_the_session_s
                     .is_err(),
                 "{cut}: one record"
             );
-            session.stop().await.unwrap();
+            node.stop().await.unwrap();
         }
     }
     peer.stop().await.unwrap();
@@ -105,10 +108,10 @@ async fn an_audited_operation_cut_off_by_a_stop_is_recorded_unless_the_session_s
 async fn a_caller_that_gives_up_before_admission_sends_nothing() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
-    session.start().await.unwrap();
-    let client = client_of(&session);
-    let db = Arc::clone(session.database.as_ref().unwrap());
+    let mut node = node(database(false), &sink).await;
+    node.start().await.unwrap();
+    let client = client_of(&node);
+    let db = Arc::clone(node.database.as_ref().unwrap());
     let guard = db.write().await;
     let read = start_read(
         &client,
@@ -116,8 +119,8 @@ async fn a_caller_that_gives_up_before_admission_sends_nothing() {
         PropertyIdentifier::PRESENT_VALUE,
         None,
     );
-    let source = Arc::clone(session.source_audit.as_ref().unwrap());
-    eventually(WAIT, "the read holds an admission", async || {
+    let source = Arc::clone(node.source_audit.as_ref().unwrap());
+    wait_until_for(WAIT, "the read holds an admission", async || {
         source.available_operations() != 64
     })
     .await;
@@ -125,12 +128,12 @@ async fn a_caller_that_gives_up_before_admission_sends_nothing() {
     let _ = read.await;
     drop(guard);
     assert_eq!(source.available_operations(), 64);
-    assert_eq!(session.active_leases(), 0);
+    assert_eq!(node.active_leases(), 0);
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert!(requests.try_recv().is_err());
     assert!(records.try_recv().is_err());
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -141,9 +144,9 @@ async fn a_caller_that_gives_up_before_admission_sends_nothing() {
 async fn audited_reads_at_once_each_end_only_their_own_transaction() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::Both, &sink);
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(database(false), &sink).await;
+    node.start().await.unwrap();
+    let client = client_of(&node);
     let first = start_read(
         &client,
         peer.local_mac(),
@@ -161,13 +164,13 @@ async fn audited_reads_at_once_each_end_only_their_own_transaction() {
     for (request, read) in [(second_request, second), (first_request, first)] {
         let (invoke, rp) = read_request(&request);
         send(&peer, &request.source_mac, ack(invoke, &rp)).await;
-        assert!(timeout(WAIT, read).await.unwrap().unwrap().is_ok());
+        assert!(bounded_for(WAIT, read).await.unwrap().is_ok());
         let (record, _) = notification(&receive(&mut records).await, false);
         assert_eq!(record.invoke_id, Some(invoke));
         assert_eq!(record.result, None);
     }
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -192,9 +195,9 @@ async fn requests_the_reporter_does_not_cover_go_unrecorded() {
             None,
         )
         .unwrap();
-    let mut session = session(db, SessionRole::ClientOnly, &sink);
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(db, &sink).await;
+    node.start().await.unwrap();
+    let client = client_of(&node);
     let read = start_read(
         &client,
         peer.local_mac(),
@@ -204,7 +207,7 @@ async fn requests_the_reporter_does_not_cover_go_unrecorded() {
     let request = receive(&mut requests).await;
     let (invoke, rp) = read_request(&request);
     send(&peer, &request.source_mac, ack(invoke, &rp)).await;
-    assert!(timeout(WAIT, read).await.unwrap().unwrap().is_ok());
+    assert!(bounded_for(WAIT, read).await.unwrap().is_ok());
     let subscriber = Arc::clone(&client);
     let mac = peer.local_mac().to_vec();
     let subscribe = tokio::spawn(async move {
@@ -222,11 +225,11 @@ async fn requests_the_reporter_does_not_cover_go_unrecorded() {
         service_choice: pdu.service_choice,
     });
     send(&peer, &request.source_mac, answer).await;
-    assert!(timeout(WAIT, subscribe).await.unwrap().unwrap().is_ok());
+    assert!(bounded_for(WAIT, subscribe).await.unwrap().is_ok());
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert!(records.try_recv().is_err());
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -238,12 +241,12 @@ async fn requests_the_reporter_does_not_cover_go_unrecorded() {
 async fn an_audited_request_to_no_one_station_or_that_does_not_decode_is_refused() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(database(false), &sink).await;
+    node.start().await.unwrap();
+    let client = client_of(&node);
     let nowhere = encode_bip_mac([127, 0, 0, 1], 0);
     let read = start_read(&client, &nowhere, PropertyIdentifier::PRESENT_VALUE, None);
-    let error = timeout(WAIT, read).await.unwrap().unwrap().unwrap_err();
+    let error = bounded_for(WAIT, read).await.unwrap().unwrap_err();
     assert!(error.to_string().contains("unicast"), "{error}");
     let error = Box::pin(client.confirmed_request(
         peer.local_mac(),
@@ -256,9 +259,9 @@ async fn an_audited_request_to_no_one_station_or_that_does_not_decode_is_refused
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert!(requests.try_recv().is_err());
     assert!(records.try_recv().is_err());
-    assert_eq!(session.active_leases(), 0);
+    assert_eq!(node.active_leases(), 0);
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -284,9 +287,9 @@ async fn a_segmented_request_is_audited_as_any_other() {
             None,
         )
         .unwrap();
-    let mut session = session(db, SessionRole::ClientOnly, &sink);
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(db, &sink).await;
+    node.start().await.unwrap();
+    let client = client_of(&node);
     let mut i_am = BytesMut::new();
     IAmRequest {
         object_identifier: oid(ObjectType::DEVICE, 77),
@@ -305,7 +308,7 @@ async fn a_segmented_request_is_audited_as_any_other() {
     )
     .await;
     let watched = Arc::clone(&client);
-    eventually(WAIT, "the device is known", async || {
+    wait_until_for(WAIT, "the device is known", async || {
         !watched.discovered_devices().await.is_empty()
     })
     .await;
@@ -354,7 +357,7 @@ async fn a_segmented_request_is_audited_as_any_other() {
         }
     };
     assert!(segments > 1);
-    assert!(timeout(WAIT, write).await.unwrap().unwrap().is_ok());
+    assert!(bounded_for(WAIT, write).await.unwrap().is_ok());
     let (record, _) = notification(&receive(&mut records).await, false);
     assert_eq!(record.operation, AuditOperation::WRITE);
     assert_eq!(record.invoke_id, Some(invoke));
@@ -362,7 +365,7 @@ async fn a_segmented_request_is_audited_as_any_other() {
     assert!(record.target_property.is_none() && record.target_value.is_none());
     assert_eq!(record.result, None);
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -375,11 +378,14 @@ async fn a_segmented_request_is_audited_as_any_other() {
 async fn an_unaudited_service_and_an_unconfirmed_send_go_as_they_are() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
-    session.client_config.apdu_retries = 2;
-    session.client_config.apdu_timeout_ms = 3_000;
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(database(false), &sink).await;
+    node.client_config.requests = node.client_config.requests.with_apdu_retries(2);
+    node.client_config.requests = node
+        .client_config
+        .requests
+        .with_apdu_timeout(std::time::Duration::from_secs(3));
+    node.start().await.unwrap();
+    let client = client_of(&node);
     // DeviceCommunicationControl, ENABLE for no set time.
     let communication_control = |client: &Client| {
         let client = Arc::clone(client);
@@ -404,15 +410,26 @@ async fn an_unaudited_service_and_an_unconfirmed_send_go_as_they_are() {
         service_choice: pdu.service_choice,
     });
     send(&peer, &request.source_mac, answer).await;
-    assert!(timeout(WAIT, call).await.unwrap().unwrap().is_ok());
+    assert!(bounded_for(WAIT, call).await.unwrap().is_ok());
 
     let call = communication_control(&client);
     let _first = receive(&mut requests).await;
     call.abort();
     let _ = call.await;
-    eventually(WAIT, "invoke IDs are free", async || {
-        session.coordinator.active_count().unwrap() == 0
-    })
+    // Its invoke ID is held for one APDU timeout, while the frame may still
+    // go out (#3037).
+    wait_until_for(
+        WAIT,
+        "the transaction ended, its invoke ID held",
+        async || node.coordinator.held_count() == 1,
+    )
+    .await;
+    assert_eq!(node.coordinator.active_count().unwrap(), 1);
+    wait_until_for(
+        client.apdu_timeout() + WAIT,
+        "invoke IDs are free",
+        async || node.coordinator.active_count().unwrap() == 0,
+    )
     .await;
     assert!(
         timeout(Duration::from_secs(20), requests.recv())
@@ -448,7 +465,7 @@ async fn an_unaudited_service_and_an_unconfirmed_send_go_as_they_are() {
         service_choice: pdu.service_choice,
     });
     send(&peer, &request.source_mac, answer).await;
-    assert!(timeout(WAIT, text).await.unwrap().unwrap().is_ok());
+    assert!(bounded_for(WAIT, text).await.unwrap().is_ok());
 
     client
         .unconfirmed_request(peer.local_mac(), UnconfirmedServiceChoice::WHO_IS, &[])
@@ -462,23 +479,27 @@ async fn an_unaudited_service_and_an_unconfirmed_send_go_as_they_are() {
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert!(records.try_recv().is_err());
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
 
 /// A client dropped with an audited request in flight, then a new client
-/// on the same session: the first request, which went out, is recorded
+/// on the same node: the first request, which went out, is recorded
 /// with its outcome unknown (#1833), the new client's with its success,
-/// each once, and every invoke ID comes back.
+/// each once, and every invoke ID comes back, the dropped client's once
+/// its hold has passed.
 #[tokio::test(start_paused = true)]
 async fn a_new_client_after_one_dropped_mid_request_is_audited_alone() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::Both, &sink);
-    session.client_config.apdu_timeout_ms = 60_000;
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(database(false), &sink).await;
+    node.client_config.requests = node
+        .client_config
+        .requests
+        .with_apdu_timeout(std::time::Duration::from_secs(60));
+    node.start().await.unwrap();
+    let client = client_of(&node);
     let read = start_read(
         &client,
         peer.local_mac(),
@@ -499,7 +520,7 @@ async fn a_new_client_after_one_dropped_mid_request_is_audited_alone() {
         record.result,
         Some((ErrorClass::COMMUNICATION, ErrorCode::OTHER))
     );
-    let client = client_of(&session);
+    let client = client_of(&node);
     send(&peer, &first.source_mac, ack(invoke, &rp)).await;
     let read = start_read(
         &client,
@@ -510,7 +531,7 @@ async fn a_new_client_after_one_dropped_mid_request_is_audited_alone() {
     let second = receive(&mut requests).await;
     let (invoke, rp) = read_request(&second);
     send(&peer, &second.source_mac, ack(invoke, &rp)).await;
-    assert!(timeout(WAIT, read).await.unwrap().unwrap().is_ok());
+    assert!(bounded_for(WAIT, read).await.unwrap().is_ok());
     let (record, _) = notification(&receive(&mut records).await, false);
     assert_eq!(record.invoke_id, Some(invoke));
     assert_eq!(record.result, None);
@@ -519,12 +540,19 @@ async fn a_new_client_after_one_dropped_mid_request_is_audited_alone() {
             .await
             .is_err()
     );
-    eventually(WAIT, "invoke IDs are free", async || {
-        session.coordinator.active_count().unwrap() == 0
+    // The dropped client's request keeps its invoke ID for one APDU
+    // timeout from the drop (#3024): the node still runs, so a frame of
+    // that request could yet leave through its link, and the new client
+    // and the server lease from the same pool.
+    assert_eq!(node.coordinator.active_count().unwrap(), 1);
+    assert_eq!(node.coordinator.held_count(), 1);
+    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    wait_until_for(WAIT, "invoke IDs are free", async || {
+        node.coordinator.active_count().unwrap() == 0
     })
     .await;
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }

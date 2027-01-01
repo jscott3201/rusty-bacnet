@@ -380,6 +380,8 @@ impl<S: SerialPort> TransportPort for MstpTransport<S> {
         let Some(stopping) = self.stop_gate.enter().await else {
             return Ok(());
         };
+        // The link closes here, before the first wait (#3160).
+        self.stop_gate.mark_closed();
         // The node's own close on exit misses a task aborted before it ran.
         if let Some(link) = &self.link {
             link.queues.close();
@@ -424,7 +426,16 @@ impl<S: SerialPort> TransportPort for MstpTransport<S> {
     }
 
     fn abort(&self) {
+        // Marked first, so the link reads as closed on purpose before its
+        // queues close (#3160).
+        self.stop_gate.abort();
         self.abort_task();
+    }
+
+    /// A stop has closed the link, or an abort come, since the last start
+    /// (#3160).
+    fn closed_on_purpose(&self) -> bool {
+        self.stop_gate.closed_on_purpose()
     }
 
     async fn send_unicast(&self, npdu: &[u8], mac: &[u8]) -> Result<(), Error> {
@@ -600,3 +611,9 @@ impl SerialPort for LoopbackSerial {
 #[cfg(test)]
 #[path = "port_abort_tests.rs"]
 mod abort_tests;
+
+// Declared here, not in the module root, because the test compares the
+// transport's private fields, which only this module and its children see.
+#[cfg(test)]
+#[path = "link_spec_tests.rs"]
+mod link_spec_tests;

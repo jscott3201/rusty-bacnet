@@ -45,7 +45,7 @@ pub(super) async fn site(dir: &Path, policy: Safety) -> Site {
 }
 
 /// `:LINE`, then `password` at the prompt and Enter.
-async fn start(site: &mut Site, line: &str, password: &str) {
+pub(super) async fn start(site: &mut Site, line: &str, password: &str) {
     site.press(KeyCode::Char(':')).await;
     type_text(&mut site.app, line);
     site.press(KeyCode::Enter).await;
@@ -60,7 +60,7 @@ async fn start(site: &mut Site, line: &str, password: &str) {
 }
 
 /// Type the device instance, send, and wait for the result.
-async fn confirm(site: &mut Site) {
+pub(super) async fn confirm(site: &mut Site) {
     type_text(&mut site.app, &LAB.to_string());
     site.press(KeyCode::Enter).await;
     finished(site).await;
@@ -250,7 +250,10 @@ async fn the_password_reaches_no_file_frame_or_log() {
     drop(_logging);
     let records = audit(dir.path());
     let events: Vec<&str> = records.iter().filter_map(|r| r["event"].as_str()).collect();
-    assert_eq!(events, ["arm", "dcc", "declined", "reinit"]);
+    assert_eq!(
+        events,
+        ["arm", "sending", "dcc", "declined", "sending", "reinit"]
+    );
     let written = files(dir.path());
     assert!(written.len() >= 3, "{written:?}");
     for path in written {

@@ -71,7 +71,7 @@ cargo build --release -p mini-device-revisited
 - Sends startup + periodic **I-Am** via the server transport (correct BIP MAC), so network scanners find the device without a Who-Is.
 - Use **`--replace-existing`** only when you intend to free UDP `:47808` (kills other listeners on that port).
 - Exits immediately if UDP bind fails when the port is already in use.
-- Same-host clients on the bind IP may not see this device (see root README).
+- Same-host clients on the bind IP may not see this device (see the [samples README](../README.md#same-host-caveat)).
 
 ## Extra binary
 
@@ -83,4 +83,4 @@ One-shot unicast + Who-Is probe for sanity checks.
 
 ## Dependencies
 
-`bacnet-server`, `bacnet-objects`, `bacnet-client`, `bacnet-transport`, `bacnet-services`, `bacnet-types`, `bacnet-encoding`, from this repository by path.
+`bacnet-server`, `bacnet-objects`, `bacnet-client`, `bacnet-transport`, `bacnet-types`, `bacnet-encoding`, from this repository by path.

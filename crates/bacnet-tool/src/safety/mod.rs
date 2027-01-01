@@ -5,6 +5,11 @@
 //!
 //! - [`plan`]: a requested write turned into a preview: the value to send,
 //!   the pre-image, what Present_Value will do, and the tier.
+//! - [`tiers`]: the tier of a write with no priority, by object type and
+//!   property (#2973).
+//! - [`certs`]: which Files a device's BACnet/SC ports keep their
+//!   certificates in, read before a write that reaches a File's contents is
+//!   judged, so that one to such a File is for a person only (#3117).
 //! - [`ledger`]: every change still in effect, with its pre-image, saved to
 //!   the profile workspace after each change so it outlives a crash.
 //! - [`audit`]: the append-only `audit.jsonl`.
@@ -18,6 +23,7 @@
 //! even when the caller goes away under a write.
 
 pub mod audit;
+pub mod certs;
 pub mod desk;
 pub mod file;
 pub mod ledger;
@@ -25,6 +31,9 @@ pub mod lock;
 mod place;
 pub mod plan;
 mod send;
+pub mod text;
+pub mod tiers;
+mod undo;
 
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -36,13 +45,13 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::class::Class;
 use bacnet_ops::DeviceAddress;
-use bacnet_ops::octets::hex;
+use bacnet_types::hex;
 
 /// What a write does to Present_Value: `bacnet-ops`' analysis, which the
 /// planner builds on.
 pub use bacnet_ops::write::Effect;
-pub use place::{Unsent, reach, revert_address, turn};
-pub use send::item_json;
+pub use place::{RevertTo, Unsent, reach, revert_address, turn};
+pub use send::{item_json, write_json};
 
 /// Default write session length, in minutes.
 pub const DEFAULT_MINUTES: u32 = 15;
@@ -68,17 +77,20 @@ pub enum FrontEnd {
     Tui,
     /// The MCP server.
     Mcp,
+    /// The one-shot `bacnet write` and `writem` (#2979).
+    Cli,
     /// A front end this release doesn't know, by the name it was written
     /// with: its entries still load, and revert like any other.
     Other(String),
 }
 
 impl FrontEnd {
-    /// Its name: `tui`, `mcp`, or the name another release wrote.
+    /// Its name: `tui`, `mcp`, `cli`, or the name another release wrote.
     pub fn name(&self) -> &str {
         match self {
             Self::Tui => "tui",
             Self::Mcp => "mcp",
+            Self::Cli => "cli",
             Self::Other(name) => name,
         }
     }
@@ -101,6 +113,7 @@ impl<'de> Deserialize<'de> for FrontEnd {
         Ok(match name.as_str() {
             "tui" => Self::Tui,
             "mcp" => Self::Mcp,
+            "cli" => Self::Cli,
             _ => Self::Other(name),
         })
     }
@@ -197,8 +210,15 @@ impl Gate {
     }
 }
 
-/// Application-tagged bytes as sent or read, with their display text.
+/// Application-tagged bytes as sent or read, with their display text
+/// ([`text::value`]).
+///
+/// A later release that adds a key to it must raise the ledger's
+/// [`VERSION`](ledger::VERSION): this release refuses a key it doesn't
+/// know, and refuses a file of another version for its format, before
+/// reading anything else.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Stored {
     /// The encoded value, as hex in the files.
     #[serde(serialize_with = "to_hex", deserialize_with = "from_hex")]
@@ -221,18 +241,18 @@ impl Stored {
 }
 
 fn to_hex<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(&hex(bytes))
+    serializer.collect_str(&hex::Hex::lower(bytes))
 }
 
+/// The encoded value back from its hex: two digits an octet, either case,
+/// nothing else (`u8::from_str_radix` took a `+` before #2926). Empty is
+/// no octets.
 fn from_hex<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
     let text = String::deserialize(deserializer)?;
-    if !text.len().is_multiple_of(2) || !text.is_ascii() {
-        return Err(serde::de::Error::custom("odd or non-ASCII hex"));
+    if text.is_empty() {
+        return Ok(Vec::new());
     }
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).map_err(serde::de::Error::custom))
-        .collect()
+    hex::decode_vec(&text).map_err(serde::de::Error::custom)
 }
 
 /// One write the user asked for, before anything is read.
@@ -297,6 +317,14 @@ pub struct Planned {
     pub notes: Vec<String>,
     /// Its own tier.
     pub gate: Gate,
+    /// Why its tier is above T1, in one short clause; `None` at T1 or
+    /// blocked.
+    pub why: Option<&'static str>,
+    /// Why it is for a person only, when it is (T3, and never sent by an
+    /// agent): the table's strongest group ([`tiers::Reach::PersonOnly`]),
+    /// or a write that reaches a File its device's BACnet/SC ports name,
+    /// or any File when they couldn't be learned ([`certs`], #3117).
+    pub person_only: Option<&'static str>,
 }
 
 impl Planned {
@@ -332,7 +360,8 @@ pub fn label(
     format!("device {device} {object} {property}{index}{priority}")
 }
 
-/// A previewed change: one WriteProperty, or a WritePropertyMultiple batch.
+/// A previewed change: one WriteProperty, a WritePropertyMultiple batch,
+/// or a revert's WriteProperty for each entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preview {
     /// The address every write goes to, the one its pre-images were read
@@ -344,14 +373,22 @@ pub struct Preview {
     pub items: Vec<Planned>,
     /// Sent as one WritePropertyMultiple.
     pub batch: bool,
+    /// A revert's ([`plan::undo_preview`], #3050): the desk's revert sends
+    /// a WriteProperty for each item, one after another, newest first as
+    /// listed, rather than the preview going out as one request.
+    pub reverts: bool,
     /// The whole change's tier.
     pub gate: Gate,
+    /// Why the change takes that tier when it is above T1, in one short
+    /// clause, for the confirmation: the reason of the write that sets it,
+    /// or of the batch. `None` at T1 or blocked.
+    pub why: Option<&'static str>,
 }
 
 impl Preview {
     /// True when `fresh`, read again just before sending, plans the same
     /// writes as this confirmed preview: the same pre-images, slot holders
-    /// and priorities.
+    /// and priorities, and none for a person only that wasn't (#3117).
     pub fn unchanged(&self, fresh: &Preview) -> bool {
         self.items.len() == fresh.items.len()
             && self.items.iter().zip(&fresh.items).all(|(a, b)| {
@@ -359,7 +396,13 @@ impl Preview {
                     && (a.occupancy == b.occupancy)
                     && (a.priority == b.priority)
                     && (a.commandable == b.commandable)
+                    && (a.person_only == b.person_only)
             })
+    }
+
+    /// Its first write for a person only, and why ([`Planned::person_only`]).
+    pub fn person_only(&self) -> Option<(&Planned, &'static str)> {
+        (self.items.iter()).find_map(|item| Some((item, item.person_only?)))
     }
 
     /// The service it goes out as.
@@ -368,6 +411,29 @@ impl Preview {
             "WritePropertyMultiple"
         } else {
             "WriteProperty"
+        }
+    }
+
+    /// What goes out and where, as a confirmation says it above the writes
+    /// (#3050): one WritePropertyMultiple of them, one WriteProperty, or,
+    /// for a revert's of several ([`reverts`](Self::reverts)), a
+    /// WriteProperty for each, one after another, newest first, as
+    /// [`plan::undo_preview`] lists them. `at` is the address as the front
+    /// end writes it.
+    pub fn requests(&self, at: &str) -> String {
+        let (count, device) = (self.items.len(), self.device);
+        if self.batch {
+            format!("one WritePropertyMultiple of {count} write(s) to device {device} at {at}")
+        } else if self.reverts && count > 1 {
+            format!(
+                "{count} WriteProperty requests to device {device} at {at}, one after another, \
+                 newest first"
+            )
+        } else {
+            // Any other preview of several writes is a batch: one that
+            // isn't sends only its first (`send::send`).
+            debug_assert!(count <= 1, "{count} writes, neither a batch nor a revert");
+            format!("one WriteProperty to device {device} at {at}")
         }
     }
 }
@@ -418,6 +484,18 @@ impl Outcome {
             Err(error @ Error::RequestCutOff { sent: true }) => {
                 return Self::Failed(error.to_string());
             }
+            // The client's receive side ended by itself (#3160): a write
+            // made after it was refused before it went; one open as it
+            // ended may have gone out, so whether it was applied is unknown.
+            Err(error @ Error::ReceiveEnded { sent: false }) => {
+                return Self::NotSent(error.to_string());
+            }
+            Err(error @ Error::ReceiveEnded { sent: true }) => {
+                return Self::Failed(error.to_string());
+            }
+            // Held back from the requests kept together at one device,
+            // before anything of it went out (#3231).
+            Err(error @ Error::Together(_)) => return Self::NotSent(error.to_string()),
             // The client's or its link's own state refused it before
             // anything of it went out: a link that stopped under a request
             // already sent is a cut-off above, never this (#1833).
@@ -494,6 +572,10 @@ impl Outcome {
 }
 
 #[cfg(test)]
+#[path = "stored_tests.rs"]
+mod stored_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -540,6 +622,30 @@ mod tests {
         let sent = Outcome::of(&Err(Error::RequestCutOff { sent: true }));
         assert!(matches!(sent, Outcome::Failed(_)), "{sent:?}");
         assert_eq!(sent.applied(), None);
+    }
+
+    /// A write refused after the client's receive side ended was not
+    /// applied; one open as it ended may have been (#3160).
+    #[test]
+    fn a_write_the_receive_end_refused_or_cut_off() {
+        let unsent = Outcome::of(&Err(Error::ReceiveEnded { sent: false }));
+        assert!(matches!(unsent, Outcome::NotSent(_)), "{unsent:?}");
+        assert_eq!(unsent.applied(), Some(false));
+        let sent = Outcome::of(&Err(Error::ReceiveEnded { sent: true }));
+        assert!(matches!(sent, Outcome::Failed(_)), "{sent:?}");
+        assert_eq!(sent.applied(), None);
+    }
+
+    /// A write held back from the requests kept together at one device
+    /// never went out, so it was not applied (#3231).
+    #[test]
+    fn a_write_held_back_was_not_sent() {
+        use bacnet_types::error::TogetherError;
+        for held in [TogetherError::TimeOver, TogetherError::GateHeld] {
+            let outcome = Outcome::of(&Err(held.into()));
+            assert!(matches!(outcome, Outcome::NotSent(_)), "{outcome:?}");
+            assert_eq!(outcome.applied(), Some(false));
+        }
     }
 
     /// A write its link refused for its state (stopped, say) never went

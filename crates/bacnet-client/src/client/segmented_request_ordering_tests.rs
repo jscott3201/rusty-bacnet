@@ -119,10 +119,11 @@ async fn ready_terminal_before_final_send_aborts_without_polling_final_send() {
         wire_abort_seen,
         Arc::clone(&final_segment_polled),
     );
-    let mut client = BACnetClient::start(
+    let client = BACnetClient::start(
         ClientConfig {
-            apdu_timeout_ms: 2_000,
-            apdu_retries: 0,
+            requests: crate::client::RequestSettings::new()
+                .with_apdu_timeout(Duration::from_secs(2))
+                .with_apdu_retries(0),
             max_apdu_length: 50,
             proposed_window_size: 1,
             ..ClientConfig::default()

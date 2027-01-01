@@ -25,11 +25,22 @@ mod watches_tests;
 
 #[cfg(test)]
 impl ClientState {
-    /// Another reference to the started low-level client, so a test can
-    /// make its stop fail as a stray reference would.
+    /// Another reference to the started low-level client, as a stray one
+    /// a stop must not wait for.
     pub(crate) async fn hold_core_for_test(&self) -> Option<Arc<CoreClient>> {
         let slot = self.client.read().await;
         slot.as_ref().map(|started| Arc::clone(&started.core))
+    }
+
+    /// Make the next stop fail with `cause`, as a standalone client's does
+    /// when its link won't stop: a seated client's own stop no longer
+    /// fails (#2637), so a node's handling of one is tested this way.
+    pub(crate) async fn fail_next_stop_for_test(&self, cause: &'static str) {
+        self.closing.store(true, Ordering::Release);
+        let failing = crate::py_async::in_runtime(|| {
+            tokio::spawn(async move { Err(Error::Transport(std::io::Error::other(cause))) })
+        });
+        *self.shutdown.lock().await = Some(failing);
     }
 }
 
@@ -39,7 +50,7 @@ impl ClientState {
 pub(super) struct Started {
     core: Arc<CoreClient>,
     /// `None` only once a stop has begun: the high-level client lets go of
-    /// the low-level one first, so the stop can own it.
+    /// the low-level one first, so nothing of it outlives the stop.
     high: Option<OpsClient>,
 }
 
@@ -69,22 +80,12 @@ impl Started {
 
     /// Stop the low-level client, once the high-level one has let go of
     /// it. A failed stop leaves the client closed to new operations (see
-    /// [`close`]), so the high-level client isn't needed again. With
-    /// `settle`, a watch was made since the last stop: the tasks its hub
-    /// aborted may hold the client a moment longer, so the stop waits up
-    /// to [`SETTLE`](super::watches::SETTLE) for them to go.
-    async fn stop(&mut self, settle: bool) -> Result<(), Error> {
+    /// [`close`]), so the high-level client isn't needed again. The stop
+    /// goes through the shared reference (#2637): a task a watch's hub
+    /// aborted may still hold the client a moment, and finds it stopped.
+    async fn stop(&mut self) -> Result<(), Error> {
         self.high = None;
-        if settle {
-            let until = tokio::time::Instant::now() + super::watches::SETTLE;
-            while Arc::get_mut(&mut self.core).is_none() && tokio::time::Instant::now() < until {
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-        }
-        let core = Arc::get_mut(&mut self.core).ok_or_else(|| {
-            Error::limit_reached("cannot stop BACnetClient while high-level references remain")
-        })?;
-        core.stop().await
+        self.core.stop().await
     }
 }
 
@@ -117,94 +118,101 @@ pub(crate) struct ClientState {
     /// `Device`'s drop removes its entry without waiting.
     handles: std::sync::Mutex<HashMap<HandleId, OpsDevice>>,
     next_handle: AtomicU64,
-    /// A client on an endpoint's link (#2617), which its endpoint starts
-    /// and which can't be started again once stopped.
-    seated: bool,
+    /// Who starts and stops this client (#2617).
+    owner: Owner,
     /// The lookups in flight for routed stations, one per station (#2617).
     pub(super) route_misses: super::routed::StationLookups,
-    /// Why the last stop failed, until a stop is tried again: an endpoint
-    /// asked for a client then says so (#2617).
-    stop_failure: std::sync::Mutex<Option<String>>,
-    /// The device instance of the endpoint this client is seated on, set
-    /// at the seat: its I-Am arrivals leave out that device's own I-Am come
-    /// back, as the endpoint's do (#2612).
+    /// The device instance of the node this client is seated on, set at the
+    /// seat: its I-Am arrivals leave out that device's own I-Am come back
+    /// (#2612).
     own_instance: std::sync::OnceLock<u32>,
 }
 
-/// Where a client on an endpoint's link stands, for the endpoint deciding
-/// whether `endpoint.client()` hands it out again (#2617).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Liveness {
-    /// Started: calls go through.
-    Started,
-    /// A stop is admitted or running: the Rust client may still hold the
-    /// endpoint's seat.
-    Stopping,
-    /// The last stop failed, for this reason: the client stays closed to
-    /// calls and may still hold the seat until a stop is tried again.
-    Failed(String),
-    /// Stopped: the Rust client, and with it the seat, is gone.
-    Stopped,
+/// Who starts and stops a client (#2617).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Owner {
+    /// A standalone `BACnetClient`: `async with` starts it, and it starts
+    /// again after its stop.
+    #[default]
+    Standalone,
+    /// `node.client`, one object for the node's life: each start of the
+    /// node fills it and each close empties it. Its own `async with` and
+    /// `stop()` raise RuntimeError.
+    Node,
 }
 
 impl ClientState {
-    /// The state of a client on an endpoint's link (#2617), empty until
-    /// [`Self::seat`] puts the endpoint's full client in it.
-    pub(super) fn seated() -> Self {
+    /// The state of a node's client (#2617), empty until [`Self::seat`]
+    /// puts the node's full client in it.
+    pub(super) fn for_node() -> Self {
         Self {
-            seated: true,
+            owner: Owner::Node,
             ..Self::default()
         }
     }
 
-    /// Start this seated state on `core`, the endpoint session's full
-    /// client, with the high-level client over it that the standalone one
-    /// has: the default write policy, and a bare instance asked for on this
-    /// network alone. Called once, before the Python object is handed out,
-    /// so the slot is never contended; `false` if it was already filled.
-    /// `own_instance` is the endpoint's device instance, when it has one.
-    pub(crate) fn seat(&self, core: CoreClient, own_instance: Option<u32>) -> bool {
-        match self.client.try_write() {
-            Ok(mut slot) if slot.is_none() => {
-                *slot = Some(Started::new(
-                    core,
-                    bacnet_ops::WritePolicy::default(),
-                    bacnet_ops::ResolveScope::Local,
-                ));
-                if let Some(instance) = own_instance {
-                    let _ = self.own_instance.set(instance);
-                }
-                true
-            }
-            _ => false,
-        }
+    /// Who starts and stops this client.
+    pub(crate) fn owner(&self) -> Owner {
+        self.owner
     }
 
-    /// The device instance of the endpoint this client is seated on;
+    /// Fill a node's client with `core`, the session's full client, and the
+    /// high-level client over it that a standalone one has, under
+    /// `settings`; `false` if the slot is filled. `own_instance` is the
+    /// node's device instance, when it has one. The client lives as long as
+    /// the node: a call already made on it holds the slot for a moment, to
+    /// find it empty, and the start waits for it rather than fail.
+    pub(crate) async fn seat(
+        &self,
+        core: CoreClient,
+        own_instance: Option<u32>,
+        settings: &SeatSettings,
+    ) -> bool {
+        let mut slot = self.client.write().await;
+        if slot.is_some() {
+            return false;
+        }
+        let started = Started::new(core, settings.write_policy, settings.resolve_scope);
+        *slot = Some(match &settings.watch_settings {
+            Some(watches) => started.with_watches(watches.clone()),
+            None => started,
+        });
+        if let Some(instance) = own_instance {
+            let _ = self.own_instance.set(instance);
+        }
+        true
+    }
+
+    /// The MAC the started client sends from, or `None` when it isn't
+    /// started: a node's `local_address()` on a link whose address the
+    /// node has no other handle on (#2617).
+    pub(crate) async fn local_mac(&self) -> Option<Vec<u8>> {
+        let slot = self.client.read().await;
+        slot.as_ref()
+            .map(|started| started.core.local_mac().to_vec())
+    }
+
+    /// The device instance of the node this client is seated on;
     /// `None` for a standalone client, which sends no I-Am.
     pub(crate) fn own_instance(&self) -> Option<u32> {
         self.own_instance.get().copied()
     }
 
-    /// Record why the last stop failed, or that a new stop is under way.
-    fn set_stop_failure(&self, failure: Option<String>) {
-        *self.stop_failure.locked() = failure;
+    /// Whether a stop is under way, or failed and awaits another: the
+    /// client is closed to calls and still holds the Rust client.
+    pub(crate) fn stop_unfinished(&self) -> bool {
+        self.closing.load(Ordering::Acquire)
     }
+}
 
-    /// Where this client stands; see [`Liveness`]. Sends nothing and waits
-    /// for nothing.
-    pub(crate) fn liveness(&self) -> Liveness {
-        if self.closing.load(Ordering::Acquire) {
-            let failure = self.stop_failure.locked().clone();
-            return failure.map_or(Liveness::Stopping, Liveness::Failed);
-        }
-        match self.client.try_read() {
-            Ok(slot) if slot.is_some() => Liveness::Started,
-            Ok(_) => Liveness::Stopped,
-            // A writer holds or awaits the slot: a stop has begun.
-            Err(_) => Liveness::Stopping,
-        }
-    }
+/// The high-level settings a seated client starts with: the `BACnetClient`
+/// keywords that aren't about its link (#2617), from its node's constructor.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SeatSettings {
+    pub(crate) write_policy: bacnet_ops::WritePolicy,
+    pub(crate) resolve_scope: bacnet_ops::ResolveScope,
+    /// `None` leaves the high-level client's own watch settings.
+    pub(crate) watch_settings: Option<bacnet_ops::WatchSettings>,
 }
 
 /// What names one Python `Device`'s handle among its client's.
@@ -290,8 +298,9 @@ where
 
 impl ClientState {
     /// Keep the receiver an SC build subscribed, for the first
-    /// `connection_events()` caller. Called before the client is published.
-    pub(super) fn keep_first_sc_events(&self, events: broadcast::Receiver<ScEvent>) {
+    /// `connection_events()` caller. Called before the client is published:
+    /// by a standalone client's start, or a node's.
+    pub(crate) fn keep_first_sc_events(&self, events: broadcast::Receiver<ScEvent>) {
         self.first_sc_events.keep(events);
     }
 
@@ -337,20 +346,20 @@ async fn admitted<G>(inner: &ClientInner, guard: impl Future<Output = G>) -> PyR
     }
 }
 
-fn not_started(inner: &ClientInner) -> pyo3::PyErr {
-    if inner.seated {
-        // Its endpoint started it; once stopped it is done (#2617).
-        return lifecycle_error(
-            Lifecycle::Closed,
-            "this client ran on an endpoint and is stopped, or its endpoint is: ask the \
-             running endpoint for another with 'await endpoint.client()'",
-        );
+pub(super) fn not_started(inner: &ClientInner) -> pyo3::PyErr {
+    match inner.owner {
+        // The node fills it at each start (#2617).
+        Owner::Node => lifecycle_error(
+            Lifecycle::NotRunning,
+            "this client is its node's, and the node is not running: start the node with \
+             'await node.start()' or 'async with node'",
+        ),
+        // A standalone client starts again after its stop.
+        Owner::Standalone => lifecycle_error(
+            Lifecycle::NotRunning,
+            "client not started — use 'async with'",
+        ),
     }
-    // A standalone client starts again after its stop.
-    lifecycle_error(
-        Lifecycle::NotRunning,
-        "client not started — use 'async with'",
-    )
 }
 
 /// Hold shared ownership through a native operation, without serializing readers.
@@ -387,8 +396,8 @@ pub(super) async fn starting(
 /// Close admission, drain read leases, then join native teardown. The retained
 /// task survives cancellation of its Python waiter, including while core stop
 /// temporarily owns lower-layer joins. A later close joins that same task.
-/// An endpoint ends the client on its link this way too (#2617): dropping
-/// the Rust client frees the endpoint's seat.
+/// A node ends its client this way too (#2617): dropping the Rust client
+/// frees the node's seat.
 pub(crate) async fn close(inner: ClientInner) -> PyResult<()> {
     let mut shutdown = inner.shutdown.lock().await;
     if shutdown.is_none() {
@@ -399,8 +408,6 @@ pub(crate) async fn close(inner: ClientInner) -> PyResult<()> {
         inner.frames.close();
         // Watches' iterators end now; their hubs end once the leases drain.
         inner.close_watch_streams();
-        // This try is a new one: an earlier failure no longer stands.
-        inner.set_stop_failure(None);
         let state = Arc::clone(&inner);
         *shutdown = Some(tokio::spawn(stop_native(state)));
     }
@@ -412,17 +419,10 @@ pub(crate) async fn close(inner: ClientInner) -> PyResult<()> {
             inner.closing.store(false, Ordering::Release);
             Ok(())
         }
-        // stop_native records its failure itself, waiter or not; this
-        // covers a shutdown task that isn't one.
-        Ok(Err(error)) => {
-            inner.set_stop_failure(Some(error.to_string()));
-            Err(to_py_err(error))
-        }
-        Err(error) => {
-            let message = format!("client shutdown task failed: {error}");
-            inner.set_stop_failure(Some(message.clone()));
-            Err(PyRuntimeError::new_err(message))
-        }
+        Ok(Err(error)) => Err(to_py_err(error)),
+        Err(error) => Err(PyRuntimeError::new_err(format!(
+            "client shutdown task failed: {error}"
+        ))),
     }
 }
 
@@ -436,15 +436,10 @@ async fn stop_native(state: ClientInner) -> Result<(), Error> {
     // go first. A watch's iterator ends at once; the hubs' cancels get a
     // bounded wait.
     let high = client.as_ref().and_then(|started| started.high.clone());
-    let settle = state.end_watches(super::watches::END_WAIT, high).await;
+    state.end_watches(super::watches::END_WAIT, high).await;
     state.drop_handles();
-    if let Some(started) = client.as_mut()
-        && let Err(error) = started.stop(settle).await
-    {
-        // Recorded here, so a stop() whose waiter was cancelled still
-        // leaves the cause for an endpoint asked for a client (#2617).
-        state.set_stop_failure(Some(error.to_string()));
-        return Err(error);
+    if let Some(started) = client.as_mut() {
+        started.stop().await?;
     }
     *client = None;
     // A receiver nobody took ends with the client; a restart subscribes anew.

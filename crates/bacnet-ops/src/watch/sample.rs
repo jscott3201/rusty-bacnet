@@ -19,6 +19,14 @@ pub enum Via {
     Notification,
     /// A poll.
     Poll,
+    /// A check read of a subscribed point (#3137,
+    /// [`WatchSettings::check_every`](super::WatchSettings::check_every)): the
+    /// value the device holds, read beside its notifications. Its update
+    /// moves [`Update::updated`](super::Update::updated) on even when the
+    /// value is unchanged, as word that the point was current then. Or the
+    /// first read of one after its device was silent (#3188), or one that
+    /// [`read_again`](super::WatchControl::read_again) asked for (#3232).
+    Check,
 }
 
 /// One set of values a point got.
@@ -35,10 +43,6 @@ pub struct Sample {
 }
 
 impl Sample {
-    pub(super) fn new(values: Result<Vec<RawRow>, String>, via: Via) -> Self {
-        Self::at(values, via, Instant::now(), SystemTime::now())
-    }
-
     /// A sample of values that arrived at `at` (`time` by the wall clock).
     pub(super) fn at(
         values: Result<Vec<RawRow>, String>,

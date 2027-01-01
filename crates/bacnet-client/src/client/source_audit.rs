@@ -30,14 +30,14 @@ use bacnet_types::constructed::BACnetAddress;
 use bacnet_types::enums::AuditOperation;
 
 use super::pacing::{PaceGuard, PaceKey, Turn};
+use super::receive_end::turn_cut_off;
 use super::segmentation_context::SegmentedRequestLimits;
 use super::source_audit_targets::{self, AuditTarget, AuditedOutcome, Decoded};
 use super::*;
 use crate::tsm::{CoordinatedRegistrationError, TransactionRegistration};
 
 /// A node's source Audit, as its seated client hands it the requests its
-/// Reporter may cover (#2617). The endpoint session implements it.
-#[doc(hidden)]
+/// Reporter may cover (#2617). The endpoint node implements it.
 pub trait SourceAuditor: Send + Sync + 'static {
     /// Carry out `request` and return what the request itself returns:
     /// audited, in a task the node owns, when the Reporter's settings
@@ -92,7 +92,6 @@ pub(super) type Diverted = Pin<Box<dyn Future<Output = Result<Bytes, Error>> + S
 /// (#2617): what it asks for, where it goes, and the request itself, which
 /// nothing has sent yet. Its turn at the destination, once taken, goes
 /// with it and ends when it does.
-#[doc(hidden)]
 pub struct AuditedRequest {
     operation: AuditOperation,
     targets: Vec<AuditTarget>,
@@ -140,11 +139,14 @@ impl AuditedRequest {
     ///
     /// # Errors
     ///
-    /// [`Error::RequestCutOff`] with `sent: false` when the client's tasks
-    /// end first: its stop, or its node's stop or drop (#2720).
+    /// With `sent: false`, when the client's tasks end first:
+    /// [`Error::ReceiveEnded`] for an end of its receive side nobody asked
+    /// for, as its node's link failing is (#3173), and
+    /// [`Error::RequestCutOff`] for a stop, of the client, of its node or
+    /// of the link, or the node's drop (#2720).
     pub async fn turn_due(&mut self) -> Result<(), Error> {
         match &self.turn {
-            Some(turn) if !turn.due().await => Err(super::requests::cut_off(false)),
+            Some(turn) if !turn.due().await => Err(turn_cut_off(&self.tsm)),
             _ => Ok(()),
         }
     }
@@ -175,7 +177,7 @@ impl AuditedRequest {
         if let Some(turn) = self.turn.take() {
             let Some(pace) = turn.take().await else {
                 return AuditedOutcome {
-                    result: Err(super::requests::cut_off(false)),
+                    result: Err(turn_cut_off(&self.tsm)),
                     invoke_id: None,
                     attempted: false,
                     records: Vec::new(),
@@ -209,13 +211,12 @@ impl AuditedRequest {
     }
 }
 
-impl<T: TransportPort + 'static> BACnetClient<T> {
-    /// [`Self::start_on_seat`] on a node whose source Audit Reporter covers
-    /// the client's requests (#2617): each confirmed request of a service
-    /// Table 19-5 maps to READ or WRITE goes to `auditor`. See the module
-    /// documentation for how.
-    #[doc(hidden)]
-    pub fn start_on_audited_seat(
+impl<T: TransportPort + 'static> crate::host::sealed::Sealed for BACnetClient<T> {}
+
+/// See the module documentation for how the client's requests reach
+/// `auditor`.
+impl<T: TransportPort + 'static> crate::host::NodeClient<T> for BACnetClient<T> {
+    fn start_on_audited_seat(
         config: ClientConfig,
         seat: ClientSeat<T>,
         options: ClientOptions,
@@ -226,12 +227,16 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         let _ = client.pacer.audit.set(Role::Audited(auditor));
         Ok(client)
     }
+}
 
+impl<T: TransportPort + 'static> BACnetClient<T> {
     /// The TSM refused to register a request to `target`: its seat has
     /// closed, the node's DeviceCommunicationControl restricts initiation,
-    /// or the client's requests are its node's to audit (#2617). Only the
-    /// last goes on: a runner registers through the coordinator here, and
-    /// an audited client's request goes to its node. The others fail as
+    /// the client's requests are its node's to audit (#2617), or the client
+    /// records its requests (#3149). Only the last two go on: a runner
+    /// registers through the coordinator here, an audited client's request
+    /// goes to its node, and a recorded request registers here and tells
+    /// its watch the invoke ID. The others fail as
     /// every seated client's request does, a closed seat as its sends do
     /// and the restriction with [`Error::InitiationDisabled`], with nothing
     /// sent and before an audited request takes a slot or a sequence
@@ -261,9 +266,37 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     .register_diverted(peer.tsm_mac, peer.canonical, service_choice, segmented)
                     .map_err(Error::from)?;
                 let _ = invoke_id.set(registered.0);
+                // A request the node left to run in its caller's task is
+                // under the caller's watch (#3149); one in the node's task
+                // is under none, and this tells nothing.
+                if self.outcomes.is_some() {
+                    super::outcome::registered(registered.0, &registered.1.owner, segmented);
+                }
                 Ok(Refused::Registered(registered))
             }
             Some(Role::Audited(auditor)) => Ok(Refused::Audited(Arc::clone(auditor))),
+            // A client that records its requests registers here, and tells
+            // the request's watch (#3149).
+            //
+            // The TSM is asked again, under its lock, whether it still
+            // registers: one the client's stop or its receive side's end
+            // (#3160) closed since the refusal above refuses here, with
+            // the error that refusal would have had.
+            None if self.outcomes.is_some() => {
+                let peer = target.transaction_peer();
+                let registered = self
+                    .tsm
+                    .lock()
+                    .register_diverted(peer.tsm_mac, peer.canonical, service_choice, segmented)
+                    .map_err(|refused| match refused {
+                        CoordinatedRegistrationError::CoordinatorUnavailable => {
+                            super::seat::seat_closed()
+                        }
+                        refused => Error::from(refused),
+                    })?;
+                super::outcome::registered(registered.0, &registered.1.owner, segmented);
+                Ok(Refused::Registered(registered))
+            }
             None => Err(Error::from(CoordinatedRegistrationError::Diverted)),
         }
     }
@@ -307,30 +340,37 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             audited => audited.and_then(Result::ok),
         };
         let (runner, invoke_id) = self.runner();
+        if self.outcomes.is_some() {
+            super::outcome::diverted(&invoke_id);
+        }
         let station = Station::of(named);
         let data = Bytes::copy_from_slice(service_data);
         // The node runs the request in a task of its own, so it owns the
         // data attributes its caller made it with (#2723).
         let attributes = attributes.cloned();
-        let run: Run = Box::pin(async move {
+        let run = async move {
             let result = runner
                 .confirmed_request_with(&station, service_choice, &data, attributes.as_ref())
                 .await;
             (result, invoke_id.get().copied())
-        });
+        };
+        // So how often the caller has it sent goes with it (#3188).
+        let run: Run = match attempts::current() {
+            Some(scope) => Box::pin(attempts::within(scope, run)),
+            None => Box::pin(run),
+        };
         // The turn it takes on admission (#2652): on the caller's pacer, by
         // the key the request path would have used.
         let turn = (self.pacer.paces())
             .then(|| Turn::new(&self.pacer, PaceKey::of(to), &self.routing_query.ended));
         let Some((operation, targets, decoded)) = audited else {
             // Not the node's to audit: it runs as it is, in the caller's
-            // task, once it has its turn.
+            // task, once it has its turn. Only a paced one holds the TSM,
+            // to name what cut its wait off.
+            let turn = turn.map(|turn| (turn, Arc::clone(&self.tsm)));
             return Box::pin(async move {
                 let _pace = match &turn {
-                    Some(turn) => turn
-                        .take()
-                        .await
-                        .ok_or_else(|| super::requests::cut_off(false))?,
+                    Some((turn, tsm)) => turn.take().await.ok_or_else(|| turn_cut_off(tsm))?,
                     None => PaceGuard::unpaced(),
                 };
                 run.await.0
@@ -365,7 +405,13 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         service_data: &[u8],
         limits: &mut SegmentedRequestLimits<'_>,
     ) -> Diverted {
-        drop(limits.routed_path_lease.take());
+        // Matched out of the `Option`, so that the lease's own drop glue has a
+        // caller besides the `Option`'s. With that one caller the compiler
+        // folded the two into one function, and every confirmed request then
+        // called it to drop its `None` (16 to 20 instructions each, #3240).
+        if let Some(lease) = limits.routed_path_lease.take() {
+            drop(lease);
+        }
         self.audited_request(
             auditor,
             *limits.named,
@@ -396,9 +442,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             i_have_tx: self.i_have_tx.clone(),
             network_report_tx: self.network_report_tx.clone(),
             routing_query: Arc::clone(&self.routing_query),
-            dispatch_task: None,
-            network_number_task: None,
-            device_purge_task: None,
+            tasks: None,
             seg_ack_senders: Arc::clone(&self.seg_ack_senders),
             cleanup_tx: self.cleanup_tx.clone(),
             #[cfg(test)]
@@ -413,6 +457,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             routed_path_limits: Arc::clone(&self.routed_path_limits),
             group_source_request_drops: Arc::clone(&self.group_source_request_drops),
             pacer: Arc::new(pacer),
+            // Shared: run in its caller's task, the copy's request leaves
+            // its notes with the caller's watch (#3149).
+            outcomes: self.outcomes.clone(),
         };
         (runner, invoke_id)
     }

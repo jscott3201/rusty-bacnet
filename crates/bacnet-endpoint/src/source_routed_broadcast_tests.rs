@@ -7,7 +7,9 @@
 //! binding marked one station (#2738) lifts the forms that are a station on
 //! some network.
 use super::*;
+use crate::{Node, read_only_server};
 use bacnet_encoding::npdu::decode_npdu;
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::test_transport::SendLog;
 use bacnet_types::enums::{ConfirmedServiceChoice, UnconfirmedServiceChoice};
 
@@ -42,22 +44,23 @@ const MARKED_FORMS: [&[u8]; 4] = [
     &[0xFF, 0xFF, 0xFF, 0xFF, 0xBA, 0xC0],
 ];
 
-/// A ClientOnly session at [`SESSION`] whose Reporter records DEVICE_RESET,
+/// A node at [`NODE`], serving its Device with the read-only server,
+/// whose Reporter records DEVICE_RESET,
 /// confirmed or not, to Device 999, bound at `mac` on network [`REMOTE`],
 /// marked one station when `one_station`, with Device 998 bound at
 /// [`STATION`] there. The inbound sender keeps the link open.
-async fn session(
+async fn node(
     confirmed: bool,
     mac: &[u8],
     one_station: bool,
 ) -> (
-    EndpointSession<TestTransport>,
+    Node<TestTransport>,
     SendLog,
     tokio::sync::mpsc::Sender<bacnet_transport::port::ReceivedNpdu>,
 ) {
     let (inbound, rx) = tokio::sync::mpsc::channel(4);
     let link = TestTransport::builder()
-        .local_mac(&SESSION)
+        .local_mac(&NODE)
         .inbound(rx)
         .build();
     let log = link.sent();
@@ -77,24 +80,28 @@ async fn session(
             None,
         )
         .unwrap();
-    let session = EndpointSession::new(link, SessionRole::ClientOnly, SessionConfig::default())
-        .unwrap()
-        .with_database(db);
+    let builder = Node::builder(Prebuilt::new(link))
+        .device(crate::DeviceIdentity::new(123, 42).unwrap())
+        .database(db)
+        .server(read_only_server())
+        .source_audit_reporter(selected());
     let (device, mac) = (oid(ObjectType::DEVICE, 999), MacAddr::from_slice(mac));
-    let session = if one_station {
-        session.with_source_audit_routed_one_station_binding(device, REMOTE, mac)
+    let builder = if one_station {
+        builder.source_audit_routed_one_station_binding(device, REMOTE, mac)
     } else {
-        session.with_source_audit_routed_device_binding(device, REMOTE, mac)
+        builder.source_audit_routed_device_binding(device, REMOTE, mac)
     };
-    let mut session = session
-        .with_source_audit_routed_device_binding(
+    let mut node = builder
+        .source_audit_routed_device_binding(
             oid(ObjectType::DEVICE, 998),
             REMOTE,
             MacAddr::from_slice(&STATION),
         )
-        .with_source_audit_reporter(selected());
-    session.start().await.unwrap();
-    (session, log, inbound)
+        .build()
+        .await
+        .unwrap();
+    node.start().await.unwrap();
+    (node, log, inbound)
 }
 
 /// The Audit records on `log`, taken, as (DNET, DADR, confirmed).
@@ -128,7 +135,7 @@ fn records(log: &SendLog) -> Vec<(u16, Vec<u8>, bool)> {
 async fn a_confirmed_reporter_has_no_route_to_a_device_at_a_routed_broadcast_form() {
     for form in FORMS {
         for confirmed in [false, true] {
-            let (mut session, log, _inbound) = session(confirmed, form, false).await;
+            let (mut node, log, _inbound) = node(confirmed, form, false).await;
             let case = format!("{form:02X?}, confirmed {confirmed}");
             let expected = if confirmed {
                 Reliability::CONFIGURATION_ERROR
@@ -136,8 +143,8 @@ async fn a_confirmed_reporter_has_no_route_to_a_device_at_a_routed_broadcast_for
                 Reliability::NO_FAULT_DETECTED
             }
             .to_raw();
-            assert_eq!(reliability(&session).await, expected, "{case}");
-            session.report_device_reset_local().await.unwrap();
+            assert_eq!(reliability(&node).await, expected, "{case}");
+            node.report_device_reset_local().await.unwrap();
             tokio::time::sleep(Duration::from_millis(50)).await;
             let sent = records(&log);
             if confirmed {
@@ -145,8 +152,8 @@ async fn a_confirmed_reporter_has_no_route_to_a_device_at_a_routed_broadcast_for
             } else {
                 assert_eq!(sent, [(REMOTE, form.to_vec(), false)], "{case}");
             }
-            assert_eq!(reliability(&session).await, expected, "{case}");
-            session.stop().await.unwrap();
+            assert_eq!(reliability(&node).await, expected, "{case}");
+            node.stop().await.unwrap();
         }
     }
 }
@@ -157,7 +164,7 @@ async fn a_confirmed_reporter_has_no_route_to_a_device_at_a_routed_broadcast_for
 /// broadcast stands in for its copy, on either side of the change.
 #[tokio::test(start_paused = true)]
 async fn a_recipient_change_broadcasts_for_a_side_at_a_routed_broadcast_form() {
-    let (mut session, log, _inbound) = session(true, &[0xFF], false).await;
+    let (mut node, log, _inbound) = node(true, &[0xFF], false).await;
     for to in [998, 999] {
         let mut bytes = BytesMut::new();
         bacnet_encoding::constructed::encode_recipient(
@@ -165,8 +172,7 @@ async fn a_recipient_change_broadcasts_for_a_side_at_a_routed_broadcast_form() {
             &BACnetRecipient::Device(oid(ObjectType::DEVICE, to)),
         )
         .unwrap();
-        session
-            .database
+        node.database
             .as_ref()
             .unwrap()
             .write()
@@ -194,7 +200,7 @@ async fn a_recipient_change_broadcasts_for_a_side_at_a_routed_broadcast_form() {
         // The confirmed copy's wait for its answer runs out first.
         tokio::time::sleep(Duration::from_secs(4)).await;
     }
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// A confirmed Reporter reaches a Device bound marked one station at each
@@ -206,15 +212,15 @@ async fn a_recipient_change_broadcasts_for_a_side_at_a_routed_broadcast_form() {
 async fn a_confirmed_reporter_reaches_a_device_bound_marked_one_station() {
     let lifted = MARKED_STATIONS.into_iter().map(|mac| (mac, true));
     for (mac, routed) in lifted.chain(MARKED_FORMS.into_iter().map(|mac| (mac, false))) {
-        let (mut session, log, _inbound) = session(true, mac, true).await;
+        let (mut node, log, _inbound) = node(true, mac, true).await;
         let expected = if routed {
             Reliability::NO_FAULT_DETECTED
         } else {
             Reliability::CONFIGURATION_ERROR
         }
         .to_raw();
-        assert_eq!(reliability(&session).await, expected, "{mac:02X?}");
-        session.report_device_reset_local().await.unwrap();
+        assert_eq!(reliability(&node).await, expected, "{mac:02X?}");
+        node.report_device_reset_local().await.unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
         let sent = records(&log);
         if routed {
@@ -222,7 +228,7 @@ async fn a_confirmed_reporter_reaches_a_device_bound_marked_one_station() {
         } else {
             assert!(sent.is_empty(), "{mac:02X?}: {sent:?}");
         }
-        session.stop().await.unwrap();
+        node.stop().await.unwrap();
     }
 }
 
@@ -231,7 +237,7 @@ async fn a_confirmed_reporter_reaches_a_device_bound_marked_one_station() {
 /// for either.
 #[tokio::test(start_paused = true)]
 async fn a_recipient_change_reaches_a_side_bound_marked_one_station() {
-    let (mut session, log, _inbound) = session(true, &[0xFF], true).await;
+    let (mut node, log, _inbound) = node(true, &[0xFF], true).await;
     for to in [998, 999] {
         let mut bytes = BytesMut::new();
         bacnet_encoding::constructed::encode_recipient(
@@ -239,8 +245,7 @@ async fn a_recipient_change_reaches_a_side_bound_marked_one_station() {
             &BACnetRecipient::Device(oid(ObjectType::DEVICE, to)),
         )
         .unwrap();
-        session
-            .database
+        node.database
             .as_ref()
             .unwrap()
             .write()
@@ -264,5 +269,5 @@ async fn a_recipient_change_reaches_a_side_bound_marked_one_station() {
         );
         tokio::time::sleep(Duration::from_secs(4)).await;
     }
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }

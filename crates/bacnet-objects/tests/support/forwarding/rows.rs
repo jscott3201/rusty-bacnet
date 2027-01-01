@@ -6,13 +6,14 @@ use super::fixtures::{address, noon, oid};
 use super::probe::CUSTOM;
 use bacnet_objects::command_source::CommandOrigin;
 use bacnet_objects::event::{EventStateChange, EventTransition, EventTransitionCommit};
-use bacnet_objects::traits::BACnetObject;
+use bacnet_objects::traits::{BACnetObject, ClaimToken};
 use bacnet_types::constructed::{
     BACnetEventLogRecord, BACnetLogMultipleRecord, BACnetLogRecord, EventLogDatum, LogData,
     LogDatum, LogValue,
 };
 use bacnet_types::enums::{EventState, ObjectType};
 use bacnet_types::primitives::{BACnetTimeStamp, Date, PropertyValue};
+use bacnet_types::protocol_revision::ProtocolRevision;
 
 /// A row for a method that takes `&self`.
 pub type Query = fn(&dyn BACnetObject) -> String;
@@ -119,6 +120,9 @@ pub const QUERIES: &[(&str, Query)] = &[
         format!("{:?}", o.object_identifier())
     }),
     ("object_name", |o| o.object_name().to_owned()),
+    ("check_claim", |o| {
+        format!("{:?}", o.check_claim(ProtocolRevision::R22))
+    }),
     ("read_property", |o| {
         format!("{:?}", o.read_property(CUSTOM, Some(3)))
     }),
@@ -140,6 +144,14 @@ pub const QUERIES: &[(&str, Query)] = &[
         format!("{:?}", o.calendar_state().map(address))
     }),
     ("audit_log", |o| format!("{:?}", o.audit_log().map(address))),
+    // The profile itself, by address: a view lends the stored object's.
+    ("audit_log_forwarding", |o| {
+        let forwarding = o.audit_log_forwarding();
+        format!("{:?}", forwarding.as_deref().map(address))
+    }),
+    ("holds_storage_lock", |o| {
+        format!("{:?}", o.holds_storage_lock())
+    }),
     ("file_configuration", |o| {
         format!("{:?}", o.file_configuration().map(address))
     }),
@@ -152,10 +164,10 @@ pub const QUERIES: &[(&str, Query)] = &[
 ];
 
 pub const COMMANDS: &[(&str, Command)] = &[
-    ("device_authority_internal", |o| {
+    ("device_authority", |o| {
         format!(
             "{:?}",
-            o.device_authority_internal()
+            o.device_authority()
                 .map(|device| device.object_identifier())
         )
     }),
@@ -190,6 +202,13 @@ pub const COMMANDS: &[(&str, Command)] = &[
                 Some(7),
                 &origin
             )
+        )
+    }),
+    // The token is the database's; `test-support` lends one for this row.
+    ("tell_claim", |o| {
+        format!(
+            "{:?}",
+            o.tell_claim(ProtocolRevision::R23, &ClaimToken::for_tests())
         )
     }),
     ("timed", |o| {

@@ -43,6 +43,78 @@ async fn before_stop_holds_the_stop_and_the_inner_stop_still_runs() {
     assert_eq!((outer.handle().stops(), seen.stops()), (1, 0));
 }
 
+/// The link reads as closed on purpose only once a stop closes it, as on a
+/// real link (#3160): not while `before_stop` holds the stop, not after a
+/// stop cancelled there, and not after one that hook refused.
+#[tokio::test]
+async fn a_stop_reads_as_closed_on_purpose_only_once_it_closes_the_link() {
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let hold = Arc::clone(&gate);
+    let refuse = Arc::new(AtomicBool::new(false));
+    let refusing = Arc::clone(&refuse);
+    let mut transport = TestTransport::builder()
+        .start(StartMode::Fresh(1))
+        .before_stop(move || {
+            let hold = Arc::clone(&hold);
+            let refused = refusing.load(Ordering::SeqCst);
+            async move {
+                if refused {
+                    return Err(Error::Transport(std::io::Error::other("refused")));
+                }
+                hold.acquire().await.unwrap().forget();
+                Ok(())
+            }
+        })
+        .build();
+    let mut received = transport.start().await.unwrap();
+    {
+        let stop = transport.stop();
+        tokio::pin!(stop);
+        tokio::select! {
+            biased;
+            _ = &mut stop => panic!("the stop was not held"),
+            () = std::future::ready(()) => {}
+        }
+        assert!(!transport.closed_on_purpose(), "held before it closes");
+    }
+    assert!(!transport.closed_on_purpose(), "cancelled before it closed");
+    refuse.store(true, Ordering::SeqCst);
+    assert!(transport.stop().await.is_err());
+    assert!(!transport.closed_on_purpose(), "refused before it closed");
+    assert!(
+        transport.handle().inbound().is_some(),
+        "the link still runs"
+    );
+    refuse.store(false, Ordering::SeqCst);
+    gate.add_permits(1);
+    transport.stop().await.unwrap();
+    assert!(transport.closed_on_purpose());
+    assert!(received.recv().await.is_none());
+}
+
+/// Where the receive queue handed out is not the inner transport's, the
+/// inner transport's answer from an earlier stop does not outlive a
+/// restart, which leaves it unstarted (#3160).
+#[tokio::test]
+async fn a_restart_in_fresh_mode_forgets_the_inner_transport_s_answer() {
+    let inner = TestTransport::new();
+    let seen = inner.handle();
+    let mut transport = TestTransport::builder()
+        .start(StartMode::Fresh(1))
+        .inner(inner)
+        .build();
+    let _first = transport.start().await.unwrap();
+    transport.stop().await.unwrap();
+    assert!(transport.closed_on_purpose());
+    let _second = transport.start().await.unwrap();
+    assert_eq!(
+        (seen.starts(), seen.stops()),
+        (0, 1),
+        "the inner one stays stopped"
+    );
+    assert!(!transport.closed_on_purpose());
+}
+
 #[tokio::test]
 async fn stop_releases_the_lease_the_transport_holds() {
     let endpoint = SocketAddrV4::new([10, 0, 0, 1].into(), 47808);
@@ -55,7 +127,7 @@ async fn stop_releases_the_lease_the_transport_holds() {
         }
         let mut transport = builder.build();
         transport
-            .retain_network_port_lease_internal(Arc::clone(&lease))
+            .retain_network_port_lease(Arc::clone(&lease))
             .unwrap();
         assert_eq!(Arc::strong_count(&lease), 2);
         assert_eq!(transport.stop().await.is_err(), failing);
@@ -155,9 +227,7 @@ async fn bip_port_and_lease_hooks_and_a_start_held_after_the_link_is_up() {
 
     // The lease is witnessed, then held by the inner transport, which keeps it.
     let lease = Arc::new(());
-    outer
-        .retain_network_port_lease_internal(Arc::clone(&lease))
-        .unwrap();
+    outer.retain_network_port_lease(Arc::clone(&lease)).unwrap();
     assert_eq!(witnessed.lock().unwrap().strong_count(), 2);
     drop(lease);
     assert_eq!(witnessed.lock().unwrap().strong_count(), 1);

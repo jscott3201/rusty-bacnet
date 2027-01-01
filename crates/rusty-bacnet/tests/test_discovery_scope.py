@@ -58,8 +58,8 @@ class ForeignClient(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.peer = RawPeer(bbmd)
         self.addCleanup(self.peer.close)
-        self.client = BACnetClient(interface="127.0.0.1", port=0,
-                                   foreign_device=ForeignDevice(self.peer.address, ttl=60))
+        self.client = BACnetClient.bip(interface="127.0.0.1", port=0,
+                                       foreign_device=ForeignDevice(self.peer.address, ttl=60))
         await self.client.__aenter__()
 
         async def stop():
@@ -189,8 +189,8 @@ class RouterApplicationScopeTests(unittest.TestCase):
         # scope asks them all (#2601), but a station's address names no one
         # of them: refused before anything is sent.
         router = BACnetRouter([BipRouterPort(1, interface="127.0.0.1", port=0)],
-                              application="client")
-        client = BACnetClient(transport="router", router=router)
+                              application=True)
+        client = BACnetClient.router(router)
         station = {"scope": "192.168.1.10"}
         for call in (client.who_is, client.discover):
             with self.subTest(call=call.__name__):

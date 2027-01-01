@@ -552,6 +552,36 @@ async fn answers_pair_with_their_objects() {
     }
 }
 
+/// A property each object's result leaves out has no value on its record,
+/// and the properties after it keep their own (#3158).
+#[tokio::test(start_paused = true)]
+async fn a_property_left_out_shifts_no_other() {
+    let name = PropertyIdentifier::OBJECT_NAME;
+    let faults = Faults {
+        scripted: Some(Scripted::Lacks(name)),
+        ..Faults::default()
+    };
+    let (client, server, _) = lab_logged(faults).await;
+    let types = [ObjectType::ANALOG_INPUT, ObjectType::ANALOG_OUTPUT];
+    let options = InventoryOptions::new().with_types(types).with_values(true);
+    let inventory = lab_device(&client).await.inventory(&options).await.unwrap();
+    assert!(inventory.points.len() > 1, "{:?}", inventory.points);
+    for point in &inventory.points {
+        assert!(point.name.is_none(), "{point:?}");
+        let missing: Vec<_> = point
+            .problems
+            .iter()
+            .filter(|problem| problem.error == PropertyError::NoValue)
+            .map(|problem| problem.property)
+            .collect();
+        assert_eq!(missing, [name], "{point:?}");
+        assert_eq!(point.units, Some(EngineeringUnits::DEGREES_CELSIUS));
+        let value = point.present_value.as_ref().and_then(|v| v.as_f64());
+        assert_eq!(value, Some(f64::from(point.object.instance_number())));
+    }
+    stop(client, server).await;
+}
+
 /// A reader whose stop flag goes up is cancelled: before the next batch,
 /// and before the next ReadProperty of a batch read property by property,
 /// so a stop doesn't wait out the batch. What was read before it is kept
@@ -748,8 +778,8 @@ async fn an_object_with_nothing_to_ask_is_built_from_what_is_known() {
 }
 
 /// Two rows for one object answered with their blocks in the other order
-/// don't swap: each row takes the block that starts with its own first
-/// property. A block for an object nobody asked for is skipped.
+/// don't swap: each row takes its own properties, whichever block holds
+/// them. A block for an object nobody asked for is skipped.
 #[tokio::test(start_paused = true)]
 async fn read_many_pairs_two_rows_of_one_object_by_their_property() {
     let extra = oid(ObjectType::ANALOG_INPUT, 77);

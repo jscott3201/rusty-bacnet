@@ -4,10 +4,9 @@
 //! `unknown-choice` element (its tag and octets) beside the records around
 //! it, which still read.
 
-use std::sync::Arc;
-
 use bacnet_objects::audit::AuditLogObject;
 use bacnet_objects::event_log::EventLogObject;
+use bacnet_objects::log_persistence::LockPolicy;
 use bacnet_objects::trend::{TrendLogMultipleObject, TrendLogObject};
 use bacnet_types::bitstring::LogStatus;
 use bacnet_types::constructed::{
@@ -19,7 +18,7 @@ use bacnet_types::enums::{EventState, EventType, NotifyType, ObjectType};
 use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier};
 use serde_json::{Value, json};
 
-use super::logs::Memory;
+use super::logs::memory;
 use super::site::{ok, trend_time};
 use super::{LAB, Lab};
 use crate::Policy;
@@ -118,7 +117,7 @@ impl Lab {
                 .unwrap();
         }
         let mut audits =
-            AuditLogObject::new(9, "Newer Audit", 10, Arc::new(Memory::default())).unwrap();
+            AuditLogObject::new(9, "Newer Audit", 10, memory(), LockPolicy::Require).unwrap();
         for (i, datum) in [
             BACnetAuditLogDatum::TimeChange(-1.5),
             BACnetAuditLogDatum::Opaque(opaque(3, false, &[0x01, 0x02])),

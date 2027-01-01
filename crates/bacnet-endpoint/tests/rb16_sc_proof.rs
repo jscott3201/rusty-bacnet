@@ -1,9 +1,9 @@
 //! RB-16 SC proof: one device over constrained-TLS hub, durable identity.
 //!
 //! Local constrained-TLS hub (`ScHub::start_with_uuid(127.0.0.1:0)` +
-//! test-PKI CA) + controlled peers through the NEW real-hub endpoint session
-//! constructor (`ScEndpointBuilder::build_hub_session`; loopback-only before
-//! RB-16). One SC node connection; kill/reconnect with VMAC+UUID preserved
+//! test-PKI CA) + controlled peers through the NEW real-hub endpoint node
+//! constructor (`Node::builder(ScSocketLink)` over a dialled hub socket;
+//! loopback-only before RB-16). One SC node connection; kill/reconnect with VMAC+UUID preserved
 //! (vs transient); route/context preservation (VMAC source + verified
 //! provenance on the controlled peer); role traffic both directions;
 //! transport admin while roles run; role-attempt-to-stop fails.
@@ -27,12 +27,13 @@ use std::time::Duration;
 
 use bacnet_encoding::apdu::{Apdu, decode_apdu, encode_apdu};
 use bacnet_endpoint::identity::{DeviceIdentity, build_database_with_extra};
-use bacnet_endpoint::sc::ScEndpointBuilder;
-use bacnet_endpoint::session::SessionRole;
+use bacnet_endpoint::{Node, read_only_server};
 use bacnet_network::layer::NetworkLayer;
 use bacnet_npdu::NetworkPriority;
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
+use bacnet_test_support::bounded_for;
+use bacnet_transport::link::ScSocketLink;
 use bacnet_transport::sc::{ScReconnectConfig, ScTransport};
 use bacnet_transport::sc_hub::{ScHub, ScHubTlsConfig};
 use bacnet_transport::sc_tls::{ScNodeTlsConfig, TlsWebSocket};
@@ -100,9 +101,8 @@ fn db_with_analog(
 
 async fn dial_node(hub_port: u16, node_tls: ScNodeTlsConfig) -> TlsWebSocket {
     let url = format!("wss://127.0.0.1:{hub_port}");
-    tokio::time::timeout(WAIT, TlsWebSocket::connect(&url, node_tls))
+    bounded_for(WAIT, TlsWebSocket::connect(&url, node_tls))
         .await
-        .expect("hub dial timed out")
         .expect("hub dial failed")
 }
 
@@ -130,9 +130,8 @@ impl ControlledPeer {
     }
 
     async fn respond_once(&mut self, value: f32) -> (u8, MacAddr, bool) {
-        let req = tokio::time::timeout(WAIT, self.rx.recv())
+        let req = bounded_for(WAIT, self.rx.recv())
             .await
-            .expect("peer must receive")
             .expect("peer closed");
         // Route/context preservation: hub-relayed origin is verified (not
         // unverified legacy), source is the endpoint VMAC (not the hub).
@@ -195,12 +194,13 @@ async fn sc_one_node_bidirectional_with_provenance_and_admin() {
     let id = identity_with_sc(2001, node_vmac, node_uuid);
     let db = db_with_analog(&id, 1, 11.0);
     let ws = dial_node(hub_port, ca.node_tls.clone()).await;
-    let mut endpoint = ScEndpointBuilder::new(node_vmac, node_uuid)
-        .role(SessionRole::Both)
-        .database(db)
+    let mut endpoint = Node::builder(ScSocketLink::new(ws, node_vmac, node_uuid))
         .device(id.clone())
-        .build_hub_session(ws)
-        .expect("hub session must build");
+        .database(db)
+        .server(read_only_server())
+        .build()
+        .await
+        .expect("hub node must build");
     endpoint.start().await.unwrap();
     assert!(endpoint.is_running());
     // Second start errs (start-once, one connection).
@@ -234,11 +234,7 @@ async fn sc_one_node_bidirectional_with_provenance_and_admin() {
         verified,
         "SC hub relay must be verified (not unverified legacy)"
     );
-    let ack = tokio::time::timeout(WAIT, out)
-        .await
-        .expect("outbound hung")
-        .unwrap()
-        .expect("failed");
+    let ack = bounded_for(WAIT, out).await.unwrap().expect("failed");
     assert_eq!(ack.object_identifier, oid(ObjectType::ANALOG_INPUT, 1));
 
     // Inbound (peer→endpoint): endpoint server answers; peer sees verified.
@@ -267,10 +263,7 @@ async fn sc_one_node_bidirectional_with_provenance_and_admin() {
         .send_apdu(&enc, &src, true, NetworkPriority::Normal)
         .await
         .unwrap();
-    let reply = tokio::time::timeout(WAIT, peer.rx.recv())
-        .await
-        .expect("inbound reply hung")
-        .expect("closed");
+    let reply = bounded_for(WAIT, peer.rx.recv()).await.expect("closed");
     assert_eq!(reply.source_mac.as_slice(), &node_vmac);
     assert!(
         reply.provenance.is_verified(),
@@ -294,10 +287,7 @@ async fn sc_one_node_bidirectional_with_provenance_and_admin() {
     // I-Am over SC hub broadcast: endpoint broadcasts, peer receives the
     // same identity bytes (I-Am ≡ ReadProperty over the hub).
     endpoint.broadcast_i_am().await.unwrap();
-    let iam_msg = tokio::time::timeout(WAIT, peer.rx.recv())
-        .await
-        .expect("I-Am must relay")
-        .expect("closed");
+    let iam_msg = bounded_for(WAIT, peer.rx.recv()).await.expect("closed");
     match decode_apdu(iam_msg.apdu).unwrap() {
         Apdu::UnconfirmedRequest(u) => {
             assert_eq!(u.service_choice, UnconfirmedServiceChoice::I_AM);
@@ -309,7 +299,7 @@ async fn sc_one_node_bidirectional_with_provenance_and_admin() {
         other => panic!("expected I-Am broadcast, got {other:?}"),
     }
 
-    // Transport admin while roles run: hub status + narrow session borrow.
+    // Transport admin while roles run: hub status + narrow node borrow.
     let status = hub.status().await;
     assert!(status.listening);
     assert!(status.client_count >= 2, "hub sees endpoint + peer");
@@ -319,7 +309,7 @@ async fn sc_one_node_bidirectional_with_provenance_and_admin() {
     assert!(endpoint.identity().is_some());
 
     // Role-attempt-to-stop-transport fails: roles expose no stop/transport;
-    // session stop-once holds; post-stop role calls fail closed.
+    // node stop-once holds; post-stop role calls fail closed.
     let detached = endpoint.client().unwrap();
     endpoint.stop().await.unwrap();
     assert!(endpoint.stop().await.is_err());
@@ -351,13 +341,14 @@ async fn sc_kill_reconnect_preserves_vmac_uuid_vs_transient() {
     let uuid = [0x33; 16];
     let id = identity_with_sc(3001, vmac, uuid);
 
-    // First connection: real hub session, bidirectional smoke.
+    // First connection: real hub node, bidirectional smoke.
     let ws1 = dial_node(hub_port, ca.node_tls.clone()).await;
-    let mut s1 = ScEndpointBuilder::new(vmac, uuid)
-        .role(SessionRole::Both)
-        .database(db_with_analog(&id, 1, 1.0))
+    let mut s1 = Node::builder(ScSocketLink::new(ws1, vmac, uuid))
         .device(id.clone())
-        .build_hub_session(ws1)
+        .database(db_with_analog(&id, 1, 1.0))
+        .server(read_only_server())
+        .build()
+        .await
         .unwrap();
     s1.start().await.unwrap();
     let mut peer = ControlledPeer::dial(hub_port, ca.node_tls.clone(), [0x05; 6], [0x44; 16]).await;
@@ -374,28 +365,26 @@ async fn sc_kill_reconnect_preserves_vmac_uuid_vs_transient() {
     });
     let (_iid, src1, _) = peer.respond_once(1.0).await;
     assert_eq!(src1.as_slice(), &vmac);
-    let _ = tokio::time::timeout(WAIT, t)
-        .await
-        .expect("hung")
-        .unwrap()
-        .expect("failed");
+    let _ = bounded_for(WAIT, t).await.unwrap().expect("failed");
 
-    // Kill: stop the session (clean Disconnect). Hub stays up.
+    // Kill: stop the node (clean Disconnect). Hub stays up.
     s1.stop().await.unwrap();
 
     // Reconnect with the SAME durable VMAC+UUID (new socket, same identity).
     let ws2 = dial_node(hub_port, ca.node_tls.clone()).await;
-    let mut s2 = ScEndpointBuilder::new(vmac, uuid)
-        .role(SessionRole::Both)
-        .database(db_with_analog(&id, 1, 2.0))
-        .device(id.clone())
-        .reconnect(ScReconnectConfig {
+    let mut s2 = Node::builder(
+        ScSocketLink::new(ws2, vmac, uuid).reconnect(ScReconnectConfig {
             initial_delay_ms: 100,
             max_delay_ms: 1_000,
             max_retries: Some(3),
-        })
-        .build_hub_session(ws2)
-        .unwrap();
+        }),
+    )
+    .device(id.clone())
+    .database(db_with_analog(&id, 1, 2.0))
+    .server(read_only_server())
+    .build()
+    .await
+    .unwrap();
     s2.start().await.unwrap();
     let c2 = s2.client().unwrap();
     let pm2 = peer.mac();
@@ -412,11 +401,7 @@ async fn sc_kill_reconnect_preserves_vmac_uuid_vs_transient() {
     // VMAC+UUID preserved across kill/reconnect (same bytes on wire).
     assert_eq!(src2.as_slice(), &vmac, "reconnect must preserve VMAC");
     assert!(verified2);
-    let _ = tokio::time::timeout(WAIT, t2)
-        .await
-        .expect("hung")
-        .unwrap()
-        .expect("failed");
+    let _ = bounded_for(WAIT, t2).await.unwrap().expect("failed");
     // Device UUID readback still the durable UUID (not zeros, not rotated).
     assert_eq!(id.device_uuid(), uuid);
 
@@ -425,11 +410,12 @@ async fn sc_kill_reconnect_preserves_vmac_uuid_vs_transient() {
     let transient_uuid = [0x55; 16];
     let transient_id = identity_with_sc(3002, transient_vmac, transient_uuid);
     let ws3 = dial_node(hub_port, ca.node_tls.clone()).await;
-    let mut s3 = ScEndpointBuilder::new(transient_vmac, transient_uuid)
-        .role(SessionRole::ClientOnly)
+    let mut s3 = Node::builder(ScSocketLink::new(ws3, transient_vmac, transient_uuid))
         .database(db_with_analog(&transient_id, 1, 3.0))
         .device(transient_id)
-        .build_hub_session(ws3)
+        .server(read_only_server())
+        .build()
+        .await
         .unwrap();
     s3.start().await.unwrap();
     let c3 = s3.client().unwrap();
@@ -450,11 +436,7 @@ async fn sc_kill_reconnect_preserves_vmac_uuid_vs_transient() {
         &vmac,
         "transient VMAC must differ from durable"
     );
-    let _ = tokio::time::timeout(WAIT, t3)
-        .await
-        .expect("hung")
-        .unwrap()
-        .expect("failed");
+    let _ = bounded_for(WAIT, t3).await.unwrap().expect("failed");
 
     // Identity mismatch is fail-closed at composition (UUID must agree).
     let bad_id = DeviceIdentity::new(9999, 1)
@@ -462,9 +444,11 @@ async fn sc_kill_reconnect_preserves_vmac_uuid_vs_transient() {
         .with_device_uuid([0x99; 16]);
     let ws_bad = dial_node(hub_port, ca.node_tls.clone()).await;
     assert!(
-        ScEndpointBuilder::new([0x07; 6], [0x77; 16])
+        Node::builder(ScSocketLink::new(ws_bad, [0x07; 6], [0x77; 16]))
             .device(bad_id)
-            .build_hub_session(ws_bad)
+            .server(read_only_server())
+            .build()
+            .await
             .is_err()
     );
 

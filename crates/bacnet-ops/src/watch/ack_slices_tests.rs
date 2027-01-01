@@ -19,7 +19,7 @@ use super::Via;
 use super::hub::{Source, WatchOptions};
 use super::jobs::kept;
 use super::test_lab::{LAB, Lab, ai, lab_at, object, settle};
-use crate::client::batch::{self, BatchRow};
+use crate::client::batch::{self, BatchRow, Cut};
 use crate::client::{ReadVia, Wanted};
 use crate::format::RawRow;
 
@@ -90,6 +90,8 @@ async fn read_rows_are_slices_of_the_answer() {
             object: ai(instance),
             wanted: wanted.clone(),
             one_by_one: wanted.len(),
+            origin: None,
+            cut: Cut::No,
         })
         .collect();
     let client = &lab.client;

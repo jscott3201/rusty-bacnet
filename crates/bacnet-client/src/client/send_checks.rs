@@ -10,9 +10,8 @@
 //! carry one (Clause 6.3), and has its own calls
 //! ([`BACnetClient::broadcast_network_unconfirmed`], `Broadcast::Network`).
 
-use std::net::Ipv4Addr;
-
 use bacnet_types::data_link::DataLink;
+use bacnet_types::mac_text::{MacText, StationText};
 
 use super::*;
 
@@ -48,7 +47,7 @@ fn remote_broadcast_refused(
     form: RemoteBroadcast,
     one_station: bool,
 ) -> Error {
-    let station = station::station_text(network, mac);
+    let station = StationText::new(network, mac);
     let marked = if one_station {
         ", even marked one station"
     } else {
@@ -116,31 +115,8 @@ fn group_router_refused(link: Option<DataLink>, network: u16, router: &[u8]) -> 
         "a routed confirmed request goes to one router by unicast, and the router {} is a \
          broadcast or group address on {on}: name the router's own address, or reach \
          network {network} by one local broadcast with no router named",
-        link_text(link, router)
+        MacText::new(link, router)
     )))
-}
-
-/// `mac` as its link writes it: an IPv4 address and port on BACnet/IP, a
-/// station number on MS/TP, a VMAC on BACnet/IPv6, and colon-separated hex
-/// otherwise (an Ethernet MAC, a BACnet/SC VMAC, or a link this client
-/// can't name).
-pub(super) fn link_text(link: Option<DataLink>, mac: &[u8]) -> String {
-    match (link, mac) {
-        (Some(DataLink::Bip), &[a, b, c, d, hi, lo]) => {
-            format!(
-                "{}:{}",
-                Ipv4Addr::new(a, b, c, d),
-                u16::from_be_bytes([hi, lo])
-            )
-        }
-        (Some(DataLink::Mstp), &[station]) => format!("MS/TP station {station}"),
-        (Some(DataLink::Bip6), &[a, b, c]) => format!("VMAC 0x{a:02X}{b:02X}{c:02X}"),
-        _ => mac
-            .iter()
-            .map(|octet| format!("{octet:02X}"))
-            .collect::<Vec<_>>()
-            .join(":"),
-    }
 }
 
 #[cfg(test)]

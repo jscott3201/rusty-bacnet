@@ -16,7 +16,7 @@ async fn dcc_disable_rejected_without_changing_comm_state() {
     use bacnet_types::enums::EnableDisable;
 
     let mut server = make_server().await;
-    let mut client = make_client().await;
+    let client = make_client().await;
     let server_mac = server.local_mac().to_vec();
 
     // Clause 16.1: the deprecated DISABLE request is ignored with an error.
@@ -47,7 +47,7 @@ async fn dcc_disable_initiation_allows_re_enable() {
     use bacnet_types::enums::EnableDisable;
 
     let mut server = make_server().await;
-    let mut client = make_client().await;
+    let client = make_client().await;
     let server_mac = server.local_mac().to_vec();
     let ai_oid = ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap();
 
@@ -110,7 +110,7 @@ async fn dcc_disable_initiation_allows_rp_blocks_cov() {
         .unwrap();
     let server_mac = server.local_mac().to_vec();
 
-    let mut client = make_client().await;
+    let client = make_client().await;
     let mut cov_rx = client.cov_notifications();
     let ao_oid = ObjectIdentifier::new(ObjectType::ANALOG_OUTPUT, 1).unwrap();
 
@@ -120,9 +120,8 @@ async fn dcc_disable_initiation_allows_rp_blocks_cov() {
         .await
         .unwrap();
 
-    let initial_notification = tokio::time::timeout(Duration::from_secs(2), cov_rx.recv())
+    let initial_notification = bounded(cov_rx.recv())
         .await
-        .expect("Timed out waiting for initial COV notification")
         .expect("COV channel closed")
         .into_object()
         .expect("a single-object notification");
@@ -149,9 +148,8 @@ async fn dcc_disable_initiation_allows_rp_blocks_cov() {
         .unwrap();
 
     // Should receive COV notification
-    let received = tokio::time::timeout(Duration::from_secs(2), cov_rx.recv())
+    let received = bounded(cov_rx.recv())
         .await
-        .expect("Timed out waiting for COV notification")
         .expect("COV channel closed")
         .into_object()
         .expect("a single-object notification");
@@ -231,7 +229,7 @@ async fn dcc_enable_restores_normal_operation() {
         .unwrap();
     let server_mac = server.local_mac().to_vec();
 
-    let mut client = make_client().await;
+    let client = make_client().await;
     let mut cov_rx = client.cov_notifications();
     let ao_oid = ObjectIdentifier::new(ObjectType::ANALOG_OUTPUT, 1).unwrap();
 
@@ -241,9 +239,8 @@ async fn dcc_enable_restores_normal_operation() {
         .await
         .unwrap();
 
-    let initial_notification = tokio::time::timeout(Duration::from_secs(2), cov_rx.recv())
+    let initial_notification = bounded(cov_rx.recv())
         .await
-        .expect("Timed out waiting for initial COV notification")
         .expect("COV channel closed")
         .into_object()
         .expect("a single-object notification");
@@ -304,9 +301,8 @@ async fn dcc_enable_restores_normal_operation() {
         .await
         .unwrap();
 
-    let received = tokio::time::timeout(Duration::from_secs(2), cov_rx.recv())
+    let received = bounded(cov_rx.recv())
         .await
-        .expect("Timed out waiting for COV notification after re-enable")
         .expect("COV channel closed")
         .into_object()
         .expect("a single-object notification");

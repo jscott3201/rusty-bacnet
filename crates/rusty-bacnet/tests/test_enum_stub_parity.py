@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import enum
 import unittest
 from pathlib import Path
 
@@ -27,9 +28,8 @@ class EnumStubParityTests(unittest.TestCase):
 
     def test_registered_constants_match_stub(self) -> None:
         classes = stub_classes()
-        # py_bacnet_enum! supplies these two methods and registers each named
-        # value as an instance of its own class. Discover from the runtime, not
-        # the stub, so missing declarations (including whole classes) fail.
+        # Discover from the runtime, not the stub, so missing declarations
+        # (including whole classes) fail.
         enum_classes = {
             name: cls
             for name, cls in vars(rusty_bacnet).items()
@@ -45,19 +45,19 @@ class EnumStubParityTests(unittest.TestCase):
                     attr for attr, value in vars(cls).items() if isinstance(value, cls)
                 }
                 self.assertTrue(registered, f"{name} has no registered constants")
-                declarations = {
-                    node.target.id: ast.unparse(node.annotation)
+                # An IntEnum's members are `NAME = value`, as the typing spec
+                # writes them (#2930): each value the runtime's.
+                self.assertTrue(issubclass(cls, enum.IntEnum))
+                self.assertEqual([ast.unparse(base) for base in classes[name].bases],
+                                 ["enum.IntEnum"])
+                values = {
+                    node.targets[0].id: ast.literal_eval(node.value)
                     for node in classes[name].body
-                    if isinstance(node, ast.AnnAssign)
-                    and isinstance(node.target, ast.Name)
-                    and node.target.id.isupper()
+                    if isinstance(node, ast.Assign)
+                    and isinstance(node.targets[0], ast.Name)
+                    and node.targets[0].id.isupper()
                 }
-                declared = set(declarations)
-                self.assertSetEqual(declared - registered, set())
-                self.assertSetEqual(registered - declared, set())
-                self.assertEqual(
-                    declarations, {constant: name for constant in declared}
-                )
+                self.assertEqual(values, {attr: int(getattr(cls, attr)) for attr in registered})
 
 
 if __name__ == "__main__":

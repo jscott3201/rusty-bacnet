@@ -11,5 +11,5 @@ pub(super) async fn send(write: &Arc<Mutex<WsSink>>, message_id: u16, other: ScF
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &nak);
     let mut w = write.lock().await;
-    let _ = w.send(Message::Binary(buf.to_vec().into())).await;
+    let _ = w.send(Message::Binary(buf.freeze())).await;
 }

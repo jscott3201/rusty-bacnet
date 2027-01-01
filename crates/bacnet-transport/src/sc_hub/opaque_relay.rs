@@ -25,22 +25,36 @@ pub(super) async fn relay(
         {
             super::outcomes::increment(&clients.outcomes.unicast_no_target);
         }
-        hub_relay_recipient_vmacs(target, source, map.keys().copied())
-            .into_iter()
-            .filter(|vmac| *vmac != source)
-            .filter_map(|vmac| {
-                let client = map.get(&vmac)?;
-                // The body is opaque, not an NPDU. Only the final encoded BVLC
-                // length applies, including the added broadcast origin address.
-                if frame.len() > usize::from(client.max_bvlc) {
-                    if matches!(target, HubRelayTarget::Unicast(_)) {
-                        super::outcomes::increment(&clients.outcomes.unicast_target_limit);
-                    }
-                    return None;
+        let capture = |vmac: Vmac, client: &HubClient| {
+            // The body is opaque, not an NPDU. Only the final encoded BVLC
+            // length applies, including the added broadcast origin address.
+            if frame.len() > usize::from(client.max_bvlc) {
+                if matches!(target, HubRelayTarget::Unicast(_)) {
+                    super::outcomes::increment(&clients.outcomes.unicast_target_limit);
                 }
-                Some(HubRelaySink::capture(vmac, client))
-            })
-            .collect()
+                return None;
+            }
+            Some(HubRelaySink::capture(vmac, client))
+        };
+        // Never back to the source. A unicast is one lookup by its
+        // destination, whatever the number of clients (#2919). The
+        // self-unicast arm is not reached today: each of the four callers in
+        // `handler.rs` (the unknown-function, advertisement, proprietary and
+        // address-resolution arms) drops a unicast to its own sender before
+        // calling. It stays so that a fifth caller cannot echo by omission.
+        match target {
+            HubRelayTarget::Unicast(destination) if destination == source => Vec::new(),
+            HubRelayTarget::Unicast(destination) => map
+                .get(&destination)
+                .and_then(|client| capture(destination, client))
+                .into_iter()
+                .collect(),
+            HubRelayTarget::Broadcast => map
+                .iter()
+                .filter(|(vmac, _)| **vmac != source)
+                .filter_map(|(&vmac, client)| capture(vmac, client))
+                .collect(),
+        }
     };
     let sends = sinks.into_iter().map(|sink| {
         let frame = frame.clone();

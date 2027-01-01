@@ -2,7 +2,8 @@
 import inspect
 import unittest
 
-from rusty_bacnet import BACnetClient, ScReconnect
+from link_fixture import on_link
+from rusty_bacnet import BACnetClient, BACnetServer, ScReconnect
 
 
 class ScReconnectOptionsTests(unittest.TestCase):
@@ -55,23 +56,12 @@ class ScReconnectOptionsTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             ScReconnect(retry_forever=True)
 
-    def test_client_keyword_is_appended_and_sc_only(self):
-        parameters = inspect.signature(BACnetClient).parameters
-        self.assertEqual(list(parameters)[-17:], ["reconnect", "sc_npdu_per_origin_limit",
-                                                  "sc_failover_hub", "sc_connect_timeout_ms",
-                                                  "sc_key_exchange", "sc_peer_chain_limit",
-                                                  "sc_hub_name_check", "sc_hub_key_pins",
-                                                  "sc_authentication",
-                                                  "sc_control_rate_limit", "router",
-                                                  "write_policy", "resolve_scope",
-                                                  "accept_complex_ack_for_simple_services",
-                                                  "watch_lifetime", "watch_poll_interval",
-                                                  "watch_subscribe"])
-        self.assertEqual(parameters["reconnect"].kind, inspect.Parameter.KEYWORD_ONLY)
-        self.assertIsNone(parameters["reconnect"].default)
-        for transport in ["bip", "ipv6", "mstp", "unknown"]:
-            with self.subTest(transport=transport), self.assertRaisesRegex(ValueError, "reconnect"):
-                BACnetClient(transport=transport, reconnect=ScReconnect())
-        BACnetClient(reconnect=None)
-        with self.assertRaises(TypeError):
-            BACnetClient(reconnect={})
+    def test_both_classes_take_it_keyword_only(self):
+        for api, args in ((BACnetClient, ()), (BACnetServer, (3000,))):
+            with self.subTest(api=api.__name__):
+                parameter = inspect.signature(api.sc).parameters["reconnect"]
+                self.assertEqual(parameter.kind, inspect.Parameter.KEYWORD_ONLY)
+                self.assertIsNone(parameter.default)
+                on_link(api, "sc")(*args, reconnect=None)
+                with self.assertRaises(TypeError):
+                    on_link(api, "sc")(*args, reconnect={})

@@ -1,6 +1,6 @@
 use super::*;
 use bacnet_transport::sc_frame::{ScFunction, decode_sc_message, encode_sc_message};
-use bytes::BytesMut;
+use bytes::{Bytes, BytesMut};
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -33,7 +33,7 @@ impl Peer {
         let mut wire = BytesMut::new();
         encode_sc_message(&mut wire, &conn.build_connect_request());
         peer.ws.send(Message::Binary(wire.freeze())).await.unwrap();
-        let accept = decode_sc_message(&peer.binary().await).unwrap();
+        let accept = decode_sc_message(&Bytes::from(peer.binary().await)).unwrap();
         assert_eq!(accept.function, ScFunction::ConnectAccept);
         assert!(conn.handle_connect_accept(&accept));
         peer.warmup().await;

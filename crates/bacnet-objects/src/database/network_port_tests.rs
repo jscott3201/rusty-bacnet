@@ -1,4 +1,5 @@
 use super::*;
+use crate::host::NetworkPorts;
 use crate::property_metadata::PropertyMetadata;
 use crate::{
     network_port::{BipPortConfig, NetworkPortObject},
@@ -28,14 +29,9 @@ fn registered_port_reservation_publication_and_final_release() {
     let mut db = ObjectDatabase::new();
     db.add(Box::new(object(2))).unwrap();
     db.add(Box::new(object(1))).unwrap();
-    let (_, owner) = db
-        .reserve_bip_port_internal(oid(2), [127, 0, 0, 1], 0)
-        .unwrap();
-    assert_eq!(db.registered_port_internal(), None);
-    assert!(
-        db.reserve_bip_port_internal(oid(1), [127, 0, 0, 1], 0)
-            .is_err()
-    );
+    let (_, owner) = db.reserve_bip_port(oid(2), [127, 0, 0, 1], 0).unwrap();
+    assert_eq!(db.registered_port(), None);
+    assert!(db.reserve_bip_port(oid(1), [127, 0, 0, 1], 0).is_err());
     assert!(db.remove(&oid(2)).is_err());
     assert!(db.add(Box::new(object(2))).is_err());
     assert!(
@@ -63,13 +59,13 @@ fn registered_port_reservation_publication_and_final_release() {
     );
     assert!(db.remove(&oid(1)).unwrap().is_some());
     assert!(
-        db.publish_bip_port_internal(oid(2), [127, 0, 0, 2], 1234, 1476, BipPortMode::Normal)
+        db.publish_bip_port(oid(2), [127, 0, 0, 2], 1234, 1476, BipPortMode::Normal)
             .is_err()
     );
-    assert_eq!(db.registered_port_internal(), None);
-    db.publish_bip_port_internal(oid(2), [127, 0, 0, 1], 1234, 1476, BipPortMode::Normal)
+    assert_eq!(db.registered_port(), None);
+    db.publish_bip_port(oid(2), [127, 0, 0, 1], 1234, 1476, BipPortMode::Normal)
         .unwrap();
-    assert_eq!(db.registered_port_internal(), Some(oid(2)));
+    assert_eq!(db.registered_port(), Some(oid(2)));
     let selected = db.get(&oid(2)).unwrap();
     for (property, expected) in [
         (P::BACNET_IP_UDP_PORT, PropertyValue::Unsigned(1234)),
@@ -85,7 +81,7 @@ fn registered_port_reservation_publication_and_final_release() {
         assert_eq!(selected.read_property(property, None).unwrap(), expected);
     }
     drop(owner);
-    assert_eq!(db.registered_port_internal(), None);
+    assert_eq!(db.registered_port(), None);
     db.get_mut(&oid(2))
         .unwrap()
         .write_property(P::OUT_OF_SERVICE, None, PropertyValue::Boolean(true), None)
@@ -106,19 +102,13 @@ fn a_withdrawn_publication_reads_and_reserves_as_configured() {
     };
     let mut db = ObjectDatabase::new();
     db.add(Box::new(object(1))).unwrap();
-    let (_, owner) = db
-        .reserve_bip_port_internal(oid(1), [127, 0, 0, 1], 0)
+    let (_, owner) = db.reserve_bip_port(oid(1), [127, 0, 0, 1], 0).unwrap();
+    db.publish_bip_port(oid(1), [127, 0, 0, 1], 1234, 1476, BipPortMode::Normal)
         .unwrap();
-    db.publish_bip_port_internal(oid(1), [127, 0, 0, 1], 1234, 1476, BipPortMode::Normal)
-        .unwrap();
-    db.withdraw_network_port_internal();
-    assert_eq!(
-        db.registered_port_internal(),
-        Some(oid(1)),
-        "a live owner keeps it"
-    );
+    db.withdraw_network_port();
+    assert_eq!(db.registered_port(), Some(oid(1)), "a live owner keeps it");
     drop(owner);
-    db.withdraw_network_port_internal();
+    db.withdraw_network_port();
     for (property, expected) in [
         (P::BACNET_IP_UDP_PORT, PropertyValue::Unsigned(0)),
         (
@@ -131,16 +121,13 @@ fn a_withdrawn_publication_reads_and_reserves_as_configured() {
         assert_eq!(read(&db, property), expected, "{property:?}");
     }
     let (_, owner) = db
-        .reserve_bip_port_internal(oid(1), [127, 0, 0, 1], 0)
+        .reserve_bip_port(oid(1), [127, 0, 0, 1], 0)
         .expect("the configured UDP port 0 matches again");
     drop(owner);
     // Reserved and never published: as the reservation left it.
-    db.withdraw_network_port_internal();
+    db.withdraw_network_port();
     assert_eq!(read(&db, P::BACNET_IP_UDP_PORT), PropertyValue::Unsigned(0));
-    assert!(
-        db.reserve_bip_port_internal(oid(1), [127, 0, 0, 1], 0)
-            .is_ok()
-    );
+    assert!(db.reserve_bip_port(oid(1), [127, 0, 0, 1], 0).is_ok());
 }
 
 /// A port published in BBMD or FOREIGN mode is withdrawn to NORMAL with its
@@ -172,11 +159,9 @@ fn a_withdrawn_bbmd_or_foreign_publication_reads_normal_and_reserves_again() {
     ] {
         let mut db = ObjectDatabase::new();
         db.add(Box::new(object(1))).unwrap();
-        let configured = db.configured_bip_port_internal(&oid(1));
-        let (_, owner) = db
-            .reserve_bip_port_internal(oid(1), [127, 0, 0, 1], 0)
-            .unwrap();
-        db.publish_bip_port_internal(oid(1), [127, 0, 0, 1], 1234, 1476, mode)
+        let configured = db.configured_bip_port(&oid(1));
+        let (_, owner) = db.reserve_bip_port(oid(1), [127, 0, 0, 1], 0).unwrap();
+        db.publish_bip_port(oid(1), [127, 0, 0, 1], 1234, 1476, mode)
             .unwrap();
         let mode = |db: &ObjectDatabase| {
             db.get(&oid(1))
@@ -186,13 +171,10 @@ fn a_withdrawn_bbmd_or_foreign_publication_reads_normal_and_reserves_again() {
         };
         assert_ne!(mode(&db), PropertyValue::Enumerated(0));
         drop(owner);
-        db.withdraw_network_port_internal();
+        db.withdraw_network_port();
         assert_eq!(mode(&db), PropertyValue::Enumerated(0), "NORMAL again");
-        assert_eq!(db.configured_bip_port_internal(&oid(1)), configured);
-        assert!(
-            db.reserve_bip_port_internal(oid(1), [127, 0, 0, 1], 0)
-                .is_ok()
-        );
+        assert_eq!(db.configured_bip_port(&oid(1)), configured);
+        assert!(db.reserve_bip_port(oid(1), [127, 0, 0, 1], 0).is_ok());
     }
 }
 
@@ -205,16 +187,13 @@ fn mismatched_or_unavailable_port_is_not_reserved() {
         (oid(1), [127, 0, 0, 2], 0),
         (oid(1), [127, 0, 0, 1], 1234),
     ] {
-        assert!(db.reserve_bip_port_internal(selected, ip, udp).is_err());
+        assert!(db.reserve_bip_port(selected, ip, udp).is_err());
     }
     db.get_mut(&oid(1))
         .unwrap()
         .write_property(P::OUT_OF_SERVICE, None, PropertyValue::Boolean(true), None)
         .unwrap();
-    assert!(
-        db.reserve_bip_port_internal(oid(1), [127, 0, 0, 1], 0)
-            .is_err()
-    );
+    assert!(db.reserve_bip_port(oid(1), [127, 0, 0, 1], 0).is_err());
     assert!(db.remove(&oid(1)).unwrap().is_some());
 }
 
@@ -257,8 +236,7 @@ fn registered_port_forwarding_wrapper_is_refused_before_callbacks() {
     }))
     .unwrap();
     assert!(
-        db.reserve_bip_port_internal(oid(1), [127, 0, 0, 1], 0)
-            .is_err(),
+        db.reserve_bip_port(oid(1), [127, 0, 0, 1], 0).is_err(),
         "a wrapper must not manufacture builtin registration"
     );
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
@@ -273,11 +251,8 @@ fn registered_port_rejects_actual_identifier_different_from_selected_key() {
     // precondition. This is defensive admission, not a supported mutation path.
     db.with_object_adapter(&oid(1), |slot| *slot = Box::new(object(2)))
         .unwrap();
-    assert!(
-        db.reserve_bip_port_internal(oid(1), [127, 0, 0, 1], 0)
-            .is_err()
-    );
-    assert_eq!(db.registered_port_internal(), None);
+    assert!(db.reserve_bip_port(oid(1), [127, 0, 0, 1], 0).is_err());
+    assert_eq!(db.registered_port(), None);
     assert_eq!(db.get(&oid(1)).unwrap().object_identifier(), oid(2));
     // Failed admission neither takes a lease nor changes the object's state.
     db.get_mut(&oid(1))
@@ -303,34 +278,20 @@ fn network_number_new_reservation_resets_learned_state_from_configured_provenanc
         .unwrap(),
     ))
     .unwrap();
-    let (_, lease) = db
-        .reserve_bip_port_internal(oid(2), [127, 0, 0, 1], 0)
-        .unwrap();
-    db.publish_bip_port_internal(oid(2), [127, 0, 0, 1], 40000, 1476, BipPortMode::Normal)
+    let (_, lease) = db.reserve_bip_port(oid(2), [127, 0, 0, 1], 0).unwrap();
+    db.publish_bip_port(oid(2), [127, 0, 0, 1], 40000, 1476, BipPortMode::Normal)
         .unwrap();
     assert_eq!(
-        db.network_number_internal(oid(2), Some((19, 1)))
-            .unwrap()
-            .snapshot(),
+        db.network_number(oid(2), Some((19, 1))).unwrap().snapshot(),
         (19, 2)
     );
-    assert_eq!(
-        db.configured_bip_port_internal(&oid(2))
-            .unwrap()
-            .network_number,
-        0
-    );
-    assert!(db.network_number_internal(oid(1), Some((99, 1))).is_none());
+    assert_eq!(db.configured_bip_port(&oid(2)).unwrap().network_number, 0);
+    assert!(db.network_number(oid(1), Some((99, 1))).is_none());
     drop(lease);
-    assert!(db.network_number_internal(oid(2), Some((99, 1))).is_none());
-    let (_, lease) = db
-        .reserve_bip_port_internal(oid(2), [127, 0, 0, 1], 40000)
+    assert!(db.network_number(oid(2), Some((99, 1))).is_none());
+    let (_, lease) = db.reserve_bip_port(oid(2), [127, 0, 0, 1], 40000).unwrap();
+    db.publish_bip_port(oid(2), [127, 0, 0, 1], 40000, 1476, BipPortMode::Normal)
         .unwrap();
-    db.publish_bip_port_internal(oid(2), [127, 0, 0, 1], 40000, 1476, BipPortMode::Normal)
-        .unwrap();
-    assert_eq!(
-        db.network_number_internal(oid(2), None).unwrap().snapshot(),
-        (0, 0)
-    );
+    assert_eq!(db.network_number(oid(2), None).unwrap().snapshot(), (0, 0));
     drop(lease);
 }

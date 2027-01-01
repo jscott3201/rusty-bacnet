@@ -1,7 +1,7 @@
 use super::durable_writes::StageReleases;
 use super::request_admission::{Admission, Class, Rejection};
 use super::{RequestAdmissionCounters, RequestAdmissionPolicy};
-use crate::caller_waits::{CallerTask, for_caller};
+use crate::host::caller_waits::{CallerTask, for_caller};
 use bacnet_device_core::write::Unfinished;
 use bacnet_types::primitives::ObjectIdentifier;
 use bacnet_types::sync::MutexExt;
@@ -66,7 +66,7 @@ impl Default for RequestTasks {
 
 #[derive(Default)]
 struct State {
-    audit_owner: Option<Weak<bacnet_objects::database::AuditOwnership>>,
+    audit_owner: Option<Weak<bacnet_objects::host::AuditOwnership>>,
     closed: bool,
     tasks: JoinSet<()>,
 }
@@ -176,10 +176,6 @@ impl RequestTasks {
         self.1.snapshot()
     }
 
-    pub(super) fn confirmed_peak_active(&self) -> usize {
-        self.1.confirmed_peak_active()
-    }
-
     /// Acquire and register synchronously with close; construct the future only
     /// on success. The guard lives in that future, including before its first poll.
     ///
@@ -208,7 +204,7 @@ impl RequestTasks {
         RequestTaskSpawner(Arc::downgrade(self))
     }
 
-    pub(super) fn set_audit_owner(&self, owner: &Arc<bacnet_objects::database::AuditOwnership>) {
+    pub(super) fn set_audit_owner(&self, owner: &Arc<bacnet_objects::host::AuditOwnership>) {
         self.0.locked().audit_owner = Some(Arc::downgrade(owner));
     }
 
@@ -349,7 +345,7 @@ mod audit_lifetime_tests {
 
     #[tokio::test]
     async fn admitted_request_retains_audit_membership_until_its_frame_is_destroyed() {
-        use bacnet_objects::database::AuditOwnership;
+        use bacnet_objects::host::AuditOwnership;
         use bacnet_types::{enums::ObjectType, primitives::ObjectIdentifier};
         let owner = AuditOwnership::for_source(
             ObjectIdentifier::new(ObjectType::DEVICE, 10).unwrap(),

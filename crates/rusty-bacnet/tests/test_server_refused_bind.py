@@ -35,7 +35,7 @@ def holder():
 def kept_node(port):
     """A B/IP server on 127.0.0.1:`port` with four registrations, an Audit
     recipient and the Reporter selected."""
-    node = rb.BACnetServer(2752, device_name="Kept device", interface="127.0.0.1", port=port)
+    node = rb.BACnetServer.bip(2752, device_name="Kept device", interface="127.0.0.1", port=port)
     node.add_analog_input(0, "Kept AI", 64, 72.5)
     node.add_file(7, "Kept file")
     node.add_audit_reporter(1, "Kept reporter")

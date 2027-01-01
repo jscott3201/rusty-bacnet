@@ -43,7 +43,7 @@ impl RejectionBudget {
     pub(super) async fn send<W: WebSocketPort>(
         self,
         ws: &W,
-        bytes: &[u8],
+        bytes: bytes::Bytes,
     ) -> Result<Result<(), Error>, RejectionExpired> {
         self.remaining()?; // Do not even construct a send on an expired budget.
         let send = ws.send(bytes);

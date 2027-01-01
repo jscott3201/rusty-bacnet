@@ -141,7 +141,7 @@ tasks, which this pass did not change.
 | Commit | Branch `perf/round-trip-cuts`: `dev` at `f056aba2` with #1713's last cuts (commits `c5c780cb` to `85ee9cea`) and this report's harness fixes. The 0.13.0 A/B: tag `v0.13.0` with the harness of commit `deaeb745` |
 | Docker | Not re-run for this edition: [section 7](#7-docker-cross-network-results) is the 0.13.0 run, on Docker Desktop 29.8.2 |
 | Python | CPython 3.13.15, the `rusty-bacnet` package built with `maturin develop --release` |
-| Date | 2026-10-21 (sections 6.6 and 7: 2026-10-13) |
+| Date | 2026-10-21 (sections 6.6 and 7: 2026-10-13; section 6.8: 2026-12-11) |
 
 How the numbers were taken:
 
@@ -454,6 +454,68 @@ the hub keeps up, and BACnet/SC passed B/IP from 25 clients on
 hundred times as long as one over IP because the serial line is that much
 slower; the stack's own share of an MS/TP request is a few milliseconds.
 
+### 4.6 BACnet/SC hub relay with 100 and 500 clients
+
+Suite `sc_hub_relay`. One hub and 100 or 500 clients in the same process,
+each client a bare WebSocket over mutual TLS that has registered with the
+hub. The figures hold the hub's relay, the TLS work at both ends and the
+loopback sockets; there is no BACnet stack above the clients. Three shapes,
+each with a 50-octet and a 1,400-octet NPDU:
+
+- **Unicast:** one client sends 100 messages to one other client. The time
+  is for all 100.
+- **Unicast ring:** every client sends one message to its neighbour at the
+  same time, so the hub relays on every connection at once. The time is for
+  one round: 100 or 500 messages.
+- **Broadcast:** one client sends one broadcast, and the time runs until
+  every other client has it: 99 or 499 deliveries.
+
+The table compares the hub before and after #2919, which made a unicast
+relay one lookup by destination address instead of a scan of every client,
+and made the hub build each relayed frame once and hand the same buffer to
+every recipient's socket instead of copying it for each. The WebSocket
+driver still copies each message into its write buffer once per send; what
+went is the stack's own copy per recipient and per send, and the payload
+copy when a message is decoded. The two
+builds ran alternately, six times each, on a machine that other builds were
+using, so single runs varied by a factor of 2 to 3. Each figure is the
+lowest of the six Criterion medians, the run least disturbed; treat
+differences under 5% as within the noise.
+
+| Shape | Clients | NPDU (octets) | Before (microseconds) | After (microseconds) | Change |
+| --- | --- | --- | --- | --- | --- |
+| Unicast, 100 messages | 100 | 50 | 241 | 227 | 6% less |
+| Unicast, 100 messages | 100 | 1,400 | 332 | 323 | 3% less |
+| Unicast, 100 messages | 500 | 50 | 269 | 227 | 15% less |
+| Unicast, 100 messages | 500 | 1,400 | 361 | 317 | 12% less |
+| Unicast ring, one round | 100 | 50 | 549 | 525 | 4% less |
+| Unicast ring, one round | 100 | 1,400 | 607 | 582 | 4% less |
+| Unicast ring, one round | 500 | 50 | 2,782 | 2,752 | 1% less |
+| Unicast ring, one round | 500 | 1,400 | 3,330 | 3,142 | 6% less |
+| Broadcast, one message | 100 | 50 | 336 | 325 | 3% less |
+| Broadcast, one message | 100 | 1,400 | 368 | 357 | 3% less |
+| Broadcast, one message | 500 | 50 | 1,419 | 1,420 | the same |
+| Broadcast, one message | 500 | 1,400 | 1,625 | 1,620 | the same |
+
+What it shows:
+
+- These runs suggest a unicast no longer costs more on a larger hub.
+  Before, the best run of 100 messages took 241 microseconds with 100
+  clients and 269 with 500; after, 227 with either, about 2.3 microseconds
+  a message including the TLS work at both ends. That is indicative, not
+  settled: it rests on the lowest of six medians from runs that varied by
+  a factor of 2 to 3, and wants repeating on an idle machine.
+- A broadcast to 499 clients costs what it did, about 3 microseconds per
+  recipient. Nobody has profiled where that goes; each recipient still
+  needs a TLS record and a socket write of its own, which the change does
+  not touch, and the 499 copies of at most 1,400 octets it removed did not
+  show.
+- The ring says little about the hub alone. All of its clients are driven
+  from one thread, the one Criterion calls, so the clients' own TLS work
+  probably sets its time and would hide contention inside the hub. A
+  measurement of the registry's locking needs the clients on tasks of
+  their own.
+
 ## 5. Routing
 
 The `router` scenario of `stress-test` now routes real traffic through
@@ -718,6 +780,250 @@ devices read per second, now divides by the scan's measured time at full
 resolution; it used to divide by whole milliseconds, which meant nothing
 for a scan of under a millisecond. It has no duration option: each step
 is one pass over the devices.
+
+### 6.8 Durable logs
+
+What a Trend Log, Event Log, Trend Log Multiple and Audit Log cost to keep
+on storage as they save themselves today, measured before
+[#2921](https://github.com/jscott3201/rusty-bacnet/issues/2921) changes
+how they save. These figures are the baseline that work is judged by.
+They were taken on 2026-12-11 on the machine of
+[section 2](#2-test-environment), then on macOS 27.3 (build 26C60), at
+`dev` commit `85139fa7` with this suite added, with the machine
+otherwise idle when they started. The suite measures each benchmark for
+3 seconds in 20 samples (10 for logs of 10,000 records or more), not the
+100 samples of the other suites. Between this run and one just before
+it, with the same code for all but the two columns of time under the
+guard, the rows on files moved by up to 37 percent, with the drive's
+synchronization time, and the others by up to a fifth.
+
+How a log saves itself today:
+
+- A Trend Log, Event Log or Trend Log Multiple with storage saves its whole
+  buffer at once: by default after every 100 new records, or on the
+  server's once-a-second pass when 60 seconds have gone by since the last
+  save and some record is not yet saved. Starting a save copies every
+  record in the buffer while the server holds its database write guard,
+  so no request that reads or writes the object database can run
+  meanwhile. A writer thread then encodes the copy and writes it to one
+  of two slots.
+- An Audit Log saves its whole state for every record or batch it takes.
+  An application's record waits for the save to finish. A batch of
+  audit notifications that the server takes is checked and copied under
+  the write guard, saved with the guard released, and put in place under
+  the guard again.
+- Each log's writer thread ends after 30 seconds without a save, and the
+  next save starts a new one from the append or pass that queues it,
+  under the guard. A log that saves less often than that pays for the
+  start each time; the suite and the scenario below keep their writers
+  busy, so their figures leave it out.
+- On files, a save writes the whole slot and calls Rust's
+  `File::sync_all`. On Linux that is `fsync`; on macOS it is `fcntl` with
+  `F_FULLFSYNC`, which also asks the drive to empty its write cache. The
+  times below are from the laptop's internal solid-state drive. An
+  embedded controller's eMMC or SD card writes much more slowly and wears
+  with every byte written, so the bytes written per record matter more
+  there than the times shown here.
+
+**Bytes written.** Suite `log_persistence` and the test
+`benchmarks/tests/log_persistence_octets.rs` count what each log hands
+its storage, at the storage boundary: today, the encoded image of each
+save, which the file backend writes as it is. The suite's runs on files
+are for time only and count no bytes; the stress scenario below counts
+them by encoding each image once more after its save. Each log is full,
+so every new record pushes the oldest one out.
+
+The test sums the bytes over a window of new records long enough to
+cover at least two checkpoint cycles of #2921's journal design, where a
+checkpoint is due when the journal reaches the larger of 64 KiB (65,536
+bytes) and the image. A record takes at least its share of the image in
+the journal, so the window is twice the larger of the image and 64 KiB,
+divided by that share: about twice the log's size in records once its
+image passes 64 KiB. With today's code, which writes the whole image at
+every save, the window only means more saves; once the journal lands, it
+keeps the figure honest, where a shorter window would see only journal
+appends. The test asserts each figure in the table as a ceiling, today's
+figure plus 1 to 2 percent. The 100,000-record rows come from the suite
+and are not asserted. The 10,000-record Audit Log and slowly sampled
+Trend Log rows would write 18 and 5 gigabytes over their windows, so
+they run only on request ([section 11](#11-how-to-reproduce)).
+
+| Log and record | Records in the log | Bytes per save | Bytes written per new record |
+| --- | --- | --- | --- |
+| Trend Log, a REAL value with its status flags | 1,000 | 26,091 | 260 |
+| Trend Log | 10,000 | 260,091 | 2,600 |
+| Trend Log | 100,000 | 2,600,091 | 26,000 |
+| Trend Log sampled less often than once a minute (saved after every record) | 1,000 | 26,091 | 26,091 |
+| Trend Log sampled less often than once a minute | 10,000 | 260,091 | 260,091 |
+| Event Log, an out-of-range alarm with a 19-character message | 1,000 | 104,078 | 1,040 |
+| Event Log | 10,000 | 1,040,078 | 10,400 |
+| Event Log | 100,000 | 10,400,078 | 104,000 |
+| Trend Log Multiple, four REAL values | 1,000 | 40,091 | 400 |
+| Trend Log Multiple | 10,000 | 400,091 | 4,000 |
+| Audit Log, a property write | 100 | 9,151 | 9,151 |
+| Audit Log | 1,000 | 91,051 | 91,051 |
+| Audit Log (its largest size) | 10,000 | 910,051 | 910,051 |
+
+A Trend Log record takes 26 bytes of an image, an Event Log alarm 104, a
+Trend Log Multiple record of four values 40 and an Audit Log record 91;
+each image adds a fixed 51 to 91 bytes of header and checksum. A Trend
+Log Multiple has no 100,000-record row: a log saved to storage holds at
+most 15,848 of its records, so that a slot can hold a full buffer of the
+largest records.
+
+**Time under the write guard.** Criterion's median time for the work done
+while the server holds the database write guard. For the three logs that
+is the copy made when a save starts: on the 100th record since the last
+save, or on the once-a-second pass that finds the 60 seconds run out (the
+Trend Log rows only). The pass's figure belongs to today's design alone:
+with the journal, the pass hands over the new records and the copy goes;
+it is kept as the figure before. The Audit Log rows time a batch of one
+notification under the guard, leaving out the save in between.
+
+| Log | Records in the log | Append that starts a save (microseconds) | Once-a-second pass that starts a save, today's design only (microseconds) |
+| --- | --- | --- | --- |
+| Trend Log | 1,000 | 3.0 | 2.4 |
+| Trend Log | 10,000 | 21.5 | 22.8 |
+| Trend Log | 100,000 | 206 | 234 |
+| Event Log | 1,000 | 14.5 | |
+| Event Log | 10,000 | 120 | |
+| Event Log | 100,000 | 1,202 | |
+| Trend Log Multiple | 1,000 | 11.2 | |
+| Trend Log Multiple | 10,000 | 116 | |
+| Audit Log, a batch of one notification | 100 | 27.4 | |
+| Audit Log, a batch of one notification | 1,000 | 263 | |
+| Audit Log, a batch of one notification | 10,000 | 2,488 | |
+
+The copy grows with the log: 2 to 3 nanoseconds per Trend Log record and
+12 to 15 per Event Log record, whose message text is copied too. An Audit
+Log batch also searches the log for a record to merge with and checks the
+new state, about 0.25 microseconds per record in the log. At 10,000
+records a single audit notification holds the guard for about 2.5
+milliseconds.
+
+After a save lands, the writer thread still drops its copy of the log:
+for an Event Log or a Trend Log Multiple, one block per record. The suite
+waits 100 nanoseconds per record, spinning, before the next records, so
+that drop does not run beside the timed copy. The first run had no such
+wait and a busier machine; in it the Trend Log Multiple's copy took about
+twice as long (28.5 and 234 microseconds), while the 100,000-record Event
+Log's hardly moved (1,243).
+
+**Time per record, the save included.** Criterion's median time for 100
+new records and the save they start, until the save has finished,
+divided by 100. In memory, this is mostly the copy and the encoding; on
+files, it adds the write and the synchronization. For an Audit Log, one
+record and its save.
+
+| Log | Records in the log | Storage in memory (microseconds per record) | Storage on files (microseconds per record) |
+| --- | --- | --- | --- |
+| Trend Log | 1,000 | 0.94 | 42 |
+| Trend Log | 10,000 | 7.5 | 37 |
+| Trend Log | 100,000 | 73 | 116 |
+| Event Log | 1,000 | 11.6 | |
+| Event Log | 10,000 | 90 | |
+| Event Log | 100,000 | 1,057 | |
+| Trend Log Multiple | 1,000 | 1.6 | |
+| Trend Log Multiple | 10,000 | 14.8 | |
+| Audit Log, an application's record | 100 | 94 | 3,293 |
+| Audit Log, an application's record | 1,000 | 858 | 3,999 |
+| Audit Log, an application's record | 10,000 | 8,831 | 12,530 |
+
+The longest single save on files took 21.6 milliseconds for a
+100,000-record Trend Log and 20.5 milliseconds for a 10,000-record Audit
+Log; with storage in memory, encoding a 100,000-record Event Log took 100
+milliseconds. Against the same save in memory, writing and synchronizing
+the image added 3 to 4.5 milliseconds to each save, growing little with
+its size, so on files a small log's cost is almost all the
+synchronization.
+
+**Memory allocated under the write guard.** The test counts the
+allocations made on the thread that holds the log, in a test build. The
+record that starts a Trend Log save makes 4 allocation calls, one of them
+the copy: a single block of 56 bytes per record. An Event Log alarm and a
+Trend Log Multiple record each own a separate block, so their copy makes
+one more allocation per record: about 172 and 200 bytes per record. An
+application's Audit Log record copies the log with two allocations per
+record, its two encoded values, about 290 bytes per record. Its save runs
+on the log's writer thread while the caller waits, so the encoding is not
+in this count. The test's ceilings are each record type's size plus the
+blocks it owns, with 16 bytes of slack per record.
+
+**Under load.** `stress-test logs` puts file-backed logs in a B/IP
+server's database and appends records to them at a set rate, each under
+the write guard as the server's own trend sampling does, while clients
+read an Analog Input's Present_Value over loopback, one request after
+another. Each step is a log size; the logs are filled before the step's
+clock starts. The scenario times each hold of the guard in nanoseconds
+and keeps apart the holds that start a save: a Trend Log's 100th record
+since its last save, or an Audit Log record's two holds together
+(staging its batch and taking the saved state). These runs had two
+readers and ran 10 seconds a step.
+
+Ten Trend Logs taking 1,000 records a second in all, 100 each, saved after
+every 100 records. Each step has 100 holds that start a save, so their
+99th percentile is the second slowest.
+
+| Records in each log | Records appended per second | Every hold, 99th percentile (microseconds) | Holds starting a save, median (microseconds) | Holds starting a save, 99th percentile (microseconds) | Holds starting a save, longest (microseconds) | Reads per second | Read 99th percentile (microseconds) | Read 99.9th percentile (microseconds) | Bytes written per record | Longest save (milliseconds) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1,000 | 1,000 | 5.0 | 6.1 | 27.0 | 29.8 | 68,810 | 48 | 73 | 245 | 25.9 |
+| 10,000 | 1,000 | 18.5 | 25.0 | 80.5 | 80.5 | 71,092 | 45 | 66 | 2,392 | 22.6 |
+| 100,000 | 1,000 | 15.8 | 210 | 821 | 837 | 67,822 | 54 | 91 | 23,398 | 34.6 |
+
+One Audit Log taking records as fast as it can, each a batch of one
+notification saved before the next. This run left the byte count out
+(`--no-octets`), since counting costs each save a second encode and the
+save sets this log's pace; the bytes column is from a run with the count,
+which took 334, 209 and 59 records a second.
+
+| Records in the log | Records appended per second | Every hold, 99th percentile (microseconds) | A record's holds, median (microseconds) | A record's holds, 99th percentile (microseconds) | A record's holds, longest (microseconds) | Reads per second | Read 99th percentile (microseconds) | Read 99.9th percentile (microseconds) | Bytes written per record | Longest save (milliseconds) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 100 | 397 | 31.5 | 27.9 | 36.2 | 369 | 62,941 | 54 | 76 | 9,151 | 8.6 |
+| 1,000 | 282 | 232 | 234 | 250 | 278 | 59,776 | 75 | 264 | 91,051 | 8.4 |
+| 10,000 | 85 | 2,458 | 2,351 | 2,671 | 4,461 | 41,154 | 120 | 2,363 | 910,051 | 16.1 |
+
+What the runs show:
+
+- One Trend Log record in 100 starts a save, so those holds are about the
+  slowest 1 percent of all holds, and the 99th percentile of every hold
+  does not show them. Kept apart, their median under this load matched
+  Criterion's quiet copy (210 microseconds against 206 for a
+  100,000-record log, 25 against 21.5 at 10,000). For a 100,000-record
+  log their 99th percentile and their longest, 821 and 837 microseconds,
+  were about four times that median. An earlier run, on a busier machine
+  and without this split, had a longest hold of 3.9 milliseconds.
+- The longest hold of all in the 1,000-record step, 2.1 milliseconds, did
+  not start a save; the step's slowest read took 2.6 milliseconds. The
+  scenario does not say what held the guard that long.
+- An Audit Log record's own save sets its pace: at 10,000 records it took
+  85 records a second and wrote about 77 megabytes a second to do it.
+  Each record holds the guard for about 2.4 milliseconds in all, and a
+  reader that arrives meanwhile waits: the readers' 99.9th percentile
+  rose to 2.4 milliseconds, and they completed a third fewer reads than
+  beside a 100-record log.
+- The Trend Logs' bytes written per record are a little under the counted
+  figures above because the saves still running when a step's time ends
+  are not counted, while their records are.
+- The slowest single read is noisy, from 0.2 to 8 milliseconds across
+  these runs, so the tables give the 99.9th percentile instead.
+
+A third run took ten Trend Logs at one record a second each with a
+one-second time trigger, so that each log is saved every few seconds
+rather than every 100 records. Each log was saved every 2.5 to 3.3
+seconds (30 saves of the 10,000-record logs in 10 seconds, 40 of the
+100,000-record ones), with 2.5 to 3.4 new records in each save on
+average: 77,254 bytes written per record for 10,000-record logs and
+1,029,739 for 100,000-record logs. These saves start on the server's own
+once-a-second pass, whose hold of the guard the scenario does not time
+(the suite's pass column above does). The readers' 99.9th percentile
+stayed at or under 80 microseconds; their slowest single read took 1
+millisecond in the 10,000-record step and 8 in the 100,000-record step,
+and since the pass is not timed the scenario cannot tell whether it
+delayed them.
+
+The scenario's JSON output has these figures for each step, and also the
+median and 99.9th percentile of every hold, the number of saves and their
+mean time.
 
 ## 7. Docker cross-network results
 
@@ -1043,13 +1349,14 @@ Where the time goes, and what to measure next.
   would show how much of the gap is left.
 - **Two encoding differences remain measurable.** The repeated experiment
   below confirms a consistent NPDU-decode increase and a smaller increase in
-  whole-request encoding. Component measurements narrow the latter question;
-  neither change has a demonstrated causal commit in this report.
+  whole-request encoding. [Section 10.5](#105-the-1979-shifts-explained-by-counts)
+  ties the encoding increase to one change, in builds without link-time
+  optimization only. Instruction counts do not explain the decode increase.
 - **Admission refusals at 100 B/IP clients.** Fresh classified runs observe
   `OUT_OF_RESOURCES` Aborts and matching global admission counters. The
-  historical failure counts were not timeout evidence. The higher refusal
-  rate from B to C still needs causal attribution; changing admission limits
-  is outside this measurement pass.
+  historical failure counts were not timeout evidence. The Aborts are the
+  server's admission policy at work, and above its limit the rate varies widely
+  between runs ([section 10.5](#105-the-1979-shifts-explained-by-counts)).
 - **Concurrency peaks early.** One server peaks at 5 to 10 clients over
   B/IP and B/IPv6 and loses up to a third beyond that. Profiling the
   server's dispatch under 25 to 100 clients would show whether the limit is
@@ -1132,9 +1439,9 @@ The service and NPDU encoder results point to narrower investigation; APDU
 pairs have mixed directions. These standalone workloads use different buffer
 sizes and payload/copy arrangements from the composite, so their costs cannot
 be added to establish the composite's cause. Section 10.2 adds a bounded
-historical NPDU decode attribution; later-current-head decode differences and
-precise encode attribution remain open in
-[#1979](https://github.com/jscott3201/rusty-bacnet/issues/1979).
+historical NPDU decode attribution, and
+[section 10.5](#105-the-1979-shifts-explained-by-counts) follows both differences
+through the later changes by counting instructions.
 
 **One hundred B/IP clients.** A sanity curve at 1, 10, 50 and 100 clients ran
 once per stack; then ABCCBA ran five times, giving ten 100-client repeats per
@@ -1173,13 +1480,15 @@ receive/drop counters were zero; this does not exclude kernel loss, and
 `npdu_too_long` measures size refusals rather than general socket-send failures.
 
 The B-to-C error-rate difference is positive in all ten adjacent pairs: median
-0.146 percentage points, range 0.018–0.471. Its cause remains unproven; observing
+0.146 percentage points, range 0.018–0.471. This run does not prove its cause; observing
 refusals before #1713's final cuts does not show that later changes had no effect.
 Throughput varies substantially between runs, so this data is not a claim of a
 stable throughput improvement. No OS UDP sampling or Linux repeat was needed
-to classify the observed terminal failures, and neither was performed. Causal
-attribution and any production optimization remain separate work under #1979
-and [#1978](https://github.com/jscott3201/rusty-bacnet/issues/1978).
+to classify the observed terminal failures, and neither was performed.
+[Section 10.5](#105-the-1979-shifts-explained-by-counts) explains the refusals:
+they are the server's admission policy, and above its limit the rate depends on
+scheduling. The production optimizations that followed are in sections 10.6 to
+10.13.
 
 ### 10.2 NPDU owned-decode attribution
 
@@ -1231,11 +1540,11 @@ establish arbitrary-packet equivalence or a current-head production optimization
 
 The earlier current-stack value of 16.061 ns in section 10.1 came from a different
 revision and experiment. Historical Q's 14.662 ns does not explain that entire
-gap, and subtracting the datasets would not quantify a later residual. Later
-current-head decode changes, full ReadProperty encoding attribution and admission
-refusal frequency remain open under
-[#1979](https://github.com/jscott3201/rusty-bacnet/issues/1979). This PR contains
-no production tuning, extra timing bracket or cross-platform performance claim.
+gap, and subtracting the datasets would not quantify a later residual.
+[Section 10.5](#105-the-1979-shifts-explained-by-counts) takes up the later decode
+changes, the encoding of a full ReadProperty request and the admission refusals.
+This experiment contains no production tuning, extra timing bracket or
+cross-platform performance claim.
 
 ### 10.3 Address-copy experiment (#1978)
 
@@ -1266,6 +1575,31 @@ interleaved matrix compare.
   they read, write or encode before and after the counted loop. The client
   API takes the written value and the ReadPropertyMultiple specifications by
   value, so their clones count as part of each request.
+- **Node rows.** The `node-counts` binary sends the same three requests
+  between two nodes (`node-rp`, `node-wp` and `node-rpm`;
+  [#2617](https://github.com/jscott3201/rusty-bacnet/issues/2617)), and
+  measure each request's path through a `bacnet_endpoint::Node`, which owns
+  one transport and lets a full client and a full server run on it, each
+  through a seat. A seat shares the
+  node's network layer and invoke IDs with its role and hands it the
+  messages that are its to take, so a seated client or server sends and
+  receives through the node rather than through a transport of its own.
+  In these rows the client seated on one node asks the server seated on
+  another, over the same B/IP loopback, on the same object set. Both
+  nodes run both roles, as a device that asks and answers does. A node
+  row less its standalone row is the cost of the node's path, in
+  instructions per request. After the counted loop the binary checks that
+  at least as many requests as it counted went through the server's seat,
+  and as many answers through the client's, and that neither seat dropped
+  one for a full queue. Ask for the rows by name or as `node`
+  (`--workloads rp,wp,rpm,node`); `all` leaves them out, so it runs as long
+  as it did and still works against older baselines. The binary builds only with
+  the harness's `node` feature, which the script turns on only when node
+  rows run, so the `counts` and `codec-counts` binaries are the same with
+  or without it, and a baseline older than the node's seats still builds
+  them. Both trees of a comparison with node rows need those seats: a tree
+  without them stops the run at its build, with a line saying so, and the
+  script exits 3.
 - **Built like the release.** The harness builds with whole-program LTO and
   one codegen unit, as the published CLI and wheels do (the `dist`
   profile), with line tables for attribution. Under the default release
@@ -1325,7 +1659,8 @@ interleaved matrix compare.
   candidate brings a harness without the fixed keys, and its runs keep
   per-process keys; every row names the keys its runs had, and the
   workflow's `harness: workflow` input builds the current harness into
-  both trees instead.
+  both trees instead. A harness from before #2617 has no node binary, and
+  the script stops a run of node rows with one before any tree builds.
 - **What fixing the keys changed.** Eight matrices against one baseline
   (ea9f3d728), all floors in instructions per request:
 
@@ -1427,6 +1762,11 @@ interleaved matrix compare.
   when a comparison isn't accepted. A run of fewer round trips, such as
   `rpm` alone, judges its rows but can't be accepted however they come out;
   its summary says when every row passed, then why the run can't accept.
+  Node rows are judged by the same rules and are optional: a run with any
+  of them needs all three on both runtimes, beside `rp`, `wp` and `rpm`,
+  since the standalone rows stay the standing check. The script warns when
+  it plans a comparison with node rows that lacks any of those, then runs
+  it: node rows alone still give their floors.
   Runs whose hash-map keys differ (fixed in some, per process in others)
   aren't accepted either.
 - **No-regression check.** A change that isn't an optimization, such as a
@@ -1466,6 +1806,9 @@ interleaved matrix compare.
 ```bash
 # A comparison: baseline built twice, candidate once, one matrix
 python3 scripts/perf/perf_counts.py run --baseline dev --candidate my-branch --out /tmp/compare
+# The same with the node rows, for a change to the node's path
+python3 scripts/perf/perf_counts.py run --baseline dev --candidate my-branch --workloads rp,wp,rpm,node \
+  --aim none --out /tmp/compare-node
 # The noise floor of one commit alone
 python3 scripts/perf/perf_counts.py run --noise dev --workloads all --out /tmp/noise
 # The analysis script's tests
@@ -1791,12 +2134,19 @@ cargo bench -p bacnet-benchmarks --bench encoding
 cargo bench -p bacnet-benchmarks --bench codecs
 cargo bench -p bacnet-benchmarks --bench read_range
 cargo bench -p bacnet-benchmarks --bench event_summary
+cargo bench -p bacnet-benchmarks --bench log_persistence
+# ...and the bytes each durable log hands storage and allocates per record (section 6.8);
+# the two longest rows run only on request, in release
+cargo nextest run -p bacnet-benchmarks --test log_persistence_octets --no-capture
+cargo test --release -p bacnet-benchmarks --test log_persistence_octets -- --ignored --nocapture
 cargo bench -p bacnet-benchmarks --bench bip_latency
 cargo bench -p bacnet-benchmarks --bench bip_throughput
 cargo bench -p bacnet-benchmarks --bench bip6_latency
 cargo bench -p bacnet-benchmarks --bench bip6_throughput
 cargo bench -p bacnet-benchmarks --bench sc_mtls_latency
 cargo bench -p bacnet-benchmarks --bench sc_mtls_throughput
+# 500 clients hold about 1,000 sockets in one process: raise the limit first
+(ulimit -n 4096 && cargo bench -p bacnet-benchmarks --bench sc_hub_relay)
 
 # Stress scenarios (build once, then run the binary)
 cargo build --release -p bacnet-benchmarks --bins
@@ -1817,6 +2167,10 @@ $ST mstp --reply standard --duration 10
 $ST mstp --reply extended --duration 20
 $ST bbmd --steps 1,5,10,25,50,100 --duration 10   # on Linux; see section 7.3
 $ST device-scan --steps 5,10,25,50
+$ST logs --steps 1000,10000,100000 --duration 10
+$ST logs --steps 10000,100000 --rate 10 --commit-interval 1 --duration 10
+$ST logs --log audit --logs 1 --rate 0 --steps 100,1000,10000 --duration 10
+$ST logs --log audit --logs 1 --rate 0 --no-octets --steps 100,1000,10000 --duration 10
 
 # Embedded image sizes (needs the four targets: rustup target add ...)
 bash scripts/ci/check-firmware-link.sh

@@ -1,4 +1,5 @@
-//! Records this crate's warnings on the test's thread, so a test can show a
+//! Records this crate's warnings (or, from [`WarnSpy::install_at`], each
+//! event at a level of its choosing and above) on the test's thread, so a test can show a
 //! code path was reached when nothing else observes it, or count how often
 //! a throttled warning went out. Install it on a current-thread runtime, the
 //! `#[tokio::test]` default, so the tasks the test spawns log to it too.
@@ -9,22 +10,29 @@ use tracing::field::{Field, Visit};
 use tracing::subscriber::DefaultGuard;
 use tracing::{Event, Level, Metadata, Subscriber, span};
 
-/// One warning: its message, its `error` field, if any, and the
-/// `occurrences` a throttled warning reports.
+/// One warning: its message, its `error` field, if any, the
+/// `occurrences` a throttled warning reports, and every other field as
+/// `name=value`, in order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Warning {
     pub(crate) message: String,
     pub(crate) error: String,
     pub(crate) occurrences: Option<u64>,
+    pub(crate) fields: Vec<String>,
 }
 
 /// The warnings `bacnet_server` logged while the guard was installed.
-#[derive(Clone, Default)]
-pub(crate) struct WarnSpy(Arc<Mutex<Vec<Warning>>>);
+#[derive(Clone)]
+pub(crate) struct WarnSpy(Arc<Mutex<Vec<Warning>>>, Level);
 
 impl WarnSpy {
     pub(crate) fn install() -> (Self, DefaultGuard) {
-        let spy = Self::default();
+        Self::install_at(Level::WARN)
+    }
+
+    /// Record each event at `level` and above.
+    pub(crate) fn install_at(level: Level) -> (Self, DefaultGuard) {
+        let spy = Self(Arc::default(), level);
         let guard = tracing::subscriber::set_default(spy.clone());
         (spy, guard)
     }
@@ -46,14 +54,14 @@ impl Visit for Fields<'_> {
         match field.name() {
             "message" => self.0.message = format!("{value:?}"),
             "error" => self.0.error = format!("{value:?}"),
-            _ => {}
+            name => self.0.fields.push(format!("{name}={value:?}")),
         }
     }
 }
 
 impl Subscriber for WarnSpy {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        *metadata.level() <= Level::WARN && metadata.target().starts_with("bacnet_server")
+        *metadata.level() <= self.1 && metadata.target().starts_with("bacnet_server")
     }
     fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
         span::Id::from_u64(1)

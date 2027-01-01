@@ -21,7 +21,7 @@ impl BACnetClient {
         local_vt_session_identifier: u8,
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         crate::py_async::future_into_py(py, async move {
             let mac = peers.parse(&address)?;
             let c = started(&inner).await?;
@@ -53,7 +53,7 @@ impl BACnetClient {
             .map_err(|error| PyValueError::new_err(error.to_string()))?;
 
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let future = async move {
             let mac = peers.parse(&address)?;
             let c = started(&inner).await?;
@@ -81,7 +81,7 @@ impl BACnetClient {
         data_flag: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         crate::py_async::future_into_py(py, async move {
             let mac = peers.parse(&address)?;
             let c = started(&inner).await?;
@@ -117,7 +117,7 @@ impl BACnetClient {
         service_data: Vec<u8>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let future = async move {
             let mac = peers.parse(&address)?;
             let c = started(&inner).await?;
@@ -143,7 +143,7 @@ impl BACnetClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let request = audit_notification_request_from_py(request)?;
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         crate::py_async::future_into_py(py, async move {
             let mac = peers.parse(&address)?;
             let c = started(&inner).await?;
@@ -167,7 +167,7 @@ impl BACnetClient {
         service_data: Vec<u8>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let future = async move {
             let mac = peers.parse(&address)?;
             let c = started(&inner).await?;
@@ -193,7 +193,7 @@ impl BACnetClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let request = audit_notification_request_from_py(request)?;
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         crate::py_async::future_into_py(py, async move {
             let mac = peers.parse(&address)?;
             let c = started(&inner).await?;
@@ -217,7 +217,7 @@ impl BACnetClient {
         service_data: Vec<u8>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         crate::py_async::future_into_py(py, async move {
             let mac = peers.parse(&address)?;
             let c = started(&inner).await?;
@@ -239,7 +239,7 @@ impl BACnetClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let request = audit_log_query_request_from_py(request)?;
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         crate::py_async::future_into_py(py, async move {
             let mac = peers.parse(&address)?;
             let c = started(&inner).await?;
@@ -269,7 +269,7 @@ impl BACnetClient {
         time: (u8, u8, u8, u8),
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let (d, t) = crate::types::specific_date_time(date, time)?;
 
         let future = async move {
@@ -296,7 +296,7 @@ impl BACnetClient {
         time: (u8, u8, u8, u8),
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let (d, t) = crate::types::specific_date_time(date, time)?;
 
         let future = async move {
@@ -430,6 +430,9 @@ impl BACnetClient {
     /// and vendor_id (0). A row added so is the application's own word: a
     /// handle by its instance is placed there without a Who-Is or a
     /// question to the device (#2824).
+    ///
+    /// Raises BacnetError and changes nothing when the table is full and
+    /// holds no row for the address (#3248).
     #[pyo3(signature = (device_instance, address))]
     fn add_device<'py>(
         &self,
@@ -438,7 +441,7 @@ impl BACnetClient {
         address: String,
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let future = async move {
             let mac = peers.parse(&address)?;
             let c = started(&inner).await?;

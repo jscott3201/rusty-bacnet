@@ -40,22 +40,12 @@ impl NodeHandle {
     /// (Annex J.3). One of the link's group addresses is refused, unsent
     /// (#1677). The datagram is the BVLL header and `npdu`, sent as one
     /// without copying `npdu` into a buffer (#1978 item 5).
-    pub(super) fn send_unicast<'a>(
-        &'a self,
-        npdu: &'a [u8],
-        mac: &'a [u8],
-    ) -> impl Future<Output = Result<(), Error>> + Send + 'a {
-        self.send_now(move |link| {
-            let dest = codec::address_from_slice(mac).map_err(bvll_error)?;
-            let outgoing = link
-                .unicast(dest, npdu)
-                .map_err(|refusal| self.refuse_send(refusal, npdu.len()))?;
-            // An Original-Unicast-NPDU is a four-octet header and `npdu`.
-            let datagram = OutgoingDatagram::split(&outgoing.message, npdu).ok_or_else(|| {
-                Error::encode("a unicast BVLL message is not a header and its NPDU")
-            })?;
-            Ok((datagram, outgoing.to))
-        })
+    pub(super) fn send_unicast<'a>(&'a self, npdu: &'a [u8], mac: &'a [u8]) -> UnicastSend<'a> {
+        UnicastSend(self.send_now(Unicast {
+            node: self,
+            npdu,
+            mac,
+        }))
     }
 
     /// Broadcast `npdu` on this B/IP network: a foreign device sends it to
@@ -141,14 +131,14 @@ impl NodeHandle {
         if self.refuses_local_broadcast(to) {
             return self.with_sending(|_, _| Err(self.refuse_local_broadcast()));
         }
-        self.send_now(|_| Ok((OutgoingDatagram::whole(&buf), to)))
+        self.send_now(|_: &Link| Ok((OutgoingDatagram::whole(&buf), to)))
             .await
     }
 
     /// Send the datagram `decide` makes of the link (see [`SendNow`]).
     pub(super) fn send_now<'a, D>(&'a self, decide: D) -> SendNow<'a, D>
     where
-        D: Fn(&Link) -> Result<(OutgoingDatagram<'a>, SocketAddrV4), Error> + Send + Unpin + 'a,
+        D: Decide<'a> + Send + Unpin + 'a,
     {
         SendNow {
             node: self,
@@ -199,6 +189,64 @@ impl NodeHandle {
     }
 }
 
+/// What a send makes of the link: the datagram and where it goes.
+pub(super) trait Decide<'a> {
+    /// The datagram and its destination, or why nothing is sent.
+    fn decide(&self, link: &Link) -> Result<(OutgoingDatagram<'a>, SocketAddrV4), Error>;
+}
+
+impl<'a, F> Decide<'a> for F
+where
+    F: Fn(&Link) -> Result<(OutgoingDatagram<'a>, SocketAddrV4), Error>,
+{
+    fn decide(&self, link: &Link) -> Result<(OutgoingDatagram<'a>, SocketAddrV4), Error> {
+        self(link)
+    }
+}
+
+/// A unicast send's decision: a named type, not a closure, so the send's
+/// future ([`UnicastSend`]) can be a type of this crate. The transport's
+/// `async fn send_unicast` is a closure the compiler builds again in each
+/// crate that polls it. While it held the whole send, two such copies in
+/// one program (the second from a held Audit forward started by the
+/// server's operation pass) gave [`OutgoingDatagram::split`] two callers,
+/// and the optimizer stopped inlining it into either: about 44
+/// instructions a request in the counting harness's B/IP round trips
+/// (#3088). Now each copy only polls [`UnicastSend`], whose `poll` is built
+/// once, here, with the decision inlined into it.
+pub(super) struct Unicast<'a> {
+    node: &'a NodeHandle,
+    npdu: &'a [u8],
+    mac: &'a [u8],
+}
+
+impl<'a> Decide<'a> for Unicast<'a> {
+    fn decide(&self, link: &Link) -> Result<(OutgoingDatagram<'a>, SocketAddrV4), Error> {
+        let (npdu, mac) = (self.npdu, self.mac);
+        let dest = codec::address_from_slice(mac).map_err(bvll_error)?;
+        let outgoing = link
+            .unicast(dest, npdu)
+            .map_err(|refusal| self.node.refuse_send(refusal, npdu.len()))?;
+        // An Original-Unicast-NPDU is a four-octet header and `npdu`.
+        let datagram = OutgoingDatagram::split(&outgoing.message, npdu)
+            .ok_or_else(|| Error::encode("a unicast BVLL message is not a header and its NPDU"))?;
+        Ok((datagram, outgoing.to))
+    }
+}
+
+/// A unicast send: [`SendNow`] with the [`Unicast`] decision, under a
+/// non-generic type of this crate, so its `poll` is built once, here, however
+/// many crates poll the transport's send (#3088).
+pub(super) struct UnicastSend<'a>(SendNow<'a, Unicast<'a>>);
+
+impl Future for UnicastSend<'_> {
+    type Output = Result<(), Error>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Pin::new(&mut self.get_mut().0).poll(cx)
+    }
+}
+
 /// A send of the datagram `decide` makes of the link. Its first poll, once
 /// the task's cooperative budget allows it, as any socket send spends it,
 /// decides, reports the datagram to the tap and tries it once, all under
@@ -216,7 +264,7 @@ type BlockedSend<'a> = Pin<Box<dyn Future<Output = Result<(), Error>> + Send + '
 
 impl<'a, D> Future for SendNow<'a, D>
 where
-    D: Fn(&Link) -> Result<(OutgoingDatagram<'a>, SocketAddrV4), Error> + Unpin,
+    D: Decide<'a> + Unpin,
 {
     type Output = Result<(), Error>;
 
@@ -228,7 +276,7 @@ where
         let coop = std::task::ready!(tokio::task::coop::poll_proceed(cx));
         let decide = &this.decide;
         let tried = this.node.with_sending(|link, socket| {
-            let (datagram, to) = decide(link)?;
+            let (datagram, to) = decide.decide(link)?;
             Ok(first_try(socket, datagram, to))
         });
         match tried {

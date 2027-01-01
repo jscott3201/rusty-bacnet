@@ -25,6 +25,7 @@ mod port_retry;
 use port_retry::{bind_eventually, rerun_on_lost_port};
 
 use bacnet_client::client::{BACnetClient, ClientConfig};
+use bacnet_test_support::bounded_for;
 use bacnet_transport::bip6::{Bip6ForeignDeviceConfig, Bip6Transport};
 use std::net::{Ipv6Addr, SocketAddrV6};
 use support::{DEADLINE, GROUP, fixture, udp};
@@ -34,12 +35,6 @@ const NODE: [u8; 3] = [0x12, 0x34, 0x56];
 const PEER: [u8; 3] = [0x40, 0x87, 0x09];
 const QUERY: &[u8] = &[1, 0x80, 0x12];
 type Client = BACnetClient<Bip6Transport>;
-
-async fn bounded<T>(f: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(DEADLINE, f)
-        .await
-        .expect("isolated IPv6 fixture made no progress")
-}
 
 fn frame(function: u8, payload: &[u8]) -> Vec<u8> {
     let mut bytes = vec![0x82, function];
@@ -54,9 +49,12 @@ fn number(n: u16, flag: u8) -> Vec<u8> {
 }
 
 async fn start(transport: Bip6Transport) -> (Client, SocketAddrV6) {
-    let client = bounded(BACnetClient::start(ClientConfig::default(), transport))
-        .await
-        .unwrap();
+    let client = bounded_for(
+        DEADLINE,
+        BACnetClient::start(ClientConfig::default(), transport),
+    )
+    .await
+    .unwrap();
     let address = client.transport().local_address().unwrap();
     (
         client,
@@ -70,9 +68,12 @@ async fn send(peer: &UdpSocket, target: SocketAddrV6, group: bool, npdu: &[u8]) 
         payload.extend_from_slice(&NODE);
     }
     payload.extend_from_slice(npdu);
-    bounded(peer.send_to(&frame(if group { 2 } else { 1 }, &payload), target))
-        .await
-        .unwrap();
+    bounded_for(
+        DEADLINE,
+        peer.send_to(&frame(if group { 2 } else { 1 }, &payload), target),
+    )
+    .await
+    .unwrap();
 }
 
 async fn local_number(socket: &UdpSocket) -> wire::Frame {
@@ -91,7 +92,7 @@ async fn expect_number(
     foreign: bool,
     expected: u16,
 ) {
-    let packet = bounded(next).await;
+    let packet = bounded_for(DEADLINE, next).await;
     eprintln!("number wire={packet:?}");
     let expected_npdu = number(expected, 0);
     let mut expected_wire = vec![0x82, if foreign { 0x0c } else { 2 }, 0, 13];
@@ -164,7 +165,7 @@ async fn normal_client_network_number_wire() {
         expect_number(observer.number(), local, observation_index, false, 84).await;
         let mut wrong_vmac_query = vec![0x12, 0x34, 0x57];
         wrong_vmac_query.extend_from_slice(QUERY);
-        bounded(peer.send_to(&frame(1, &wrong_vmac_query), local))
+        bounded_for(DEADLINE, peer.send_to(&frame(1, &wrong_vmac_query), local))
             .await
             .unwrap();
         receive_fence(&peer, local).await;
@@ -207,7 +208,7 @@ fn invalid_queries() -> Vec<Vec<u8>> {
 }
 
 async fn stop_and_reuse(client: &mut Client, local: SocketAddrV6) -> std::io::Result<()> {
-    bounded(client.stop()).await.unwrap();
+    bounded_for(DEADLINE, client.stop()).await.unwrap();
     // No reuse option: graceful stop must release the owned socket before Drop.
     std::net::UdpSocket::bind(local).map(drop)
 }
@@ -225,8 +226,10 @@ async fn receive_fence(peer: &UdpSocket, local: SocketAddrV6) {
     // Assuming ordered delivery on this controlled same-path UDP fixture, the
     // ACK shows receive-loop progress, not successful queue admission or Number
     // worker completion. The later exact-number response is the state oracle.
-    bounded(peer.send_to(&frame(6, &[]), local)).await.unwrap();
-    let ack = bounded(wire::receive(peer)).await.unwrap();
+    bounded_for(DEADLINE, peer.send_to(&frame(6, &[]), local))
+        .await
+        .unwrap();
+    let ack = bounded_for(DEADLINE, wire::receive(peer)).await.unwrap();
     assert_eq!(ack.bytes, [0x82, 7, 0, 10, 0x12, 0x34, 0x56, 0x40, 0x87, 9]);
 }
 
@@ -234,7 +237,7 @@ async fn forward(bbmd: &UdpSocket, target: SocketAddrV6, npdu: &[u8]) {
     let mut payload = target.ip().octets().to_vec();
     payload.extend_from_slice(&bbmd.local_addr().unwrap().port().to_be_bytes());
     payload.extend_from_slice(npdu);
-    bounded(bbmd.send_to(&frame(8, &payload), target))
+    bounded_for(DEADLINE, bbmd.send_to(&frame(8, &payload), target))
         .await
         .unwrap();
 }
@@ -251,7 +254,7 @@ async fn foreign_client_network_number_wire() {
             ttl: 60,
         });
         let (mut client, local) = start(transport).await;
-        let registration = bounded(wire::receive(&bbmd)).await.unwrap();
+        let registration = bounded_for(DEADLINE, wire::receive(&bbmd)).await.unwrap();
         assert_eq!(registration.bytes, [0x82, 9, 0, 9, 0x12, 0x34, 0x56, 0, 60]);
         assert_eq!(registration.source, local);
         send(&bbmd, local, false, QUERY).await; // No configured client number authority.
@@ -272,7 +275,7 @@ async fn foreign_client_network_number_wire() {
         let mut unusable = Ipv6Addr::LOCALHOST.octets().to_vec();
         unusable.extend_from_slice(&bbmd.local_addr().unwrap().port().to_be_bytes());
         unusable.extend_from_slice(&number(200, 1));
-        bounded(bbmd.send_to(&frame(8, &unusable), local))
+        bounded_for(DEADLINE, bbmd.send_to(&frame(8, &unusable), local))
             .await
             .unwrap();
         send(&bbmd, local, false, QUERY).await;
@@ -281,10 +284,12 @@ async fn foreign_client_network_number_wire() {
         forward(&impostor, local, &number(200, 1)).await;
         // A transport-level response from this same sender fences receive progress
         // without claiming the untrusted Forwarded-NPDU was admitted to the owner.
-        bounded(impostor.send_to(&frame(6, &[]), local))
+        bounded_for(DEADLINE, impostor.send_to(&frame(6, &[]), local))
             .await
             .unwrap();
-        let ack = bounded(wire::receive(&impostor)).await.unwrap();
+        let ack = bounded_for(DEADLINE, wire::receive(&impostor))
+            .await
+            .unwrap();
         assert_eq!(ack.bytes, [0x82, 7, 0, 10, 0x12, 0x34, 0x56, 0x40, 0x87, 9]);
         send(&bbmd, local, false, QUERY).await;
         expect_number(local_number(&bbmd), local, index, true, 79).await;

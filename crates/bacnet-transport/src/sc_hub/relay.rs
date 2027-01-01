@@ -104,23 +104,6 @@ pub(super) fn encode_hub_relay_frame(
     Some(relay)
 }
 
-pub(super) fn hub_relay_recipient_vmacs(
-    target: HubRelayTarget,
-    sender_vmac: Vmac,
-    connected_vmacs: impl IntoIterator<Item = Vmac>,
-) -> Vec<Vmac> {
-    match target {
-        HubRelayTarget::Unicast(destination) => connected_vmacs
-            .into_iter()
-            .filter(|vmac| *vmac == destination)
-            .collect(),
-        HubRelayTarget::Broadcast => connected_vmacs
-            .into_iter()
-            .filter(|vmac| *vmac != sender_vmac)
-            .collect(),
-    }
-}
-
 pub(super) async fn relay_result(
     wire: &[u8],
     msg: &ScMessage,
@@ -314,7 +297,7 @@ pub(super) async fn relay_result(
         super::relay_send::send(
             &target,
             clients,
-            Message::Binary(relay_buf.to_vec().into()),
+            Message::Binary(relay_buf.freeze()),
             &super::relay_send::SocketIo,
         ),
     )

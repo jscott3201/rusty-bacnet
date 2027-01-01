@@ -49,6 +49,7 @@ mod malformed_diag;
 mod opaque_relay;
 mod outcomes;
 mod peer_warnings;
+mod port_records;
 mod proprietary_transit;
 mod relay;
 mod relay_send;
@@ -83,7 +84,7 @@ use helpers::*;
 use relay::build_hub_relay_message;
 use relay::{
     HubRelayReject, HubRelayTarget, ResultRelayDisposition, encode_hub_relay_frame,
-    hub_relay_recipient_vmacs, hub_relay_target, relay_result,
+    hub_relay_target, relay_result,
 };
 
 use crate::sc_frame::{ScFunction, ScMessage, Vmac, decode_sc_message, encode_sc_message};
@@ -327,6 +328,7 @@ impl ScHub {
         debug!("BACnet/SC hub listening on {local_addr}");
 
         let clients: Clients = Arc::new(client::ClientRegistry::new(control_rate, certificates));
+        clients.port.holds_up_to(admission_limits.max_clients);
         let active = Arc::new(AtomicUsize::new(0));
 
         let tasks = tasks::Tasks::new();
@@ -334,7 +336,7 @@ impl ScHub {
         let tasks = tasks.with_graceful_timeouts(graceful_timeouts);
         let mut tasks = tasks.with_probe_policy(probe_policy);
         tasks.timing.relay_send_budget = relay_send_budget;
-        let task = tokio::spawn(connection::accept_loop_with_counter(
+        let accepting = connection::accept_loop_with_counter(
             HubListener {
                 listener,
                 tls_acceptor,
@@ -345,7 +347,14 @@ impl ScHub {
             active.clone(),
             tasks.clone(),
             admission.clone(),
-        ));
+        );
+        // A port's hub function row reads enabled from here until the
+        // accept loop ends, however it ends.
+        let running = clients.port.running();
+        let task = tokio::spawn(async move {
+            let _running = running;
+            accepting.await;
+        });
 
         Ok(Self {
             hub_vmac,
@@ -582,6 +591,10 @@ mod heartbeat_validation_tests;
 #[cfg(test)]
 mod peer_uuid_tests;
 #[cfg(test)]
+mod port_records_fault_tests;
+#[cfg(test)]
+mod port_records_live_tests;
+#[cfg(test)]
 mod response_silence_lifecycle_tests;
 #[cfg(test)]
 mod response_silence_tests;
@@ -659,6 +672,9 @@ mod outcome_tests;
 
 #[cfg(test)]
 mod relay_budget_tests;
+
+#[cfg(test)]
+mod relay_recipient_tests;
 
 #[cfg(test)]
 mod peer_close_tests;

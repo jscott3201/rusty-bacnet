@@ -84,6 +84,8 @@ pub(crate) enum Scripted {
     Reversed,
     /// The answer leaves this object out.
     Without(ObjectIdentifier),
+    /// Each object's result leaves this property out.
+    Lacks(PropertyIdentifier),
     /// The first and the last object's results change places.
     EndsSwapped,
     /// A result for this object, which nobody asked for, comes first.
@@ -189,6 +191,9 @@ fn scripted(script: Scripted, rest: &[u8]) -> Option<Vec<u8>> {
             list_of_results: spec
                 .list_of_property_references
                 .into_iter()
+                .filter(|reference| {
+                    !matches!(script, Scripted::Lacks(gone) if gone == reference.property_identifier)
+                })
                 .map(|reference| {
                     let property = reference.property_identifier;
                     let object = spec.object_identifier;
@@ -233,7 +238,7 @@ fn scripted(script: Scripted, rest: &[u8]) -> Option<Vec<u8>> {
             };
             results.insert(0, unasked);
         }
-        Scripted::Without(_) => {}
+        Scripted::Without(_) | Scripted::Lacks(_) => {}
     }
     let mut out = bytes::BytesMut::new();
     let ack = ReadPropertyMultipleACK {
@@ -399,8 +404,9 @@ pub(crate) async fn serve_logged(
         .await
         .unwrap();
     let config = ClientConfig {
-        apdu_timeout_ms: 1_000,
-        apdu_retries: 0,
+        requests: bacnet_types::request_settings::RequestSettings::new()
+            .with_apdu_timeout(std::time::Duration::from_secs(1))
+            .with_apdu_retries(0),
         ..ClientConfig::default()
     };
     let (link, log) = link(client_port, faults);
@@ -459,7 +465,7 @@ pub(crate) async fn stop(
     let Some(low) = client.into_low_level() else {
         panic!("the test holds the only client");
     };
-    let Ok(mut low) = Arc::try_unwrap(low) else {
+    let Ok(low) = Arc::try_unwrap(low) else {
         panic!("the client holds the only low-level client");
     };
     low.stop().await.unwrap();
@@ -555,5 +561,19 @@ impl BACnetObject for Answering {
             .cloned()
             .collect();
         Cow::Owned(kept)
+    }
+
+    fn check_claim(
+        &self,
+        claimed: bacnet_types::protocol_revision::ProtocolRevision,
+    ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
+        self.object.check_claim(claimed)
+    }
+    fn tell_claim(
+        &mut self,
+        claimed: bacnet_types::protocol_revision::ProtocolRevision,
+        token: &bacnet_objects::traits::ClaimToken,
+    ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
+        self.object.tell_claim(claimed, token)
     }
 }

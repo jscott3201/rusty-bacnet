@@ -132,7 +132,7 @@ impl PyFrame {
         }
     }
 
-    /// The link's `transport=` token (see [`link_token`]).
+    /// The link's token (see [`link_token`]).
     #[getter]
     fn link(&self) -> &'static str {
         link_token(self.frame.link)
@@ -178,13 +178,17 @@ impl PyFrame {
     }
 }
 
-/// A MAC in lowercase colon hex, as SC addresses are written.
-fn hex_address(mac: &[u8]) -> String {
-    bacnet_ops::octets::hex_sep(mac, ":")
+/// A MAC in lowercase colon hex, as SC addresses are written: the
+/// Python API's form for a MAC of any length on a link with no form of its
+/// own.
+pub(crate) fn hex_address(mac: &[u8]) -> String {
+    bacnet_types::hex::Hex::lower(mac)
+        .separated(':')
+        .to_string()
 }
 
-/// `link` as the `transport=` argument of `BACnetClient`, `BACnetServer`
-/// and the endpoints spells it: `"bip"`, `"ipv6"`, `"sc"` or `"mstp"`. A
+/// `link` as its constructor is called on `BACnetClient`, `BACnetServer` and
+/// `BACnetNode`, and as a node's status gives it: `"bip"`, `"ipv6"`, `"sc"` or `"mstp"`. A
 /// link no Python owner runs (Ethernet, the in-process loopback, or one
 /// added later) is `"other"`.
 pub(crate) fn link_token(link: DataLink) -> &'static str {

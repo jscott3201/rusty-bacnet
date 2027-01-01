@@ -75,13 +75,26 @@ impl BACnetObject for Boundary {
         }
         Cow::Owned(rows)
     }
+    fn check_claim(
+        &self,
+        claimed: bacnet_types::protocol_revision::ProtocolRevision,
+    ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
+        self.inner.check_claim(claimed)
+    }
+    fn tell_claim(
+        &mut self,
+        claimed: bacnet_types::protocol_revision::ProtocolRevision,
+        token: &bacnet_objects::traits::ClaimToken,
+    ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
+        self.inner.tell_claim(claimed, token)
+    }
     fn timed(&mut self) -> Option<&mut dyn bacnet_objects::traits::Timed> {
         self.inner.timed()
     }
     fn local_input(&mut self) -> Option<&mut dyn bacnet_objects::traits::LocalInput> {
         self.inner.local_input()
     }
-    fn access_events(&mut self) -> Option<&mut dyn bacnet_objects::traits::AccessEvents> {
+    fn access_events(&mut self) -> Option<&mut dyn bacnet_objects::host::AccessEvents> {
         if self.supports {
             self.inner.access_events()
         } else {

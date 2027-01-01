@@ -3,9 +3,18 @@ use super::source_audit::Refused;
 use super::*;
 use crate::tsm::{CoordinatedRegistrationError, TransactionRegistration};
 use bacnet_encoding::apdu::MINIMUM_MESSAGE_SIZE;
+use std::pin::Pin;
 
 #[path = "request_wait.rs"]
 mod wait;
+
+#[path = "request_size.rs"]
+mod size;
+
+/// The octets an unsegmented confirmed request's APDU puts before its
+/// service data: its type and flags, the sizes it accepts, its invoke ID
+/// and its service choice.
+const UNSEGMENTED_REQUEST_HEADER: usize = 4;
 
 /// Which term of Clause 5.2.1.2's minimum bound the transmittable length down.
 ///
@@ -194,6 +203,36 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// out, cuts off fails with [`Error::RequestCutOff`]: `sent: false`
     /// while it waited for its turn, `sent: true` once it was open.
     ///
+    /// # Dropping the future
+    ///
+    /// A request whose future is dropped once it is open is given up: an
+    /// answer that still comes is not taken, and the request's invoke ID
+    /// stays taken for one APDU timeout ([`Self::apdu_timeout`]) from the
+    /// drop, or until its node's link has stopped, since a link such as
+    /// MS/TP may still hold its frame (#3037). A request dropped before its
+    /// frame went out, such as one waiting for room in a full egress queue,
+    /// holds its ID the same way. A request that ends by itself (its
+    /// answer, its own timeout, a failed send) gives the ID back when it
+    /// ends.
+    ///
+    /// The pool those IDs come from is the client's, not one per device:
+    /// 256 IDs for a client with a link of its own, and for a seated one
+    /// its role's share of the node's pool (all 256 when it is the node's
+    /// only role, 192 beside a server). So an ID held for one device is
+    /// held for all of them. A caller that drops requests faster than about
+    /// (that pool less the requests in flight) per APDU timeout uses the
+    /// pool up, and its next request fails at once with
+    /// [`Error::LimitReached`]: at the default 6 s, from about 30 to 40
+    /// drops a second. A caller timeout of 1 s around requests to devices
+    /// that don't answer, at 37 or more at once, gets there, since each ID
+    /// is then out for 7 s. A request left to its own timeout keeps its ID
+    /// longer still, through its retries, but a timeout of the caller's
+    /// own never frees it sooner than one APDU timeout after the drop: to
+    /// get more requests through, set the APDU timeout and retries
+    /// ([`ClientConfig::requests`](crate::client::ClientConfig::requests))
+    /// to what the devices need, rather than a shorter timeout around each
+    /// call. Holding IDs per device instead is #3051.
+    ///
     /// [`BACnetAddress`]: bacnet_types::constructed::BACnetAddress
     pub async fn confirmed_request(
         &self,
@@ -252,7 +291,21 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         // peer's limits still come from the device-table row of the target
         // as named.
         let named = target;
-        let (target, routed_forwarded_npci_len) = self.send_target(named)?;
+        let (target, routed_forwarded_npci_len) = match self.send_target(named) {
+            Ok(target) => target,
+            Err(refused) => {
+                // A client that records its requests (#3149) starts over
+                // under a watch, which then sees this refusal.
+                let watched = self.watch_from_here(named, service_choice, service_data, attributes);
+                return match watched {
+                    Some(watched) => {
+                        drop(refused);
+                        watched.await
+                    }
+                    None => Err(refused),
+                };
+            }
+        };
         // Pace before the path lease, so the wait holds up no other request
         // through the same router. The guard lives until this request
         // returns, by any path or by being dropped, and then starts the
@@ -263,12 +316,25 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         // waits for nothing, and neither here does one whose node audits
         // its requests: the node takes the turn once it admits the request
         // (#2652).
-        let _pace = if self.pacer.paces_in_request_path() {
-            let key = pacing::PaceKey::of(target);
-            match self.pacer.wait(key, &self.routing_query.ended).await {
-                Some(pace) => pace,
-                // Still waiting for its turn: nothing has gone out.
-                None => return Err(cut_off(false)),
+        //
+        // A client that records its requests (#3149) stops at the same test,
+        // the one test of the two that every request makes: there the
+        // request starts over under a watch, and comes back here with the
+        // watch in place.
+        let _pace = if self.pacer.stops_at_entry() {
+            let watched = self.watch_from_here(named, service_choice, service_data, attributes);
+            if let Some(watched) = watched {
+                return watched.await;
+            }
+            if self.pacer.paces_in_request_path() {
+                let key = pacing::PaceKey::of(target);
+                match self.pacer.wait(key, &self.routing_query.ended).await {
+                    Some(pace) => pace,
+                    // Still waiting for its turn: nothing has gone out.
+                    None => return Err(super::receive_end::turn_cut_off(&self.tsm)),
+                }
+            } else {
+                pacing::PaceGuard::unpaced()
             }
         } else {
             pacing::PaceGuard::unpaced()
@@ -292,7 +358,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             .as_ref()
             .zip(routed_forwarded_npci_len)
             .map(|(lease, npci_len)| lease.open(&tsm_mac, npci_len));
-        let unsegmented_apdu_size = 4 + service_data.len();
+        let unsegmented_apdu_size = UNSEGMENTED_REQUEST_HEADER + service_data.len();
         let RequestSize {
             remote_max_apdu,
             remote_max_segments,
@@ -325,7 +391,8 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             false,
         );
         // A refusal is a closed seat, the node's DeviceCommunicationControl,
-        // or a request the node audits (#2617).
+        // a request the node audits (#2617), or a request whose record is
+        // being made (#3149), which registers there.
         let (invoke_id, registration) = match registered {
             Ok(registered) => registered,
             Err(refused) => match self.on_refused(refused, target, service_choice, false)? {
@@ -421,7 +488,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             self.note_answer(sized_by, &response);
         }
         if let Some(lease) = path_lease.as_ref() {
-            self.settle_routed(lease, (&tsm_mac, invoke_id, &owner), &mut response);
+            self.settle_routed(lease, (&tsm_mac, invoke_id, &owner), false, &mut response);
         }
         guard.mark_completed();
         response.and_then(Self::confirmed_response_result)
@@ -593,6 +660,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             .lock()
             .cancel_transaction_for_owner(tsm_mac, invoke_id, owner);
         self.enqueue_transaction_cleanup(tsm_mac, invoke_id, owner, false, None);
+        if self.outcomes.is_some() {
+            outcome::unsent();
+        }
     }
 
     /// An answer from the device ([`answered_by_peer`]) starts the age of
@@ -657,15 +727,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 dest_mac,
                 ..
             } if router_mac == station::VIA_LOCAL_BROADCAST => {
-                self.network
-                    .send_apdu_routed_via_local_broadcast_with_data_attributes(
-                        apdu,
-                        dest_network,
-                        dest_mac,
-                        true,
-                        priority,
-                        attributes,
-                    )
+                self.broadcast_confirmed_apdu(dest_network, dest_mac, apdu, attributes)
                     .await
             }
             ConfirmedTarget::Routed {
@@ -684,6 +746,35 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     .await
             }
         }
+    }
+
+    /// The arm of [`Self::send_confirmed_target_apdu`] for the form that
+    /// names no router, whose frame is noted while it is sent
+    /// ([`RoutedPathLimits::sending_other`]). Boxed and out of line: the
+    /// note's guard, held in that future, costs each request sent the other
+    /// two ways 6 instructions, though its size doesn't change (#3244).
+    #[cold]
+    #[inline(never)]
+    fn broadcast_confirmed_apdu<'a>(
+        &'a self,
+        dest_network: u16,
+        dest_mac: &'a [u8],
+        apdu: &'a [u8],
+        attributes: &'a [bacnet_transport::port::DataAttribute],
+    ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
+        Box::pin(async move {
+            let _noted = self.routed_path_limits.sending_other(None, dest_network);
+            self.network
+                .send_apdu_routed_via_local_broadcast_with_data_attributes(
+                    apdu,
+                    dest_network,
+                    dest_mac,
+                    true,
+                    NetworkPriority::Normal,
+                    attributes,
+                )
+                .await
+        })
     }
 
     pub(super) fn target_transport_max_apdu_length(&self, target: ConfirmedTarget<'_>) -> u16 {
@@ -708,16 +799,49 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// device a router relays back from this network. Only one frame goes
     /// ahead of the Who-Is, and a question that fails to send holds nothing
     /// back. The seat is checked again after it: the node may have stopped,
-    /// or restricted initiation, while the question went out (#2617).
-    pub(super) async fn ask_before(
+    /// or restricted initiation, while the question went out (#2617). A
+    /// client whose options leave the asking to the application, or give the
+    /// number, asks nothing here ([`NetworkNumberSource`], #3157). Then a
+    /// Who-Is for one instance is noted in the discovery table, before its
+    /// answer can come (#2833). Every form an unconfirmed request is sent in
+    /// comes through here right before its send.
+    ///
+    /// Not an async fn: that would hold `service_data` twice across the
+    /// question, 32 bytes more in the future of every caller, and the CLI
+    /// bounds its commands' futures (#2656).
+    pub(super) fn ask_before(
         &self,
         service_choice: UnconfirmedServiceChoice,
-    ) -> Result<(), Error> {
-        if service_choice == UnconfirmedServiceChoice::WHO_IS {
-            self.device_table.asking.first_need(&self.network).await;
-            self.seat_open()?;
+        service_data: &[u8],
+    ) -> impl Future<Output = Result<(), Error>> + use<'_, T> {
+        let who_is = service_choice == UnconfirmedServiceChoice::WHO_IS;
+        let alone = who_is
+            .then(|| discovery::instance_alone(service_data))
+            .flatten();
+        async move {
+            if who_is {
+                self.ask_first_need().await;
+                self.seat_open()?;
+                if let Some(instance) = alone {
+                    self.device_table.lock().asked_for(instance);
+                }
+            }
+            Ok(())
         }
-        Ok(())
+    }
+
+    /// Ask this network's number if the client asks by itself and nothing
+    /// has asked yet, in the calling task: a question this call sent makes
+    /// its record here, so the account of the request it goes ahead of is
+    /// charged for it (#3157). A call that waited for another's question
+    /// makes none.
+    pub(super) async fn ask_first_need(&self) {
+        let asked = self.device_table.asking.first_need(&self.network).await;
+        if self.outcomes.is_some()
+            && let Some(sent) = asked
+        {
+            self.number_question_ended(outcome::SentTo::LocalBroadcast, &sent);
+        }
     }
 
     /// Send an unconfirmed request to the station `to`, once, with no answer
@@ -761,10 +885,16 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         let mut buf = BytesMut::with_capacity(2 + service_data.len());
         encode_apdu(&mut buf, &pdu)?;
 
-        self.ask_before(service_choice).await?;
-        self.network
+        self.ask_before(service_choice, service_data).await?;
+        let sent = self
+            .network
             .send_apdu(&buf, destination_mac, false, NetworkPriority::Normal)
-            .await
+            .await;
+        if self.outcomes.is_some() {
+            let to = outcome::SentTo::Local(destination_mac);
+            self.unconfirmed_ended(to, service_choice, service_data.len(), &sent);
+        }
+        sent
     }
 
     /// Broadcast an unconfirmed request on the local network.
@@ -782,10 +912,16 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         let mut buf = BytesMut::with_capacity(2 + service_data.len());
         encode_apdu(&mut buf, &pdu)?;
 
-        self.ask_before(service_choice).await?;
-        self.network
+        self.ask_before(service_choice, service_data).await?;
+        let sent = self
+            .network
             .broadcast_apdu(&buf, false, NetworkPriority::Normal)
-            .await
+            .await;
+        if self.outcomes.is_some() {
+            let to = outcome::SentTo::LocalBroadcast;
+            self.unconfirmed_ended(to, service_choice, service_data.len(), &sent);
+        }
+        sent
     }
 
     /// Broadcast an unconfirmed request globally (DNET=0xFFFF).
@@ -803,10 +939,16 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         let mut buf = BytesMut::with_capacity(2 + service_data.len());
         encode_apdu(&mut buf, &pdu)?;
 
-        self.ask_before(service_choice).await?;
-        self.network
+        self.ask_before(service_choice, service_data).await?;
+        let sent = self
+            .network
             .broadcast_global_apdu(&buf, false, NetworkPriority::Normal)
-            .await
+            .await;
+        if self.outcomes.is_some() {
+            let to = outcome::SentTo::GlobalBroadcast;
+            self.unconfirmed_ended(to, service_choice, service_data.len(), &sent);
+        }
+        sent
     }
 
     /// Broadcast an unconfirmed request to a specific remote network.
@@ -832,17 +974,26 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         // Network 0 and 65535 are refused below, before anything goes: a
         // refused Who-Is asks nothing.
         if matches!(dest_network, 1..=0xFFFE) {
-            self.ask_before(service_choice).await?;
+            self.ask_before(service_choice, service_data).await?;
         }
-        if self.network.local_network_number().get() == Some(dest_network) {
-            return self
+        let (to, sent) = if self.network.local_network_number().get() == Some(dest_network) {
+            let sent = self
                 .network
                 .broadcast_apdu(&buf, false, NetworkPriority::Normal)
                 .await;
+            (outcome::SentTo::LocalBroadcast, sent)
+        } else {
+            let _noted = self.routed_path_limits.sending_other(None, dest_network);
+            let sent = self
+                .network
+                .broadcast_to_network(&buf, dest_network, false, NetworkPriority::Normal)
+                .await;
+            (outcome::SentTo::NetworkBroadcast(dest_network), sent)
+        };
+        if self.outcomes.is_some() {
+            self.unconfirmed_ended(to, service_choice, service_data.len(), &sent);
         }
-        self.network
-            .broadcast_to_network(&buf, dest_network, false, NetworkPriority::Normal)
-            .await
+        sent
     }
 }
 

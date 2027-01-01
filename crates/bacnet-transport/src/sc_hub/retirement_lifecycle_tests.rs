@@ -26,7 +26,7 @@ async fn replacement_interrupts_accept_ack_and_source_relay_preserving_new_ident
         .await;
         if phase == 0 {
             old.ws.send(request([0x42; 6], [0x42; 16])).await.unwrap();
-            until(|| old.deadline.is_committed()).await;
+            until!(|| old.deadline.is_committed()).await;
         } else {
             old.ws
                 .send(if phase == 1 {
@@ -36,7 +36,7 @@ async fn replacement_interrupts_accept_ack_and_source_relay_preserving_new_ident
                 })
                 .await
                 .unwrap();
-            until(|| old.deadline.received.load(Ordering::Acquire) == 2).await;
+            until!(|| old.deadline.received.load(Ordering::Acquire) == 2).await;
         }
         finish_replacement(&mut hub, &tls, &mut old, held).await;
     }
@@ -51,10 +51,10 @@ async fn finish_replacement(
     let mut replacement = ControlledPeer::open(tls, hub).await;
     // Same VMAC and UUID makes cleanup's sink-identity check essential.
     replacement.connect(0x42).await;
-    until(|| old.deadline.close_started.load(Ordering::Acquire)).await;
+    until!(|| old.deadline.close_started.load(Ordering::Acquire)).await;
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(6)).await;
-    until(|| hub.active.load(Ordering::Acquire) == 2).await; // replacement + target
+    until!(|| hub.active.load(Ordering::Acquire) == 2).await; // replacement + target
     let map = hub.clients.lock().await;
     let current = map.get(&[0x42; 6]).unwrap();
     assert!(Arc::ptr_eq(&current.sink, &replacement.sink));
@@ -80,7 +80,7 @@ async fn retirement_releases_multiple_target_waiters_without_retiring_sources() 
         let mut source = ControlledPeer::open(&tls, &hub).await;
         source.connect(id).await;
         source.ws.send(unicast_wire([0x43; 6])).await.unwrap();
-        until(|| source.deadline.received.load(Ordering::Acquire) == 2).await;
+        until!(|| source.deadline.received.load(Ordering::Acquire) == 2).await;
         sources.push(source);
     }
     let attempt = heartbeat::Attempt {
@@ -104,7 +104,7 @@ async fn retirement_releases_multiple_target_waiters_without_retiring_sources() 
     }
     assert_eq!(hub.clients.lock().await.len(), 2);
     drop(held);
-    until(|| hub.active.load(Ordering::Acquire) == 2).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 2).await;
     hub.hub.stop().await;
 }
 

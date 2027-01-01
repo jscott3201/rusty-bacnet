@@ -11,8 +11,9 @@ pub(super) fn enumerate() -> io::Result<Vec<Candidate>> {
         .into_iter()
         .filter_map(|entry| match (entry.address, entry.index) {
             // An entry without an interface name has no interface to own it.
-            (Address::V6(address), Some(index)) => Some(Candidate {
-                link: SelectedLink { address, index },
+            (Address::V6 { ip, prefix_length }, Some(index)) => Some(Candidate {
+                link: SelectedLink { address: ip, index },
+                prefix_length,
                 up: entry.flags.up,
                 multicast: entry.flags.multicast,
                 loopback: entry.flags.loopback,

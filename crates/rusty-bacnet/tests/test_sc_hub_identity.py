@@ -42,9 +42,9 @@ class HubIdentityTests(unittest.TestCase):
         stub = Path(rusty_bacnet.__file__).with_name("__init__.pyi")
         tree = ast.parse(stub.read_text())
         cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "ScHub")
-        init = next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == "__init__")
+        init = next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == "__new__")
         self.assertEqual([arg.arg for arg in init.args.args],
-                         ["self", "listen", "cert", "key", "vmac", "ca_cert"])
+                         ["cls", "listen", "cert", "key", "vmac", "ca_cert"])
         kwonly = ["device_uuid", "max_clients", "max_handshakes", "max_handshakes_per_source",
                   "admission_policy",
                   "graceful_disconnect_ack_ms", "graceful_ws_close_ms", "graceful_overall_ms",

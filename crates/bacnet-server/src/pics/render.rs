@@ -133,6 +133,8 @@ impl Pics {
         out.push('\n');
 
         out.push_str(&super::sc_tls::text(&self.sc_tls));
+        out.push_str(&super::sc_port::text(&self.sc_ports));
+        out.push_str(&super::ip_port::text(&self.ip_ports));
 
         out.push_str("--- Network Layer Options ---\n");
         out.push_str(&format!(
@@ -246,6 +248,8 @@ impl Pics {
         out.push('\n');
 
         out.push_str(&super::sc_tls::markdown(&self.sc_tls));
+        out.push_str(&super::sc_port::markdown(&self.sc_ports));
+        out.push_str(&super::ip_port::markdown(&self.ip_ports));
 
         out.push_str("## Network Layer Options\n\n");
         out.push_str("| Feature | Supported |\n");

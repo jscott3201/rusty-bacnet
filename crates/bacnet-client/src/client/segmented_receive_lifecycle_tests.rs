@@ -204,7 +204,7 @@ async fn peer_abort_ends_the_reassembly_session() {
     send_to_client(&server, &response_segment(invoke_id, 1, true, &[0x02; 8])).await;
     expect_client_abort(&mut rx, invoke_id, "a segment after the peer's Abort").await;
 
-    let (mut client, result) = timeout(Duration::from_secs(2), task)
+    let (client, result) = timeout(Duration::from_secs(2), task)
         .await
         .unwrap()
         .unwrap();
@@ -240,7 +240,7 @@ async fn error_pdu_mid_reassembly_aborts_the_transfer() {
     .await;
     expect_client_abort(&mut rx, invoke_id, "the Error PDU mid-reassembly").await;
 
-    let (mut client, result) = timeout(Duration::from_secs(2), task)
+    let (client, result) = timeout(Duration::from_secs(2), task)
         .await
         .unwrap()
         .unwrap();
@@ -272,7 +272,7 @@ async fn reject_pdu_mid_reassembly_aborts_the_transfer() {
     .await;
     expect_client_abort(&mut rx, invoke_id, "the Reject PDU mid-reassembly").await;
 
-    let (mut client, result) = timeout(Duration::from_secs(2), task)
+    let (client, result) = timeout(Duration::from_secs(2), task)
         .await
         .unwrap()
         .unwrap();
@@ -308,7 +308,7 @@ async fn echoed_client_abort_does_not_end_the_session() {
     send_to_client(&server, &response_segment(invoke_id, 1, false, &[0x02; 8])).await;
     expect_segment_ack(&mut rx, invoke_id, 1).await;
 
-    let (mut client, result) = timeout(Duration::from_secs(2), task)
+    let (client, result) = timeout(Duration::from_secs(2), task)
         .await
         .unwrap()
         .unwrap();
@@ -334,7 +334,7 @@ async fn error_and_reject_without_a_session_surface_as_themselves() {
         }),
     )
     .await;
-    let (mut client, result) = timeout(Duration::from_secs(2), task)
+    let (client, result) = timeout(Duration::from_secs(2), task)
         .await
         .unwrap()
         .unwrap();
@@ -356,7 +356,7 @@ async fn error_and_reject_without_a_session_surface_as_themselves() {
         }),
     )
     .await;
-    let (mut client, result) = timeout(Duration::from_secs(2), task)
+    let (client, result) = timeout(Duration::from_secs(2), task)
         .await
         .unwrap()
         .unwrap();
@@ -375,8 +375,9 @@ async fn error_and_reject_without_a_session_surface_as_themselves() {
 #[tokio::test(start_paused = true)]
 async fn segmented_response_stops_request_timer_and_completes() {
     let config = ClientConfig {
-        apdu_timeout_ms: 150,
-        apdu_retries: 1,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(150))
+            .with_apdu_retries(1),
         ..ClientConfig::default()
     };
     let (task, server, mut rx, invoke_id) = start_reassembly(config).await;
@@ -394,7 +395,7 @@ async fn segmented_response_stops_request_timer_and_completes() {
     send_to_client(&server, &response_segment(invoke_id, 1, false, &[0x02; 8])).await;
     expect_segment_ack(&mut rx, invoke_id, 1).await;
 
-    let (mut client, result) = timeout(Duration::from_secs(2), task)
+    let (client, result) = timeout(Duration::from_secs(2), task)
         .await
         .unwrap()
         .unwrap();
@@ -410,8 +411,9 @@ async fn segmented_response_stops_request_timer_and_completes() {
 #[tokio::test(start_paused = true)]
 async fn segment_activity_restarts_the_receive_timer() {
     let config = ClientConfig {
-        apdu_timeout_ms: 100,
-        apdu_retries: 0,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(100))
+            .with_apdu_retries(0),
         ..ClientConfig::default()
     };
     let (task, server, mut rx, invoke_id) = start_reassembly(config).await;
@@ -426,7 +428,7 @@ async fn segment_activity_restarts_the_receive_timer() {
 
     send_to_client(&server, &response_segment(invoke_id, 2, false, &[0x03; 8])).await;
     expect_segment_ack(&mut rx, invoke_id, 2).await;
-    let (mut client, result) = timeout(Duration::from_secs(2), task)
+    let (client, result) = timeout(Duration::from_secs(2), task)
         .await
         .unwrap()
         .unwrap();
@@ -442,8 +444,9 @@ async fn segment_activity_restarts_the_receive_timer() {
 #[tokio::test(start_paused = true)]
 async fn segmented_request_response_stops_its_request_timer() {
     let config = ClientConfig {
-        apdu_timeout_ms: 150,
-        apdu_retries: 0,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(150))
+            .with_apdu_retries(0),
         max_apdu_length: 50,
         proposed_window_size: 1,
         ..ClientConfig::default()
@@ -496,7 +499,7 @@ async fn segmented_request_response_stops_its_request_timer() {
 
     send_to_client(&server, &response_segment(invoke_id, 1, false, &[0x02; 8])).await;
     expect_segment_ack(&mut rx, invoke_id, 1).await;
-    let (mut client, result) = timeout(Duration::from_secs(2), task)
+    let (client, result) = timeout(Duration::from_secs(2), task)
         .await
         .unwrap()
         .unwrap();
@@ -512,8 +515,9 @@ async fn segmented_request_response_stops_its_request_timer() {
 #[tokio::test(start_paused = true)]
 async fn segmented_request_timeout_cleanup_preserves_replacement_sender() {
     let config = ClientConfig {
-        apdu_timeout_ms: 100,
-        apdu_retries: 0,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(100))
+            .with_apdu_retries(0),
         max_apdu_length: 50,
         proposed_window_size: 1,
         ..ClientConfig::default()
@@ -613,7 +617,7 @@ async fn segmented_request_timeout_cleanup_preserves_replacement_sender() {
         .unwrap();
     assert_eq!(result.as_ref(), b"replacement");
 
-    let mut client = match Arc::try_unwrap(client) {
+    let client = match Arc::try_unwrap(client) {
         Ok(client) => client,
         Err(_) => panic!("request tasks retained the client"),
     };
@@ -642,7 +646,7 @@ async fn simple_ack_mid_reassembly_aborts_the_transfer() {
     .await;
     expect_client_abort(&mut rx, invoke_id, "the SimpleAck mid-reassembly").await;
 
-    let (mut client, result) = timeout(Duration::from_secs(2), task)
+    let (client, result) = timeout(Duration::from_secs(2), task)
         .await
         .unwrap()
         .unwrap();
@@ -685,7 +689,7 @@ async fn unsegmented_complex_ack_mid_reassembly_aborts_the_transfer() {
     )
     .await;
 
-    let (mut client, result) = timeout(Duration::from_secs(2), task)
+    let (client, result) = timeout(Duration::from_secs(2), task)
         .await
         .unwrap()
         .unwrap();

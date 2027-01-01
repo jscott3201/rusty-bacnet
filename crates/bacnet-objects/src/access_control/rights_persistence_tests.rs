@@ -439,7 +439,10 @@ fn file_persistence_keeps_rules_across_a_rebuild() {
     assert!(rebuilt.negative_access_rules().is_empty());
     assert!(!rebuilt.enable());
     // No temporary file is left beside the rules.
-    assert!(!path.with_file_name("rules.tmp").exists());
+    assert_eq!(
+        std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
+        1
+    );
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 

@@ -1,6 +1,6 @@
 """The bindings' own lifecycle checks raise BacnetStateError (#2819).
 
-A client, server, endpoint, router or hub called before its start, after
+A client, server, node, router or hub called before its start, after
 its stop, or started twice raises BacnetStateError, as the same condition
 noticed by the Rust stack does: still a RuntimeError, with the text these
 checks always raised, and a ``state`` saying which state refused the call.
@@ -15,7 +15,11 @@ LOOPBACK = {"interface": "127.0.0.1", "port": 0, "broadcast_address": "127.0.0.1
 AI1 = rb.ObjectIdentifier(rb.ObjectType.ANALOG_INPUT, 1)
 PV = rb.PropertyIdentifier.PRESENT_VALUE
 CLIENT_NOT_STARTED = "client not started — use 'async with'"
-ENDPOINT_NOT_STARTED = "endpoint not started — use 'async with' or await start()"
+NODE_NOT_STARTED = "node not started — use 'async with' or await start()"
+START_THE_NODE = ("the node is not running: start the node with 'await node.start()' or "
+                  "'async with node'")
+NODES_CLIENT_STOPPED = "this client is its node's, and " + START_THE_NODE
+NODES_SERVER_STOPPED = "this server is its node's, and " + START_THE_NODE
 ROUTER_NOT_STARTED = "router not started or already closing"
 
 
@@ -56,7 +60,7 @@ class StateErrorCase(unittest.IsolatedAsyncioTestCase):
 
 class ClientStateTests(StateErrorCase):
     async def test_before_start_twice_and_after_stop(self):
-        client = rb.BACnetClient(**LOOPBACK)
+        client = rb.BACnetClient.bip(**LOOPBACK)
         calls = (
             lambda: client.read_property("127.0.0.1:47808", AI1, PV),
             # The high-level client checks the same way.
@@ -81,7 +85,7 @@ class ClientStateTests(StateErrorCase):
 
 class ServerStateTests(StateErrorCase):
     async def test_before_start_twice_and_after_stop(self):
-        server = rb.BACnetServer(281901, "State Server", **LOOPBACK)
+        server = rb.BACnetServer.bip(281901, device_name="State Server", **LOOPBACK)
         await self.refused(server.local_address, "not_running", "server not started")
         await asyncio.wait_for(server.start(), 10)
         try:
@@ -93,14 +97,16 @@ class ServerStateTests(StateErrorCase):
                 lambda: server.configure_audit_notification_sink(1, policy="deny_all"),
                 "already_started",
                 "cannot configure Audit receipt after start() — server is already running")
+            self.refused_now(
+                lambda: server.add_device_binding(281999, "127.0.0.1:47808"), "already_started",
+                "cannot configure bindings or Audit settings while start() is in progress or "
+                "the server runs")
         finally:
             await finish(server.stop)
         await self.refused(server.local_address, "not_running", "server not started")
-        # The first start consumed the forwarding configuration for good: a
-        # stopped server still refuses it.
-        self.refused_now(
-            lambda: server.add_device_binding(281999, "127.0.0.1:47808"), "already_started",
-            "cannot configure bindings or Audit parents after start() has consumed configuration")
+        # The configuration is the server's, not a run's (#2617): a stopped
+        # server takes it again, for the next start.
+        server.add_device_binding(281999, "127.0.0.1:47808")
         # "not_running": a standalone server starts again after its stop.
         await asyncio.wait_for(server.start(), 10)
         try:
@@ -126,14 +132,16 @@ def router_port():
 
 class RouterStateTests(StateErrorCase):
     async def test_before_start_twice_and_after_close(self):
-        router = rb.BACnetRouter([router_port()], application="client")
+        router = rb.BACnetRouter([router_port()], application=True)
         for call in (router.ports, router.counters, router.routes):
             await self.refused(call, "not_running", ROUTER_NOT_STARTED)
-        # A stack on the router's application entity checks it too.
-        share = rb.BACnetClient(transport="router", router=router)
-        await self.refused(
-            share.__aenter__, "not_running",
-            ROUTER_NOT_STARTED + ": start the router before the client on its application entity")
+        # A client or a node on the router's application port checks it too.
+        client = rb.BACnetClient.router(router)
+        node = rb.BACnetNode.router(router, 1)
+        for start in (client.__aenter__, node.start):
+            await self.refused(
+                start, "not_running",
+                ROUTER_NOT_STARTED + ": start the router before the client or the node on it")
         await asyncio.wait_for(router.start(), 10)
         try:
             await self.refused(router.start, "already_started", "router already started")
@@ -149,77 +157,66 @@ class RouterStateTests(StateErrorCase):
             await finish(router.close)
 
 
-class ScAndMstpEndpointStateTests(StateErrorCase):
+class ScAndMstpNodeStateTests(StateErrorCase):
     async def test_before_start(self):
         # Neither reads a file, dials or opens a port before start().
-        sc = rb.ScEndpoint(281903, sc_hub="wss://localhost:1", sc_vmac=b"\x02\0\0\0\0\x03",
-                           sc_ca_cert="absent-ca.pem", sc_client_cert="absent-cert.pem",
-                           sc_client_key="absent-key.pem",
-                           sc_device_uuid=bytes.fromhex("8e62ac46d7084226913776a32b619316"))
-        mstp = rb.MstpEndpoint(281904, serial_port="/tmp/nonexistent")
+        sc = rb.BACnetNode.sc(281903, hub="wss://localhost:1", vmac=b"\x02\0\0\0\0\x03",
+                              ca_cert="absent-ca.pem", client_cert="absent-cert.pem",
+                              client_key="absent-key.pem",
+                              device_uuid=bytes.fromhex("8e62ac46d7084226913776a32b619316"))
+        mstp = rb.BACnetNode.mstp(281904, serial_port="/tmp/nonexistent")
         for call, text in (
-            (sc.status, "endpoint not started"),
-            (sc.connection_status, ENDPOINT_NOT_STARTED),
-            (sc.connection_events, ENDPOINT_NOT_STARTED),
-            (sc.broadcast_i_am, ENDPOINT_NOT_STARTED),
-            (sc.client, ENDPOINT_NOT_STARTED),
-            (mstp.status, "endpoint not started"),
-            (mstp.broadcast_i_am, ENDPOINT_NOT_STARTED),
-            (mstp.server, ENDPOINT_NOT_STARTED),
+            (sc.status, "node not started"),
+            (sc.client.connection_status, NODES_CLIENT_STOPPED),
+            (sc.client.connection_events, NODES_CLIENT_STOPPED),
+            (sc.broadcast_i_am, NODE_NOT_STARTED),
+            (sc.client.who_is, NODES_CLIENT_STOPPED),
+            (mstp.status, "node not started"),
+            (mstp.broadcast_i_am, NODE_NOT_STARTED),
+            (mstp.server.comm_state, NODES_SERVER_STOPPED),
         ):
             await self.refused(call, "not_running", text)
 
 
-class EndpointStateTests(StateErrorCase):
+class NodeStateTests(StateErrorCase):
     async def test_before_start_while_running_and_after_close(self):
-        endpoint = rb.BipEndpoint(281902, device_name="State Endpoint", **LOOPBACK)
-        for call, text in (
-            (endpoint.status, "endpoint not started"),
-            (endpoint.local_address, "endpoint is not active"),
-            (endpoint.foreign_registration, "endpoint not started"),
-            (endpoint.frames, "endpoint not started"),
-            (endpoint.broadcast_i_am, ENDPOINT_NOT_STARTED),
-            (endpoint.client, ENDPOINT_NOT_STARTED),
-            (endpoint.server, ENDPOINT_NOT_STARTED),
-            (lambda: endpoint.read_bdt("127.0.0.1:47808"), "endpoint not started"),
-        ):
+        node = rb.BACnetNode.bip(281902, device_name="State Node", **LOOPBACK)
+        client, server = node.client, node.server
+        outside_a_run = (
+            (node.status, "node not started"),
+            (node.local_address, "node not started"),
+            (node.broadcast_i_am, NODE_NOT_STARTED),
+            (client.foreign_registration, NODES_CLIENT_STOPPED),
+            (client.frames, NODES_CLIENT_STOPPED),
+            (client.who_is, NODES_CLIENT_STOPPED),
+            (lambda: client.read_property("127.0.0.1:47808", AI1, PV), NODES_CLIENT_STOPPED),
+            (lambda: client.read_bdt("127.0.0.1:47808"), NODES_CLIENT_STOPPED),
+            (lambda: client.read_fdt("127.0.0.1:47808"), NODES_CLIENT_STOPPED),
+            (server.local_address, NODES_SERVER_STOPPED),
+            (lambda: server.read_property(AI1, PV), NODES_SERVER_STOPPED),
+        )
+        for call, text in outside_a_run:
             await self.refused(call, "not_running", text)
-        await asyncio.wait_for(endpoint.start(), 10)
-        try:
-            self.refused_now(
-                lambda: endpoint.add_analog_input(5, "AI 5"), "already_started",
-                "cannot add objects while endpoint is starting, running, or stopping")
-            client = await endpoint.client()
-            server = await endpoint.server()
-            self.assertIsInstance(await server.local_address(), str)
-        finally:
-            await finish(endpoint.close)
-        # The endpoint starts again; the client and server of the run that
-        # ended never do.
-        await self.refused(endpoint.status, "not_running", "endpoint not started")
-        await self.refused(lambda: endpoint.read_fdt("127.0.0.1:47808"), "not_running",
-                           "endpoint not started")
-        await self.refused(
-            lambda: client.read_property("127.0.0.1:47808", AI1, PV), "closed",
-            "this client ran on an endpoint and is stopped, or its endpoint is: ask the "
-            "running endpoint for another with 'await endpoint.client()'")
-        await self.refused(
-            server.local_address, "closed",
-            "the endpoint this server came from is closed, and its server stopped with it; "
-            "after a restart, await endpoint.server() for the new one")
-        # "not_running": the endpoint starts again, and hands out a new
-        # client and server; the old ones stay closed.
-        await asyncio.wait_for(endpoint.start(), 10)
-        try:
-            self.assertTrue((await endpoint.status())["is_running"])
-            self.assertIsNot(await endpoint.client(), client)
-            self.assertIsInstance(await (await endpoint.server()).local_address(), str)
-            await self.refused(server.local_address, "closed",
-                               "the endpoint this server came from is closed, and its server "
-                               "stopped with it; after a restart, await endpoint.server() for "
-                               "the new one")
-        finally:
-            await finish(endpoint.close)
+        # "not_running" each time: the node starts again after its close,
+        # with the same client and server.
+        for _ in range(2):
+            await asyncio.wait_for(node.start(), 10)
+            try:
+                with self.assertRaises(rb.BacnetStateError) as second:
+                    await node.start()
+                self.assertEqual(second.exception.state, "already_started")
+                self.refused_now(
+                    lambda: server.add_analog_input(5, "AI 5"), "already_started",
+                    "cannot add objects while the node runs: add them before node.start(), or "
+                    "again after node.close()")
+                self.assertTrue((await node.status())["is_running"])
+                self.assertIs(node.client, client)
+                self.assertIs(node.server, server)
+                self.assertIsInstance(await server.local_address(), str)
+            finally:
+                await finish(node.close)
+            for call, text in outside_a_run:
+                await self.refused(call, "not_running", text)
 
 
 if __name__ == "__main__":

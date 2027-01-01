@@ -11,7 +11,7 @@ use bacnet_types::enums::{ErrorClass, ErrorCode};
 use insta::assert_snapshot;
 
 use super::*;
-use crate::sc_doctor::{CertSummary, Fault, Phase, ScFailure};
+use crate::sc_doctor::{CertName, CertNames, CertSummary, Fault, Phase, ScFailure};
 use crate::tui::app::sc::View;
 use crate::tui::app::watch::Screen;
 use crate::tui::sc::{LinkEvent, LinkSnapshot, ScIdentity, ScReport};
@@ -99,6 +99,10 @@ pub(super) fn hub_chain() -> Vec<CertSummary> {
             not_after_unix: 1_924_992_000,
             not_after: "2031-01-01T00:00:00Z (Unix 1924992000)".into(),
             signature_algorithm: "ecdsa-with-SHA256".into(),
+            names: Some(CertNames {
+                names: vec![CertName::dns("hub.site.example")],
+                more: 0,
+            }),
         },
         CertSummary {
             subject: "CN=site CA".into(),
@@ -106,6 +110,7 @@ pub(super) fn hub_chain() -> Vec<CertSummary> {
             not_after_unix: 2_240_524_800,
             not_after: "2041-01-01T00:00:00Z (Unix 2240524800)".into(),
             signature_algorithm: "ecdsa-with-SHA256".into(),
+            names: Some(CertNames::default()),
         },
     ]
 }
@@ -428,6 +433,10 @@ pub(super) fn refused() -> App {
             not_after_unix: 1_735_689_600,
             not_after: "2025-01-01T00:00:00Z (Unix 1735689600)".into(),
             signature_algorithm: "ecdsa-with-SHA256".into(),
+            names: Some(CertNames {
+                names: vec![CertName::dns("hub.site.example")],
+                more: 0,
+            }),
         }],
     };
     sc(&mut app, ScReport::Failed(Box::new(failure)));

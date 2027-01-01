@@ -8,7 +8,10 @@
 //! the client's [`WritePolicy`](crate::WritePolicy). A write goes at the
 //! device's gate, like a read. One that found no route was not sent and
 //! goes again where a following handle's device went; one that timed out
-//! may have been applied, so it is never sent again.
+//! may have been applied, so no handle sends it again. By then the low-level
+//! client has repeated it as often as its retries say.
+
+use std::pin::pin;
 
 use bacnet_encoding::constructed::check_property_value;
 use bacnet_encoding::primitives::encode_property_value;
@@ -21,9 +24,9 @@ use bytes::BytesMut;
 use super::{Device, DeviceAddress};
 use crate::client::Wanted;
 use crate::error::OpsError;
-use crate::format::{Floats, StateTexts, Value, ValueFormat, decode_all, owned_octets};
+use crate::format::{Floats, StateTexts, Value, ValueFormat, decode_all};
 use crate::label::{kebab, object_label};
-use crate::reading::{IntoObject, IntoProperty, PropertyRef, one_property};
+use crate::reading::{IntoObject, IntoProperty, PropertyRef, one_property, owned_octets};
 use crate::write::{
     Commandability, Effect, IntoWriteValue, Occupancy, PRIORITY_PROPERTIES, Priority, PriorityView,
     WriteDenied, WritePreview, WriteValue, Written, commands, effect, keeps_priorities,
@@ -76,6 +79,16 @@ impl<T: TransportPort + 'static> Device<T> {
     ///   to check;
     /// - one that isn't goes with no priority.
     ///
+    /// Through a handle following an instance it goes only where the handle
+    /// holds the device as the write's turn there comes, by what was
+    /// announced until then (#3268). What comes later isn't looked at. The
+    /// low-level client may hold the write back after that: behind a router,
+    /// as a request made without these limits, or a managed subscription's
+    /// renewal, has the path; for its least time between two requests; or for
+    /// a node's source Audit. And it repeats a write that gets no answer, up
+    /// to its number of retries, even if another device has the address by
+    /// then (#3279).
+    ///
     /// # Errors
     ///
     /// With nothing sent: [`OpsError::Parse`] for text that doesn't read
@@ -88,9 +101,11 @@ impl<T: TransportPort + 'static> Device<T> {
     /// (1, 2, 5 and 6 by default); for a handle following an instance,
     /// [`OpsError::NotConfirmed`] when the device isn't confirmed at the
     /// address the handle holds, as a write never goes to another one
-    /// (#2795). Then the device's refusal as [`OpsError::Refused`], and
-    /// [`OpsError::Unreachable`] for no answer, in which case the write may
-    /// or may not have been applied.
+    /// (#2795), or announced itself as another one while the write waited
+    /// for its turn there, and [`OpsError::Ambiguous`] when another address
+    /// claimed the instance meanwhile (#3268). Then the device's refusal as
+    /// [`OpsError::Refused`], and [`OpsError::Unreachable`] for no answer,
+    /// in which case the write may or may not have been applied.
     pub async fn write(
         &self,
         property: impl IntoProperty,
@@ -147,7 +162,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let read = self
             .rows_at(&at, object, Wanted::List(&PRIORITY_PROPERTIES))
             .await
-            .map_err(|error| OpsError::at(&at, error))
+            .map_err(|error| self.failed_at(&at, error))
             .and_then(|(rows, _)| PriorityView::from_rows(object, &rows, &at));
         read.map_err(|error| match error {
             // The device took the NULL as a write to a property that isn't
@@ -285,40 +300,25 @@ impl<T: TransportPort + 'static> Device<T> {
         // before the device is looked up, as the encoding itself refuses it.
         check_property_value(order.property.property, &order.value.raw, 3)
             .map_err(|refused| OpsError::Client(refused.within("WriteProperty").into()))?;
-        let address = self.write_target().await?;
-        let result = self.write_at(&address, order).await;
-        // No route: nothing was sent, and a write never goes elsewhere on
-        // its own (#2795). A timeout is never sent again.
-        if self.follows() && matches!(result, Err(Error::UnknownDevice { .. })) {
-            return Err(self.not_confirmed(address, None).await);
-        }
-        result
-            .map(|()| address.clone())
-            .map_err(|error| OpsError::at(&address, error))
-    }
-
-    /// One WriteProperty of `order` to `at`, in the device's turn, encoded
-    /// once by the client. Its priority is a checked one and
-    /// [`Self::send_write`] has checked its value, so the encoding refuses
-    /// nothing here.
-    async fn write_at(&self, at: &DeviceAddress, order: &Order) -> Result<(), Error> {
-        let (path, _turn) = self.turn_at(at).await?;
+        let (to, path, turn) = self.change_turn().await?;
         let PropertyRef {
             object,
             property,
             index,
         } = order.property;
-        self.client
-            .low_level()
-            .write_property(
-                &path,
-                object,
-                property,
-                index,
-                order.value.raw.clone(),
-                order.priority.map(Priority::get),
-            )
-            .await
+        // Encoded once by the client: the priority is a checked one, so the
+        // encoding refuses nothing here. A timeout is never sent again.
+        let write = self.client.low_level().write_property(
+            &path,
+            object,
+            property,
+            index,
+            order.value.raw.clone(),
+            order.priority.map(Priority::get),
+        );
+        let sent = turn.send(pin!(write)).await;
+        self.change_sent(&to.at, sent).await?;
+        Ok(to.at)
     }
 }
 

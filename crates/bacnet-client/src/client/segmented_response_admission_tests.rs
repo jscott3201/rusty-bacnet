@@ -14,8 +14,9 @@ use super::{BACnetClient, ClientConfig};
 
 fn config(segmented_response_accepted: bool) -> ClientConfig {
     ClientConfig {
-        apdu_timeout_ms: 50,
-        apdu_retries: 2,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(50))
+            .with_apdu_retries(2),
         segmentation: if segmented_response_accepted {
             bacnet_types::enums::Segmentation::SEGMENTED_BOTH
         } else {
@@ -72,7 +73,7 @@ async fn assert_active_initial_abort(
     .await;
     expect_abort(&mut rx, invoke_id, expected_wire_reason).await;
 
-    let (mut client, result) = timeout(Duration::from_secs(2), request)
+    let (client, result) = timeout(Duration::from_secs(2), request)
         .await
         .expect("request remained pending after initial-response rejection")
         .unwrap();
@@ -115,7 +116,7 @@ async fn idle_precedes_unsupported_capability() {
     let (client_transport, mut server) =
         LoopbackTransport::pair(CLIENT_MAC.to_vec(), SERVER_MAC.to_vec());
     let mut rx = server.start().await.unwrap();
-    let mut client = BACnetClient::start(config(false), client_transport)
+    let client = BACnetClient::start(config(false), client_transport)
         .await
         .unwrap();
 
@@ -137,7 +138,7 @@ async fn supported_sequence_zero_enters_segmented_response_and_completes() {
     send_to_client(&server, &response_segment(invoke_id, 1, false, b"response")).await;
     expect_segment_ack(&mut rx, invoke_id, 1).await;
 
-    let (mut client, result) = timeout(Duration::from_secs(2), request)
+    let (client, result) = timeout(Duration::from_secs(2), request)
         .await
         .expect("valid segmented response did not complete")
         .unwrap();

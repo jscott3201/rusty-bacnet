@@ -166,8 +166,8 @@ fn elevator_group_group_members_reads_by_array_index() {
     );
     let lift = ObjectIdentifier::new(ObjectType::LIFT, 1).unwrap();
     let escalator = ObjectIdentifier::new(ObjectType::ESCALATOR, 2).unwrap();
-    group.add_member(lift);
-    group.add_member(escalator);
+    group.add_member(lift).unwrap();
+    group.add_member(escalator).unwrap();
     for (index, expected) in [
         (0, PropertyValue::Unsigned(2)),
         (1, PropertyValue::ObjectIdentifier(lift)),
@@ -181,6 +181,36 @@ fn elevator_group_group_members_reads_by_array_index() {
             ErrorCode::INVALID_ARRAY_INDEX,
         );
     }
+    assert_eq!(
+        group.read_property(members, None).unwrap(),
+        PropertyValue::List(vec![
+            PropertyValue::ObjectIdentifier(lift),
+            PropertyValue::ObjectIdentifier(escalator),
+        ])
+    );
+}
+
+#[test]
+fn elevator_group_members_take_only_lifts_and_escalators() {
+    // Clause 12.58.7: each member names a Lift or an Escalator.
+    let mut group = ElevatorGroupObject::new(1, "EG-1").unwrap();
+    let members = PropertyIdentifier::GROUP_MEMBERS;
+    for other in [
+        piv(1),
+        ObjectIdentifier::new(ObjectType::DEVICE, 1).unwrap(),
+        ObjectIdentifier::new(ObjectType::ELEVATOR_GROUP, 2).unwrap(),
+    ] {
+        assert_property_error(group.add_member(other), ErrorCode::VALUE_OUT_OF_RANGE);
+    }
+    assert_eq!(
+        group.read_property(members, None).unwrap(),
+        PropertyValue::List(vec![])
+    );
+    let lift = ObjectIdentifier::new(ObjectType::LIFT, 1).unwrap();
+    let escalator = ObjectIdentifier::new(ObjectType::ESCALATOR, 2).unwrap();
+    group.add_member(lift).unwrap();
+    group.add_member(escalator).unwrap();
+    assert_property_error(group.add_member(piv(2)), ErrorCode::VALUE_OUT_OF_RANGE);
     assert_eq!(
         group.read_property(members, None).unwrap(),
         PropertyValue::List(vec![

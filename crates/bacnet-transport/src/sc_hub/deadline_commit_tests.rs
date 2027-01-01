@@ -12,7 +12,7 @@ async fn connect_deadline_releases_held_registry_without_evicting_uuid_owner() {
     tokio::time::pause();
     let map = clients.lock().await;
     peer.ws.send(request([0x42; 6], [0x22; 16])).await.unwrap();
-    until(|| peer.deadline.admission_started.load(Ordering::Acquire)).await;
+    until!(|| peer.deadline.admission_started.load(Ordering::Acquire)).await;
     // Tokio Sleep rounds to a millisecond tick. Leave two ticks for wakeup;
     // the separate readiness test below exercises the exact Instant boundary.
     tokio::time::advance(Duration::from_millis(1002)).await;
@@ -56,7 +56,7 @@ async fn connect_deadline_exact_expiry_beats_ready_registry_and_request() {
     tokio::time::pause();
     let map = clients.lock().await;
     peer.ws.send(request([0x42; 6], [0x42; 16])).await.unwrap();
-    until(|| peer.deadline.admission_started.load(Ordering::Acquire)).await;
+    until!(|| peer.deadline.admission_started.load(Ordering::Acquire)).await;
     tokio::time::advance(peer.deadline.expires() - tokio::time::Instant::now()).await;
     assert_eq!(tokio::time::Instant::now(), peer.deadline.expires());
     drop(map);
@@ -154,9 +154,9 @@ async fn connect_deadline_bounds_preregistration_output_and_close_lock_waits() {
         let held = peer.sink.clone().lock_owned().await;
         tokio::time::pause();
         peer.ws.send(message).await.unwrap();
-        until(|| peer.deadline.received.load(Ordering::Acquire) != 0).await;
+        until!(|| peer.deadline.received.load(Ordering::Acquire) != 0).await;
         tokio::time::advance(Duration::from_millis(1002)).await;
-        until(|| peer.deadline.close_started.load(Ordering::Acquire)).await;
+        until!(|| peer.deadline.close_started.load(Ordering::Acquire)).await;
         assert!(
             !peer.task.is_finished(),
             "Close grace did not include the held sink"
@@ -233,7 +233,7 @@ async fn check_invalid_flood_blocked_nak_deadline(field: std::ops::Range<usize>)
             .send(Message::Binary(wire.clone().into()))
             .await
             .unwrap();
-        until(|| peer.deadline.received.load(Ordering::Acquire) != 0).await;
+        until!(|| peer.deadline.received.load(Ordering::Acquire) != 0).await;
         tokio::time::advance(Duration::from_millis(100)).await;
         assert!(!peer.deadline.admission_started.load(Ordering::Acquire));
         assert!(!peer.deadline.is_committed());
@@ -241,7 +241,7 @@ async fn check_invalid_flood_blocked_nak_deadline(field: std::ops::Range<usize>)
         assert!(clients.lock().await.is_empty());
     }
     tokio::time::advance(Duration::from_millis(102)).await;
-    until(|| peer.deadline.close_started.load(Ordering::Acquire)).await;
+    until!(|| peer.deadline.close_started.load(Ordering::Acquire)).await;
     // The one existing Close grace includes the held sink, not another connect budget.
     tokio::time::advance(Duration::from_millis(1002)).await;
     poll_io(&mut peer.task).await.unwrap();

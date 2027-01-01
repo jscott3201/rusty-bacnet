@@ -28,7 +28,7 @@ const SENDER: Vmac = [0x01; 6];
 const NPDU: &[u8] = &[0x01, 0x00, 0x30];
 const SENDER_UUID: [u8; 16] = [1; 16];
 
-async fn hub_recv(hub: &LoopbackWebSocket) -> Vec<u8> {
+async fn hub_recv(hub: &LoopbackWebSocket) -> Bytes {
     timeout(Duration::from_secs(2), hub.recv())
         .await
         .expect("hub recv timed out")
@@ -132,9 +132,12 @@ async fn direct_handshake_valid_accept_enables_direct_send() {
         let ar_bytes = hub_recv(&hub).await;
         let ar = decode_sc_message(&ar_bytes).unwrap();
         assert_eq!(ar.function, ScFunction::AddressResolution);
-        hub.send(&ack_for(ar.message_id, b"wss://peer.example/sc"))
-            .await
-            .unwrap();
+        hub.send(Bytes::copy_from_slice(&ack_for(
+            ar.message_id,
+            b"wss://peer.example/sc",
+        )))
+        .await
+        .unwrap();
         let peer = timeout(Duration::from_secs(2), peers.recv())
             .await
             .expect("direct peer missing")
@@ -145,13 +148,13 @@ async fn direct_handshake_valid_accept_enables_direct_send() {
             .unwrap();
         let req = decode_sc_message(&req_bytes).unwrap();
         assert_direct_request(&req);
-        peer.send(&direct_accept(
+        peer.send(Bytes::copy_from_slice(&direct_accept(
             req.message_id,
             TARGET,
             [0x44; 16],
             1476,
             1476,
-        ))
+        )))
         .await
         .unwrap();
         let npdu_bytes = timeout(Duration::from_secs(2), peer.recv())
@@ -184,9 +187,12 @@ async fn direct_handshake_bad_identity_falls_back_to_hub() {
     let (send_res, ()) = tokio::join!(transport.send_unicast(NPDU, &TARGET), async {
         let ar_bytes = hub_recv(&hub).await;
         let ar = decode_sc_message(&ar_bytes).unwrap();
-        hub.send(&ack_for(ar.message_id, b"wss://peer.example/sc"))
-            .await
-            .unwrap();
+        hub.send(Bytes::copy_from_slice(&ack_for(
+            ar.message_id,
+            b"wss://peer.example/sc",
+        )))
+        .await
+        .unwrap();
         let peer = timeout(Duration::from_secs(2), peers.recv())
             .await
             .expect("direct peer missing")
@@ -201,13 +207,13 @@ async fn direct_handshake_bad_identity_falls_back_to_hub() {
         // Connect-Accept validation, so no NPDU may follow on direct.
         // Invalid Accepts are silently discarded within the existing wait;
         // either a wait timeout or a dropped socket both mean no direct NPDU.
-        peer.send(&direct_accept(
+        peer.send(Bytes::copy_from_slice(&direct_accept(
             req.message_id,
             [0; 6],
             [0x44; 16],
             1476,
             1476,
-        ))
+        )))
         .await
         .unwrap();
         if let Ok(Ok(bytes)) = timeout(Duration::from_millis(300), peer.recv()).await {
@@ -230,9 +236,12 @@ async fn direct_handshake_zero_limits_falls_back_to_hub() {
     let (send_res, ()) = tokio::join!(transport.send_unicast(NPDU, &TARGET), async {
         let ar_bytes = hub_recv(&hub).await;
         let ar = decode_sc_message(&ar_bytes).unwrap();
-        hub.send(&ack_for(ar.message_id, b"wss://peer.example/sc"))
-            .await
-            .unwrap();
+        hub.send(Bytes::copy_from_slice(&ack_for(
+            ar.message_id,
+            b"wss://peer.example/sc",
+        )))
+        .await
+        .unwrap();
         let peer = timeout(Duration::from_secs(2), peers.recv())
             .await
             .expect("direct peer missing")
@@ -245,9 +254,15 @@ async fn direct_handshake_zero_limits_falls_back_to_hub() {
         assert_direct_request(&req);
         // Zero Max-BVLC-Length is rejected by the shared validation.
         // Either a wait timeout or a dropped socket both mean no direct NPDU.
-        peer.send(&direct_accept(req.message_id, TARGET, [0x44; 16], 0, 1476))
-            .await
-            .unwrap();
+        peer.send(Bytes::copy_from_slice(&direct_accept(
+            req.message_id,
+            TARGET,
+            [0x44; 16],
+            0,
+            1476,
+        )))
+        .await
+        .unwrap();
         if let Ok(Ok(bytes)) = timeout(Duration::from_millis(300), peer.recv()).await {
             panic!("zero limits must not enable direct NPDU: {bytes:?}");
         }
@@ -267,9 +282,12 @@ async fn direct_handshake_timeout_falls_back_to_hub() {
     let (send_res, ()) = tokio::join!(transport.send_unicast(NPDU, &TARGET), async {
         let ar_bytes = hub_recv(&hub).await;
         let ar = decode_sc_message(&ar_bytes).unwrap();
-        hub.send(&ack_for(ar.message_id, b"wss://peer.example/sc"))
-            .await
-            .unwrap();
+        hub.send(Bytes::copy_from_slice(&ack_for(
+            ar.message_id,
+            b"wss://peer.example/sc",
+        )))
+        .await
+        .unwrap();
         let peer = timeout(Duration::from_secs(2), peers.recv())
             .await
             .expect("direct peer missing")
@@ -301,21 +319,24 @@ async fn direct_handshake_wrong_peer_vmac_never_receives_destination_npdu() {
     let (transport, hub, _, mut peers) = start_sender(800).await;
     let (send_res, ()) = tokio::join!(transport.send_unicast(NPDU, &TARGET), async {
         let request = decode_sc_message(&hub_recv(&hub).await).unwrap();
-        hub.send(&ack_for(request.message_id, b"wss://peer.example/sc"))
-            .await
-            .unwrap();
+        hub.send(Bytes::copy_from_slice(&ack_for(
+            request.message_id,
+            b"wss://peer.example/sc",
+        )))
+        .await
+        .unwrap();
         let peer = timeout(Duration::from_secs(2), peers.recv())
             .await
             .unwrap()
             .unwrap();
         let request = decode_sc_message(&peer.recv().await.unwrap()).unwrap();
-        peer.send(&direct_accept(
+        peer.send(Bytes::copy_from_slice(&direct_accept(
             request.message_id,
             [0x33; 6],
             [0x44; 16],
             1476,
             1476,
-        ))
+        )))
         .await
         .unwrap();
         // The wrong peer gets no NPDU, only the dial's orderly goodbye

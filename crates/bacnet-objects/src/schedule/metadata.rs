@@ -11,9 +11,14 @@ use crate::property_metadata::{
 
 // Preserve the legacy order, then append the already-readable writing priority.
 // Weekly/exception schedules keep their optional base codes; both are implemented.
-// The constant Event_State does not imply a complete intrinsic-reporting feature.
+// No intrinsic reporting, so no Event_State and none of the rows that travel
+// with it (Table 12-28 footnotes 2 and 3, #2961).
 // Capabilities describe existing dispatch, not additional simulation write support.
-const BASE: &[PropertyMetadata] = &[
+// Write_Every_Scheduled_Action, Addendum 135-2020bv's row, comes last so
+// that the rows without it are a prefix and both sets borrow one table
+// (#2853). Its place says nothing: the standard gives Property_List no
+// order.
+const ROWS: &[PropertyMetadata] = &[
     PropertyMetadata::new(P::OBJECT_IDENTIFIER, RequiredRead, None, ReadOnly),
     PropertyMetadata::new(P::OBJECT_NAME, RequiredRead, None, ReadOnly),
     PropertyMetadata::new(P::DESCRIPTION, Optional, None, Always),
@@ -30,15 +35,24 @@ const BASE: &[PropertyMetadata] = &[
         Always,
     ),
     PropertyMetadata::new(P::STATUS_FLAGS, RequiredRead, None, ReadOnly),
-    PropertyMetadata::new(P::EVENT_STATE, Optional, None, ReadOnly),
     PropertyMetadata::new(P::RELIABILITY, RequiredRead, None, WhenOutOfService),
     PropertyMetadata::new(P::OUT_OF_SERVICE, RequiredRead, None, Always),
     PropertyMetadata::new(P::PRIORITY_FOR_WRITING, RequiredRead, None, Always),
     PropertyMetadata::new(P::PROPERTY_LIST, RequiredRead, None, ReadOnly),
+    PropertyMetadata::new(P::WRITE_EVERY_SCHEDULED_ACTION, Optional, None, Always),
 ];
 
-pub(super) fn for_object(_object: &ScheduleObject) -> Cow<'_, [PropertyMetadata]> {
-    Cow::Borrowed(BASE)
+/// The rows without Write_Every_Scheduled_Action: those of a Schedule in a
+/// device claiming less than revision 24.
+const BEFORE_24: &[PropertyMetadata] = ROWS.split_at(ROWS.len() - 1).0;
+
+/// The rows of a Schedule with Write_Every_Scheduled_Action, or without.
+pub(super) fn rows(write_every: bool) -> &'static [PropertyMetadata] {
+    if write_every { ROWS } else { BEFORE_24 }
+}
+
+pub(super) fn for_object(object: &ScheduleObject) -> Cow<'_, [PropertyMetadata]> {
+    Cow::Borrowed(rows(object.has_write_every_at(object.protocol_revision())))
 }
 
 #[cfg(test)]
@@ -74,7 +88,6 @@ mod tests {
             P::EFFECTIVE_PERIOD,
             P::LIST_OF_OBJECT_PROPERTY_REFERENCES,
             P::STATUS_FLAGS,
-            P::EVENT_STATE,
             P::RELIABILITY,
             P::OUT_OF_SERVICE,
             P::PRIORITY_FOR_WRITING,
@@ -95,7 +108,7 @@ mod tests {
         ];
         let metadata = object.property_metadata();
         assert!(matches!(metadata, Cow::Borrowed(_)));
-        assert_eq!(metadata.len(), 16);
+        assert_eq!(metadata.len(), 15);
         assert_eq!(
             crate::test_rows::listed(&object.property_metadata()),
             crate::test_rows::listed_from(&all)
@@ -128,6 +141,11 @@ mod tests {
             );
             object.read_property(row.property_identifier, None).unwrap();
         }
+        // No intrinsic reporting, so no Event_State (#2961).
+        assert_error(
+            object.read_property(P::EVENT_STATE, None).unwrap_err(),
+            ErrorCode::UNKNOWN_PROPERTY,
+        );
         let wire: Vec<_> = all
             .iter()
             .filter(|&&p| !matches!(p, P::OBJECT_IDENTIFIER | P::OBJECT_NAME | P::OBJECT_TYPE))
@@ -139,7 +157,7 @@ mod tests {
         );
         assert_eq!(
             object.read_property(P::PROPERTY_LIST, Some(0)).unwrap(),
-            PropertyValue::Unsigned(12)
+            PropertyValue::Unsigned(11)
         );
         for (index, value) in wire.iter().enumerate() {
             assert_eq!(

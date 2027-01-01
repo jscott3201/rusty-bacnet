@@ -291,7 +291,6 @@ fn check_base_iri(base: &str) -> Result<(), String> {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
 pub mod testing;
 
 #[cfg(test)]

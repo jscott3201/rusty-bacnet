@@ -19,7 +19,7 @@ use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier, PropertyValue}
 use bacnet_types::protocol_revision::{ProtocolRevision, SupportedBits};
 use bytes::BytesMut;
 
-use crate::clock::{ClockFrame, ClockReader, UNSPECIFIED_DATETIME};
+use crate::clock::{ClockFrame, ClockReader, UNSPECIFIED_DATE_TIME};
 use crate::common::{
     invalid_data_type_error, property_is_not_an_array_error, read_array, value_out_of_range_error,
 };
@@ -27,10 +27,10 @@ use crate::object_profile::{ObjectProfile, ProfileState, TagsPersistence};
 use crate::property_metadata::read_property_list;
 use crate::traits::BACnetObject;
 
-mod audit_recipient;
+pub(crate) mod audit_recipient;
 mod metadata;
 mod zone;
-pub use audit_recipient::{AuditRecipientChangeSink, AuditWriteSource, DeviceAuthority};
+pub use audit_recipient::DeviceAuthority;
 
 /// Every service the bundled `bacnet-server` dispatch executes, as
 /// `BACnetServicesSupported` bit positions (Clause 21).
@@ -233,6 +233,13 @@ pub struct DeviceObject {
     configured_services_supported: Vec<ServiceSupported>,
     /// Shared dynamic clock sample source. `None` is explicitly clockless.
     clock: Option<Arc<dyn ClockReader>>,
+    /// Whether the identity declares a BACnet/SC port, which makes
+    /// Device_UUID required (Table 12-13 footnote 21, #2852).
+    sc_device: bool,
+    /// Whether the database holding this Device holds a BACnet/SC port,
+    /// which does the same (#2852): one an application adds, or a
+    /// database it supplies.
+    sc_port_held: bool,
 }
 
 impl DeviceObject {
@@ -346,7 +353,7 @@ impl DeviceObject {
                 PropertyValue::List(Vec::new()),
             );
             // No restore has happened yet.
-            let (date, time) = UNSPECIFIED_DATETIME;
+            let (date, time) = UNSPECIFIED_DATE_TIME;
             properties.insert(
                 PropertyIdentifier::LAST_RESTORE_TIME,
                 timestamp_value(&BACnetTimeStamp::DateTime { date, time }),
@@ -392,6 +399,12 @@ impl DeviceObject {
             protocol_revision: config.identity.protocol_revision(),
             configured_services_supported: EXECUTED_SERVICES.to_vec(),
             clock: None,
+            sc_device: config
+                .identity
+                .network_ports()
+                .iter()
+                .any(crate::device_identity::NetworkPortEntry::is_sc_port),
+            sc_port_held: false,
         })
     }
 
@@ -573,19 +586,20 @@ impl DeviceObject {
         self.clock.as_ref()?.read_clock()
     }
 
+    /// Whether the configured service set lists `service`.
+    fn executes(&self, service: ServiceSupported) -> bool {
+        self.configured_services_supported.contains(&service)
+    }
+
     fn cov_property_present(&self, property: PropertyIdentifier) -> bool {
         match property {
             PropertyIdentifier::ACTIVE_COV_SUBSCRIPTIONS => {
-                self.configured_services_supported.iter().any(|service| {
-                    matches!(
-                        *service,
-                        ServiceSupported::SUBSCRIBE_COV | ServiceSupported::SUBSCRIBE_COV_PROPERTY
-                    )
-                })
+                self.executes(ServiceSupported::SUBSCRIBE_COV)
+                    || self.executes(ServiceSupported::SUBSCRIBE_COV_PROPERTY)
             }
-            PropertyIdentifier::ACTIVE_COV_MULTIPLE_SUBSCRIPTIONS => self
-                .configured_services_supported
-                .contains(&ServiceSupported::SUBSCRIBE_COV_PROPERTY_MULTIPLE),
+            PropertyIdentifier::ACTIVE_COV_MULTIPLE_SUBSCRIPTIONS => {
+                self.executes(ServiceSupported::SUBSCRIBE_COV_PROPERTY_MULTIPLE)
+            }
             _ => true,
         }
     }
@@ -608,8 +622,25 @@ impl DeviceObject {
 impl BACnetObject for DeviceObject {
     crate::traits::no_event_standing!();
 
-    fn device_authority_internal(&mut self) -> Option<DeviceAuthority<'_>> {
+    fn device_authority(&mut self) -> Option<DeviceAuthority<'_>> {
         Some(DeviceAuthority(self))
+    }
+
+    // Lent only while Audit_Notification_Recipient is served (#2960).
+    fn audit_policy(&self) -> Option<&dyn crate::traits::AuditPolicy> {
+        if self.audit_recipient_present() {
+            Some(self)
+        } else {
+            None
+        }
+    }
+
+    fn audit_policy_mut(&mut self) -> Option<&mut dyn crate::traits::AuditPolicy> {
+        if self.audit_recipient_present() {
+            Some(self)
+        } else {
+            None
+        }
     }
 
     fn object_identifier(&self) -> ObjectIdentifier {
@@ -631,6 +662,9 @@ impl BACnetObject for DeviceObject {
         crate::property_metadata::check_read_array_index(self, property, array_index)?;
         if property == PropertyIdentifier::AUDIT_NOTIFICATION_RECIPIENT {
             return self.read_audit_recipient(array_index);
+        }
+        if let Some(result) = self.read_audit_policy(property, array_index) {
+            return result;
         }
         if property == PropertyIdentifier::OBJECT_LIST {
             // On its own the Device knows only itself. The database keeps
@@ -725,6 +759,9 @@ impl BACnetObject for DeviceObject {
         crate::property_metadata::check_write_array_index(&*self, property, array_index)?;
         if property == PropertyIdentifier::AUDIT_NOTIFICATION_RECIPIENT {
             return self.write_audit_recipient(array_index, value, _priority, None);
+        }
+        if let Some(result) = self.write_audit_policy(property, array_index, &value, _priority) {
+            return result;
         }
         if let Some(result) = self.profile.write(property, array_index, &value) {
             return result;

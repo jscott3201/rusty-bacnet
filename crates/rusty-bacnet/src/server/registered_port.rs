@@ -10,7 +10,7 @@
 //! the next start. A transport address that only the bind settles is not
 //! known here.
 
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr};
 
 use bacnet_objects::traits::BACnetObject;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
@@ -62,53 +62,48 @@ impl BACnetServer {
                 )
             })?;
         let port = port.as_ref();
-        if self.transport_type == "ipv6" {
-            let configured = octets(port, PropertyIdentifier::IPV6_ADDRESS)
-                .and_then(|bytes| <[u8; 16]>::try_from(bytes).ok())
-                .map(Ipv6Addr::from)
-                .ok_or_else(|| refused(instance, "is not a B/IPv6 port (add_bip6_network_port)"))?;
-            let wanted: Ipv6Addr = self
-                .ipv6_interface
-                .as_deref()
-                .unwrap_or("::")
-                .parse()
-                .map_err(|_| refused(instance, "needs a valid ipv6_interface"))?;
-            if wanted.is_unspecified() || wanted.is_multicast() {
-                return Err(refused(
-                    instance,
-                    "needs ipv6_interface to be one concrete unicast address",
-                ));
-            }
-            if configured != wanted
-                || unsigned(port, PropertyIdentifier::BACNET_IPV6_UDP_PORT)
-                    != Some(u64::from(self.port))
-            {
-                return Err(refused(
-                    instance,
-                    "is configured with an address or UDP port that differs from the \
-                     transport's ipv6_interface and port",
-                ));
-            }
+        // The constructor took it on an IP link alone.
+        let Some((interface, udp_port)) = self.link.ip_socket() else {
             return Ok(());
-        }
-        let configured = octets(port, PropertyIdentifier::IP_ADDRESS)
-            .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
-            .map(Ipv4Addr::from)
-            .ok_or_else(|| refused(instance, "is not a B/IP port (add_bip_network_port)"))?;
-        let wanted = self.interface;
-        if wanted.is_unspecified() || wanted.is_multicast() || wanted.is_broadcast() {
+        };
+        let (configured, configured_port) = match interface {
+            IpAddr::V6(_) => {
+                let address = octets(port, PropertyIdentifier::IPV6_ADDRESS)
+                    .and_then(|bytes| <[u8; 16]>::try_from(bytes).ok())
+                    .ok_or_else(|| {
+                        refused(instance, "is not a B/IPv6 port (add_bip6_network_port)")
+                    })?;
+                (
+                    IpAddr::from(address),
+                    unsigned(port, PropertyIdentifier::BACNET_IPV6_UDP_PORT),
+                )
+            }
+            IpAddr::V4(_) => {
+                let address = octets(port, PropertyIdentifier::IP_ADDRESS)
+                    .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+                    .ok_or_else(|| {
+                        refused(instance, "is not a B/IP port (add_bip_network_port)")
+                    })?;
+                (
+                    IpAddr::from(address),
+                    unsigned(port, PropertyIdentifier::BACNET_IP_UDP_PORT),
+                )
+            }
+        };
+        if interface.is_unspecified()
+            || interface.is_multicast()
+            || interface == IpAddr::V4(Ipv4Addr::BROADCAST)
+        {
             return Err(refused(
                 instance,
                 "needs interface to be one concrete unicast address",
             ));
         }
-        if configured != wanted
-            || unsigned(port, PropertyIdentifier::BACNET_IP_UDP_PORT) != Some(u64::from(self.port))
-        {
+        if configured != interface || configured_port != Some(u64::from(udp_port)) {
             return Err(refused(
                 instance,
                 "is configured with an address or UDP port that differs from the \
-                 transport's interface and port",
+                 link's interface and port",
             ));
         }
         Ok(())

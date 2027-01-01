@@ -5,7 +5,7 @@
 use super::super::*;
 use crate::property_metadata::{
     PropertyConformance::{Optional, RequiredRead},
-    PropertyWriteCapability,
+    PropertyPresenceCondition, PropertyWriteCapability,
 };
 use crate::property_metadata::{is_array_property, is_writable_property};
 use bacnet_types::enums::PropertyIdentifier as P;
@@ -48,7 +48,17 @@ fn assert_exact_sets(object: &dyn BACnetObject, all: &[P], required: &[P]) {
     ));
     assert!(!object.cov().is_some_and(|cov| cov.supports_subscribe_cov()));
     for row in metadata.iter() {
-        assert_eq!(row.presence_condition, None);
+        // A group of lifts admits its three rows under LiftGroup (#2961).
+        let lift_row = matches!(
+            row.property_identifier,
+            P::GROUP_MODE | P::LANDING_CALLS | P::LANDING_CALL_CONTROL
+        );
+        assert_eq!(
+            row.presence_condition,
+            lift_row.then_some(PropertyPresenceCondition::LiftGroup),
+            "{:?}",
+            row.property_identifier
+        );
         let expected = if required.contains(&row.property_identifier) {
             RequiredRead
         } else {
@@ -94,7 +104,7 @@ fn assert_indexed_property_list(object: &dyn BACnetObject, all: &[P]) {
 
 #[test]
 fn property_metadata_elevator_group_exact_sets_readable_rows_and_indexed_list() {
-    let object = ElevatorGroupObject::new(1, "EG-1").unwrap();
+    let object = super::lift_group();
     let all = [
         P::OBJECT_IDENTIFIER,
         P::OBJECT_NAME,
@@ -120,7 +130,9 @@ fn property_metadata_elevator_group_exact_sets_readable_rows_and_indexed_list() 
     assert_indexed_property_list(&object, &all);
     assert_eq!(
         object.read_property(P::GROUP_MEMBERS, None).unwrap(),
-        PropertyValue::List(vec![])
+        PropertyValue::List(vec![PropertyValue::ObjectIdentifier(
+            ObjectIdentifier::new(ObjectType::LIFT, 1).unwrap()
+        )])
     );
     // Group_Members is BACnetARRAY (Table 12-76), so the service gate
     // admits an index; Landing_Calls is BACnetLIST and rejects one.
@@ -265,7 +277,7 @@ fn property_metadata_elevator_trio_write_capabilities_match_dispatch() {
     type WriteCase = (fn() -> Box<dyn BACnetObject>, &'static [P], &'static [P]);
     let cases: [WriteCase; 3] = [
         (
-            || Box::new(ElevatorGroupObject::new(1, "EG-1").unwrap()),
+            || Box::new(super::lift_group()),
             &[
                 P::DESCRIPTION,
                 P::GROUP_ID,

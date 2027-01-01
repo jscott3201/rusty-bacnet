@@ -276,8 +276,9 @@ pub(super) fn mask_open_object(app: &mut App) -> usize {
 }
 
 /// The schedule's present value follows the server's wall clock: 1 from 07:00
-/// to 18:00 on weekdays, otherwise 0. Check it is one of the two, then mask
-/// it so the snapshot doesn't depend on the time of day.
+/// to 18:00 on weekdays, otherwise 0, both Enumerated, which a Schedule's
+/// value of any datatype shows as `enumerated:N` (#3046). Check it is one of
+/// the two, then mask it so the snapshot doesn't depend on the time of day.
 fn mask_schedule_value(app: &mut App) {
     let browser = app.browser.as_mut().expect("a device is open");
     let crate::tui::app::browser::ViewState::Ready(view) = &mut browser.view else {
@@ -290,7 +291,7 @@ fn mask_schedule_value(app: &mut App) {
         .expect("the schedule shows its present value");
     let value = row.value.as_mut().expect("present value read");
     assert!(
-        value == "0" || value == "1",
+        value == "enumerated:0" || value == "enumerated:1",
         "schedule present value {value}"
     );
     *value = "#".to_string();

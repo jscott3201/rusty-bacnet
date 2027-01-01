@@ -1,7 +1,8 @@
 //! The fix round of #2115: the first notification after a subscription,
 //! shutdown keeping to its wait, a scheduler's end racing an arrival, and
 //! a one-row batch too large to answer; and from #2115's second PR, the
-//! cancel of a point given up and a renewal behind a busy gate.
+//! cancel of a point given up and a renewal behind a busy gate; and no
+//! scheduler started after a shutdown (#3007).
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -14,6 +15,8 @@ use super::hub::Phase;
 use super::hub::*;
 use super::test_lab::{Lab, RP, RPM, SUBSCRIBE_COV, ai, lab_at, nc, object, routed_at, settle};
 use super::*;
+use crate::client::batch::when;
+use crate::client::contact::Contact;
 
 /// The device notifies as soon as it takes a subscription, which can be
 /// before the start job is back with its scheduler: the receiver must
@@ -52,6 +55,21 @@ async fn shutdown_keeps_to_its_wait_with_a_poll_in_flight() {
     lab.stop().await;
 }
 
+/// A scheduler that a watch or a move racing the shutdown would start
+/// after the shutdown took the hub's tasks isn't started, so none outlives
+/// the shutdown's join (#3007).
+#[tokio::test(start_paused = true)]
+async fn no_scheduler_starts_after_the_shutdown() {
+    let lab = Lab::start(WatchOptions::default()).await;
+    assert!(lab.hub.shutdown(Duration::from_secs(1)).await);
+    let contact = Contact::of(lab.client.low_level(), lab_at());
+    let slot = Arc::new(super::shared::DeviceSlot::new(contact, None));
+    lab.hub.inner.spawn_device(lab_at(), slot);
+    let started = lab.hub.inner.tasks.lock().unwrap().close();
+    assert!(started.is_empty(), "nothing started");
+    lab.stop().await;
+}
+
 /// A point arriving just as its device's scheduler, with nothing left,
 /// goes to end is still served: the end is decided under the table's lock.
 #[tokio::test(start_paused = true)]
@@ -76,38 +94,38 @@ async fn an_arrival_as_the_scheduler_ends_is_served() {
     lab.stop().await;
 }
 
-/// A one-row batch the device still can't answer isn't asked again: that
-/// poll reads the row property by property.
+/// A one-row batch the device still can't answer without the time of restart
+/// isn't asked again: that poll reads the row property by property.
 #[tokio::test(start_paused = true)]
 async fn a_row_too_large_alone_is_read_property_by_property() {
     let lab = Lab::start(WatchOptions::default()).await;
     let lease = lab.hub.watch(object(nc(1))).unwrap();
     settle().await;
-    lab.quirks.abort_rpm.store(2, Ordering::Relaxed);
+    lab.quirks.abort_rpm.store(3, Ordering::Relaxed);
     let from = Instant::now();
     tokio::time::sleep(Duration::from_secs(11)).await;
-    assert_eq!(lab.sent(RPM, from), 1);
-    // And, once, the device's name by the wildcard instance: the poll's
-    // question of which device answers had no answer.
+    assert_eq!(lab.sent(RPM, from), 2);
+    // And the time of restart, alone, as the poll didn't have it.
     assert_eq!(lab.sent(RP, from), POINT_PROPERTIES.len() + 1);
     let snapshot = lease.snapshot();
     assert_eq!((snapshot.polls, snapshot.state), (1, Phase::Live));
+    // And, once, the device's name by the wildcard instance: the poll's
+    // question of which device answers had no answer, so it goes alone
+    // after a wait (#2833).
+    let (alone, polls) = lab.asked(from);
+    assert_eq!((alone.len(), polls.len()), (0, 2));
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(lab.asked(from).0.len(), 1);
     lab.stop().await;
 }
 
-/// Under [`MissingDevice::Fail`], a remote point whose route leaves the
-/// discovery table between attempts is given up, and the subscription an
-/// earlier attempt may have made is cancelled, the way it went. A shutdown
-/// inside that cancel's window waits for it: the cancel is still sent.
+/// A remote point whose subscription went unanswered is dropped: the
+/// subscription that attempt may have made is cancelled, the way it went. A
+/// shutdown inside that cancel's window, queued behind another request at
+/// the device's gate, waits for it: the cancel is still sent.
 #[tokio::test(start_paused = true)]
-async fn shutdown_waits_for_the_cancel_of_a_point_given_up() {
-    let options = WatchOptions {
-        missing: MissingDevice::Fail,
-        poll_floor: Duration::from_secs(1),
-        retry_cov: Backoff::fixed(Duration::from_secs(2)),
-        ..WatchOptions::default()
-    };
-    let lab = Lab::start(options).await;
+async fn shutdown_waits_for_the_cancel_of_a_dropped_point() {
+    let lab = Lab::start(WatchOptions::default()).await;
     lab.route().await;
     lab.quirks.swallow_cov.store(1, Ordering::Relaxed);
     let point = Point {
@@ -117,16 +135,17 @@ async fn shutdown_waits_for_the_cancel_of_a_point_given_up() {
     let lease = lab.hub.watch(point).unwrap();
     tokio::time::sleep(Duration::from_millis(1_100)).await;
     assert_eq!(lab.services(), [RPM, SUBSCRIBE_COV], "unanswered");
-    lab.client.low_level().clear_devices().await;
+    // Past the poll that shows the device there.
+    tokio::time::sleep(Duration::from_secs(10)).await;
     // Another request holds the device's gate, so the cancel waits.
-    let held = lab.client.limits().turn(&routed_at()).await;
+    let held = lab.client.limits().turn(&routed_at()).await.unwrap();
+    drop(lease);
     tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(lease.snapshot().state, Phase::Gone);
-    assert_eq!(lease.snapshot().why, Some(Why::Missing));
     assert_eq!(lab.hub.stats().cancelling, 1);
     let hub = lab.hub.clone();
     let shutdown = tokio::spawn(async move { hub.shutdown(Duration::from_secs(5)).await });
     tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!shutdown.is_finished(), "it waits for the cancel");
     drop(held);
     assert!(shutdown.await.unwrap());
     let services = lab.services();
@@ -137,7 +156,6 @@ async fn shutdown_waits_for_the_cancel_of_a_point_given_up() {
     );
     assert_eq!(services.last(), Some(&SUBSCRIBE_COV));
     assert_eq!(lab.hub.stats().cancelling, 0);
-    drop(lease);
     lab.stop().await;
 }
 
@@ -160,7 +178,7 @@ async fn a_renewal_behind_a_full_budget_request_lands_before_expiry() {
     let start = lab.sent_at(SUBSCRIBE_COV)[0];
     let due = start + lifetime - margin;
     tokio::time::sleep_until(due - Duration::from_secs(1)).await;
-    let held = lab.client.limits().turn(&lab_at()).await;
+    let held = lab.client.limits().turn(&lab_at()).await.unwrap();
     tokio::time::sleep(budget).await;
     drop(held);
     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -207,7 +225,8 @@ async fn a_first_read_folded_late_keeps_the_newer_notification() {
 #[tokio::test(start_paused = true)]
 async fn a_first_read_skips_only_what_a_notification_set() {
     use bacnet_types::enums::PropertyIdentifier;
-    let shared = super::shared::Shared::new(object(ai(1)), 1, 4, lab_at());
+    let shared =
+        super::shared::Shared::new((object(ai(1)), Default::default()), (1, 0), 4, lab_at());
     let seq = std::sync::atomic::AtomicU64::new(0);
     let pv = PropertyIdentifier::PRESENT_VALUE;
     let units = PropertyIdentifier::UNITS;
@@ -229,19 +248,54 @@ async fn a_first_read_skips_only_what_a_notification_set() {
     // A notification before the read ended is older.
     notify(50.0, Instant::now());
     tokio::time::sleep(Duration::from_millis(1)).await;
-    shared.read(&seq, read.clone(), false, Some(Instant::now()));
+    shared.read(&seq, read.clone(), false, Some(Instant::now()), when());
     assert_eq!(shared.snapshot().rows[0].1, Ok(real(10.0)));
 
     // One at the instant the read ended is newer.
     let tied = Instant::now();
     notify(99.0, tied);
-    shared.read(&seq, read.clone(), false, Some(tied));
+    shared.read(&seq, read.clone(), false, Some(tied), when());
     let rows = shared.snapshot().rows;
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert_eq!(rows[0].1, Ok(real(99.0)), "a tie keeps the notification");
     assert_eq!(rows[1].0, units, "the other rows still fold");
 
     // That fold dropped the note: the next start's read folds.
-    shared.read(&seq, read, false, Some(tied));
+    shared.read(&seq, read, false, Some(tied), when());
     assert_eq!(shared.snapshot().rows[0].1, Ok(real(10.0)));
+}
+
+/// A property a first read's answer left out is weighed as one it read
+/// (#3158): having no value replaces an older notification's, and not one
+/// that came at the instant the read ended or just after it.
+#[tokio::test(start_paused = true)]
+async fn a_first_read_s_gap_replaces_only_an_older_notification() {
+    use crate::format::PropertyError;
+    use bacnet_types::enums::PropertyIdentifier;
+    let (pv, flags) = (
+        PropertyIdentifier::PRESENT_VALUE,
+        PropertyIdentifier::STATUS_FLAGS,
+    );
+    let notified = bytes::Bytes::from_static(&[0x44, 0x42, 0xC6, 0, 0]);
+    let a_moment = Duration::from_millis(1);
+    let start = Instant::now() + a_moment;
+    let cases = [
+        (start - a_moment, Err(PropertyError::NoValue)),
+        (start, Ok(notified.clone())),
+        (start + a_moment, Ok(notified.clone())),
+    ];
+    for (at, value) in cases {
+        let point = (object(ai(1)), Default::default());
+        let shared = super::shared::Shared::new(point, (1, 0), 4, lab_at());
+        let seq = std::sync::atomic::AtomicU64::new(0);
+        {
+            let mut state = shared.lock();
+            super::shared::fold(&mut state.snapshot.rows, &[(pv, Ok(notified.clone()))]);
+            state.mark_notified(pv, at);
+        }
+        let gap = |property| (property, Err(PropertyError::NoValue));
+        shared.read(&seq, vec![gap(pv), gap(flags)], false, Some(start), when());
+        let rows = shared.snapshot().rows;
+        assert_eq!(rows, [(pv, value), gap(flags)], "notified {at:?}");
+    }
 }

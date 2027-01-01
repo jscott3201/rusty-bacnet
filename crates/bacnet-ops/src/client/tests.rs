@@ -37,7 +37,7 @@ pub(super) fn oid(object_type: ObjectType, instance: u32) -> ObjectIdentifier {
 }
 
 /// A trend log holding `records` REAL samples, one a minute from midnight.
-fn trend(records: u8) -> TrendLogObject {
+pub(crate) fn trend(records: u8) -> TrendLogObject {
     let mut log = TrendLogObject::new(1, "Zone Temp Log", 100).unwrap();
     for minute in 0..records {
         log.add_record(BACnetLogRecord {
@@ -102,6 +102,24 @@ async fn lab() -> (Client<LoopbackTransport>, BACnetServer<LoopbackTransport>) {
 pub(super) async fn lab_on<C: TransportPort + 'static>(
     wrap: fn(LoopbackTransport) -> C,
 ) -> (Client<C>, BACnetServer<LoopbackTransport>) {
+    let config = ClientConfig {
+        requests: bacnet_types::request_settings::RequestSettings::new()
+            .with_apdu_timeout(std::time::Duration::from_secs(1))
+            .with_apdu_retries(0),
+        ..ClientConfig::default()
+    };
+    let limits = RequestLimits::new(0);
+    lab_with(wrap, config, limits, Default::default()).await
+}
+
+/// [`lab_on`], with the low-level client's `config` and `options` and the
+/// client's `limits`.
+pub(super) async fn lab_with<C: TransportPort + 'static>(
+    wrap: fn(LoopbackTransport) -> C,
+    config: ClientConfig,
+    limits: RequestLimits,
+    options: bacnet_client::client::ClientOptions,
+) -> (Client<C>, BACnetServer<LoopbackTransport>) {
     let identity = DeviceIdentity::new(LAB, 42).unwrap();
     let mut ai = AnalogInputObject::new(1, "Zone Temp", EngineeringUnits::DEGREES_CELSIUS).unwrap();
     ai.set_present_value(21.5);
@@ -124,16 +142,11 @@ pub(super) async fn lab_on<C: TransportPort + 'static>(
         .build()
         .await
         .unwrap();
-    let config = ClientConfig {
-        apdu_timeout_ms: 1_000,
-        apdu_retries: 0,
-        ..ClientConfig::default()
-    };
-    let low = BACnetClient::start(config, wrap(client_port))
+    let low = BACnetClient::start_with_options(config, wrap(client_port), options)
         .await
         .unwrap();
     low.add_device(LAB, &[2]).await.unwrap();
-    let client = Client::new(Arc::new(low), Arc::new(RequestLimits::new(0)));
+    let client = Client::new(Arc::new(low), Arc::new(limits));
     (client, server)
 }
 
@@ -154,7 +167,7 @@ pub(super) async fn stop<C: TransportPort + 'static>(
     let Some(low) = client.into_low_level() else {
         panic!("the test holds the only client");
     };
-    let Ok(mut low) = Arc::try_unwrap(low) else {
+    let Ok(low) = Arc::try_unwrap(low) else {
         panic!("the client holds the only low-level client");
     };
     low.stop().await.unwrap();
@@ -424,12 +437,7 @@ async fn every_call_waits_for_the_device_gate() {
     let ai = oid(ObjectType::ANALOG_INPUT, 1);
     let log = oid(ObjectType::TREND_LOG, 1);
     let wait = std::time::Duration::from_secs(30);
-    let held = client
-        .limits()
-        .gate(&lab_at())
-        .acquire_owned()
-        .await
-        .unwrap();
+    let held = client.limits().turn(&lab_at()).await.unwrap();
     let pv = [PropertyIdentifier::PRESENT_VALUE];
     assert!(
         tokio::time::timeout(

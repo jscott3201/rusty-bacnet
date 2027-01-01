@@ -1,17 +1,20 @@
 //! Endpoint-private ownership projection. There is no source flag in bacnet-objects.
 
-use bacnet_objects::database::AuditOwnership;
+use bacnet_objects::host::{AuditOwnership, AuditReporterRuntime};
 use std::borrow::Cow;
 use std::sync::{Arc, Weak};
 
 use bacnet_objects::audit::{AuditReporterAuthority, AuditReporterObject};
 use bacnet_objects::durable::DurableWrites;
 use bacnet_objects::file::{FileConfiguration, FileStorage};
+use bacnet_objects::host::{
+    AccessEvents, AuditLogForwarding, AuditPolicy, CalendarState, CommandRunner, EnrollmentEval,
+    StagingSource,
+};
 use bacnet_objects::property_metadata::{PropertyMetadata, PropertyWriteCapability};
 use bacnet_objects::traits::{
-    AccessEvents, AuditLog, AuditPolicy, BACnetObject, CalendarState, CommandRunner, CovReporting,
-    EnrollmentEval, EventReporting, LifeSafety, LocalInput, LogBuffer, ReliabilityEval,
-    ScheduleRunner, StagingSource, Timed,
+    AuditLog, BACnetObject, CovReporting, EventReporting, LifeSafety, LocalInput, LogBuffer,
+    ReliabilityEval, ScheduleRunner, Timed,
 };
 use bacnet_types::enums::{ErrorClass, ErrorCode, PropertyIdentifier};
 use bacnet_types::error::Error;
@@ -64,8 +67,8 @@ impl SourceReporter {
 // `trait_tests` runs each method the trait declares and fails on one that does
 // not reach the wrapped object unchanged.
 impl BACnetObject for SourceReporter {
-    fn device_authority_internal(&mut self) -> Option<bacnet_objects::device::DeviceAuthority<'_>> {
-        self.wrapped.device_authority_internal()
+    fn device_authority(&mut self) -> Option<bacnet_objects::device::DeviceAuthority<'_>> {
+        self.wrapped.device_authority()
     }
 
     fn audit_policy(&self) -> Option<&dyn AuditPolicy> {
@@ -162,6 +165,21 @@ impl BACnetObject for SourceReporter {
         Cow::Owned(rows)
     }
 
+    fn check_claim(
+        &self,
+        claimed: bacnet_types::protocol_revision::ProtocolRevision,
+    ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
+        self.wrapped.check_claim(claimed)
+    }
+
+    fn tell_claim(
+        &mut self,
+        claimed: bacnet_types::protocol_revision::ProtocolRevision,
+        token: &bacnet_objects::traits::ClaimToken,
+    ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
+        self.wrapped.tell_claim(claimed, token)
+    }
+
     fn timed(&mut self) -> Option<&mut dyn Timed> {
         self.wrapped.timed()
     }
@@ -236,8 +254,16 @@ impl BACnetObject for SourceReporter {
         self.wrapped.audit_log_mut()
     }
 
+    fn audit_log_forwarding(&self) -> Option<Arc<AuditLogForwarding>> {
+        self.wrapped.audit_log_forwarding()
+    }
+
     fn durable_writes(&mut self) -> Option<&mut dyn DurableWrites> {
         self.wrapped.durable_writes()
+    }
+
+    fn holds_storage_lock(&self) -> bool {
+        self.wrapped.holds_storage_lock()
     }
 
     fn file_configuration(&self) -> Option<&dyn FileConfiguration> {

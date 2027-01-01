@@ -55,6 +55,10 @@ use crate::sc::{ScKeyExchangePolicy, ScPeerChainLimit};
 pub(crate) struct ClientConfigs {
     pub(crate) hub: Arc<rustls::ClientConfig>,
     pub(crate) direct: Arc<rustls::ClientConfig>,
+    /// The verifier stack the hub's configuration installs below its
+    /// observation (#2852): what a port's hub-chain check asks, so the
+    /// check and a hub dial cannot differ.
+    pub(crate) hub_verifier: Arc<dyn ServerCertVerifier>,
 }
 
 /// The largest file the `from_pem_files` constructors read, in bytes:
@@ -76,6 +80,9 @@ pub(crate) struct Material {
     /// library reads it (`None` where it reads none): what the
     /// authentication policy's start-up check looks at (#2872).
     pub(crate) anchor_keys: Arc<[Option<SubjectPublicKeyInfoDer<'static>>]>,
+    /// Each CA certificate as it was given, in bundle order: what a
+    /// BACnet/SC port names as its issuers (#2852).
+    pub(crate) anchors: Arc<[CertificateDer<'static>]>,
     /// This end's chain, leaf first and nonempty, with the key the TLS
     /// library loaded for it. aws-lc clears the key when the last
     /// configuration holding it drops.
@@ -151,12 +158,53 @@ impl Material {
         Ok(Self {
             roots: Arc::new(trusted.roots),
             anchor_keys: trusted.keys.into(),
+            anchors: trusted.anchors.into(),
             certified: Arc::new(certified),
         })
     }
 }
 
 impl Material {
+    /// This identity's key under other certificates (#2852): `issuers` as
+    /// the only trust, and `leaf`, alone, as the chain. The key is the one
+    /// already parsed and held; it is not read again, copied or exported.
+    ///
+    /// Every check is the TLS library's: each issuer is taken as a trust
+    /// anchor by its own store, the leaf is parsed by its own parser, and
+    /// the leaf's public key is compared with the held key's by
+    /// [`CertifiedKey::keys_match`] (rustls 0.23.47, `crypto/signer.rs`).
+    /// Unlike [`CertifiedKey::from_der`], a key that cannot name its
+    /// public half counts as a mismatch: a certificate nobody could tie to
+    /// the device's key is not installed.
+    pub(crate) fn recertified(
+        &self,
+        issuers: Vec<CertificateDer<'static>>,
+        leaf: CertificateDer<'static>,
+    ) -> Result<Self, ScTlsConfigError> {
+        let mut trusted = Trust::empty();
+        for (index, cert) in issuers.into_iter().enumerate() {
+            trusted.add(index, cert)?;
+        }
+        let trusted = nonempty(trusted)?;
+        let unusable = |source| ScTlsConfigError::UnusableCertificate {
+            input: ScTlsInput::CertificateChain,
+            index: 0,
+            source,
+        };
+        rustls::server::ParsedCertificate::try_from(&leaf).map_err(unusable)?;
+        let certified = CertifiedKey::new(vec![leaf], Arc::clone(&self.certified.key));
+        certified.keys_match().map_err(|source| match source {
+            rustls::Error::InconsistentKeys(_) => ScTlsConfigError::KeyMismatch,
+            source => unusable(source),
+        })?;
+        Ok(Self {
+            roots: Arc::new(trusted.roots),
+            anchor_keys: trusted.keys.into(),
+            anchors: trusted.anchors.into(),
+            certified: Arc::new(certified),
+        })
+    }
+
     /// The identity as rustls's own single-certificate resolver, which is
     /// what its `with_single_cert` and `with_client_auth_cert` wrap the key
     /// in; built here from the key already parsed, so no DER is needed.
@@ -174,20 +222,23 @@ impl Material {
         local: Local,
         hub: &HubSettings,
     ) -> Result<ClientConfigs, ScTlsConfigError> {
-        let direct = Arc::new(self.client_config(local, None)?);
+        let (direct, verifier) = self.client_config(local, None)?;
+        let direct = Arc::new(direct);
         if !hub.relaxed_or_pinned() {
             return Ok(ClientConfigs {
                 hub: Arc::clone(&direct),
                 direct,
+                hub_verifier: verifier,
             });
         }
-        let mut relaxed = self.client_config(local, Some(hub))?;
+        let (mut relaxed, hub_verifier) = self.client_config(local, Some(hub))?;
         // Every hub connection runs the chain and pin checks, and its
         // report says what this connection's certificate showed.
         relaxed.resumption = rustls::client::Resumption::disabled();
         Ok(ClientConfigs {
             hub: Arc::new(relaxed),
             direct,
+            hub_verifier,
         })
     }
 
@@ -248,11 +299,13 @@ impl Material {
     /// name verification and no revocation lists, and a server that
     /// presents more certificates than the peer chain limit is refused
     /// (#2891). With `hub`, the hub identity wrapper applies those settings.
+    /// The verifier stack it installs below the observation comes back
+    /// beside it.
     fn client_config(
         &self,
         local: Local,
         hub: Option<&HubSettings>,
-    ) -> Result<rustls::ClientConfig, ScTlsConfigError> {
+    ) -> Result<(rustls::ClientConfig, Arc<dyn ServerCertVerifier>), ScTlsConfigError> {
         let chain_limit = local.peer_chain_limit;
         let provider = Arc::new(super::key_exchange::provider(
             local.key_exchange.policy,
@@ -261,13 +314,15 @@ impl Material {
         // The stable wrappers observe the presented chain, then count it,
         // without deciding trust.
         let counted = self.server_verifier(&provider, chain_limit, hub)?;
-        let observed = super::attempt_capture::ObservingVerifier::new(counted, chain_limit);
-        Ok(rustls::ClientConfig::builder_with_provider(provider)
+        let observed =
+            super::attempt_capture::ObservingVerifier::new(Arc::clone(&counted), chain_limit);
+        let config = rustls::ClientConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(refused)?
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(observed))
-            .with_client_cert_resolver(self.identity_resolver()))
+            .with_client_cert_resolver(self.identity_resolver());
+        Ok((config, counted))
     }
 
     /// The TLS 1.3 server configuration for `local` with the key-exchange
@@ -399,6 +454,7 @@ fn malformed(input: ScTlsInput, error: &rustls::pki_types::pem::Error) -> ScTlsC
 struct Trust {
     roots: RootCertStore,
     keys: Vec<Option<SubjectPublicKeyInfoDer<'static>>>,
+    anchors: Vec<CertificateDer<'static>>,
 }
 
 impl Trust {
@@ -406,6 +462,7 @@ impl Trust {
         Self {
             roots: RootCertStore::empty(),
             keys: Vec::new(),
+            anchors: Vec::new(),
         }
     }
 
@@ -413,13 +470,14 @@ impl Trust {
     fn add(&mut self, index: usize, cert: CertificateDer<'static>) -> Result<(), ScTlsConfigError> {
         let key = super::authentication::public_key(&cert);
         self.roots
-            .add(cert)
+            .add(cert.clone())
             .map_err(|source| ScTlsConfigError::UnusableCertificate {
                 input: ScTlsInput::CaBundle,
                 index,
                 source,
             })?;
         self.keys.push(key);
+        self.anchors.push(cert);
         Ok(())
     }
 }

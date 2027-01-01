@@ -94,8 +94,9 @@ async fn lab_on<C: TransportPort + 'static>(
         .await
         .unwrap();
     let config = ClientConfig {
-        apdu_timeout_ms: 1_000,
-        apdu_retries: 0,
+        requests: bacnet_types::request_settings::RequestSettings::new()
+            .with_apdu_timeout(std::time::Duration::from_secs(1))
+            .with_apdu_retries(0),
         ..ClientConfig::default()
     };
     let client = BACnetClient::start(config, wrap(client_port))
@@ -114,7 +115,7 @@ fn by_instance(instance: u32) -> Destination {
 }
 
 async fn stop<C: TransportPort + 'static>(
-    mut client: BACnetClient<C>,
+    client: BACnetClient<C>,
     mut server: BACnetServer<LoopbackTransport>,
 ) {
     client.stop().await.unwrap();

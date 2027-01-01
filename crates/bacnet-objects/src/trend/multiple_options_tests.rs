@@ -417,7 +417,7 @@ fn the_window_holds_back_records_and_logs_each_change() {
     write(
         &mut log,
         PropertyIdentifier::STOP_TIME,
-        datetime(crate::clock::UNSPECIFIED_DATETIME),
+        datetime(crate::clock::UNSPECIFIED_DATE_TIME),
     )
     .unwrap();
     assert!(!log.log_buffer_mut().unwrap().refresh_window());
@@ -500,7 +500,7 @@ fn window_writes_refuse_what_is_not_an_actual_moment() {
     );
     assert_eq!(
         read(&log, PropertyIdentifier::START_TIME),
-        datetime(crate::clock::UNSPECIFIED_DATETIME)
+        datetime(crate::clock::UNSPECIFIED_DATE_TIME)
     );
     assert!(log.records().is_empty());
 }

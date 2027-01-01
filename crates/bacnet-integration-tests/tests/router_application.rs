@@ -13,6 +13,7 @@
 //! 9, and hears a network the table lacks refused the way
 //! `BACnetRouter::originate` refuses it.
 
+use bacnet_test_support::{bounded, wait_until};
 use std::time::Duration;
 
 use bacnet_client::client::{BACnetClient, Broadcast, Station};
@@ -163,16 +164,13 @@ impl Site {
 
     /// Wait for a Who-Is answer from `instance`.
     async fn found(&self, instance: u32) -> bacnet_client::discovery::DiscoveredDevice {
-        tokio::time::timeout(Duration::from_secs(2), async {
-            loop {
-                if let Some(found) = self.client.get_device(instance).await.unwrap() {
-                    break found;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
+        let mut found = None;
+        wait_until("the I-Am to arrive", async || {
+            found = self.client.get_device(instance).await.unwrap();
+            found.is_some()
         })
-        .await
-        .expect("the I-Am arrives")
+        .await;
+        found.unwrap()
     }
 }
 
@@ -409,9 +407,8 @@ async fn an_unknown_network_is_refused_as_the_router_refuses_it() {
 
 /// The next NPDU to reach the silent station.
 async fn next_frame(silent: &mut mpsc::Receiver<ReceivedNpdu>) -> Vec<u8> {
-    tokio::time::timeout(Duration::from_secs(2), silent.recv())
+    bounded(silent.recv())
         .await
-        .expect("a frame arrives")
         .expect("the link is open")
         .npdu
         .to_vec()

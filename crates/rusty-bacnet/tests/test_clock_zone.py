@@ -48,8 +48,8 @@ def utc_sync_frame(when: datetime.datetime) -> bytes:
 
 class ClockZoneTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
-        self.server = BACnetServer(DEVICE, interface="127.0.0.1", port=0,
-                                   broadcast_address="127.0.0.1")
+        self.server = BACnetServer.bip(DEVICE, interface="127.0.0.1", port=0,
+                                       broadcast_address="127.0.0.1")
         self.device = ObjectIdentifier(ObjectType.DEVICE, DEVICE)
 
     async def start(self) -> None:
@@ -116,7 +116,7 @@ class ClockZoneTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.local()).date(), datetime.date(2024, 7, 5))
 
         # A peer reads the same pair.
-        async with BACnetClient(interface="127.0.0.1", port=0) as client:
+        async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
             offset = await client.read_property(self.address, self.device, P.UTC_OFFSET)
             summer = await client.read_property(self.address, self.device,
                                                 P.DAYLIGHT_SAVINGS_STATUS)
@@ -124,9 +124,9 @@ class ClockZoneTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_server_starts_in_its_constructors_zone(self) -> None:
         # Four hours behind UTC: five hours west, in daylight saving.
-        self.server = BACnetServer(DEVICE, interface="127.0.0.1", port=0,
-                                   broadcast_address="127.0.0.1",
-                                   utc_offset_minutes=300, daylight_savings=True)
+        self.server = BACnetServer.bip(DEVICE, interface="127.0.0.1", port=0,
+                                       broadcast_address="127.0.0.1",
+                                       utc_offset_minutes=300, daylight_savings=True)
         await self.start()
         self.assertEqual(await self.zone(), (300, True))
         tolerance = datetime.timedelta(seconds=30)
@@ -142,7 +142,7 @@ class ClockZoneTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_without_the_opt_in_a_peer_cannot_write_the_zone(self) -> None:
         await self.start()
-        async with BACnetClient(interface="127.0.0.1", port=0) as client:
+        async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
             for prop, value in ((P.UTC_OFFSET, PropertyValue.signed(300)),
                                 (P.DAYLIGHT_SAVINGS_STATUS, PropertyValue.boolean(True))):
                 with self.subTest(prop=prop), self.assertRaises(BacnetProtocolError) as raised:
@@ -152,13 +152,13 @@ class ClockZoneTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.zone(), (0, False))
 
     async def test_a_peer_write_moves_the_clock_and_keeps_the_sync(self) -> None:
-        self.server = BACnetServer(DEVICE, interface="127.0.0.1", port=0,
-                                   broadcast_address="127.0.0.1", clock_zone_writable=True)
+        self.server = BACnetServer.bip(DEVICE, interface="127.0.0.1", port=0,
+                                       broadcast_address="127.0.0.1", clock_zone_writable=True)
         await self.start()
         synced = datetime.datetime(2024, 7, 4, 13, 15, tzinfo=UTC)
         await self.synchronize(synced)
         tolerance = datetime.timedelta(seconds=30)
-        async with BACnetClient(interface="127.0.0.1", port=0) as client:
+        async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
             await client.write_property(self.address, self.device, P.UTC_OFFSET,
                                         PropertyValue.signed(300))
             await client.write_property(self.address, self.device, P.DAYLIGHT_SAVINGS_STATUS,
@@ -181,8 +181,8 @@ class ClockZoneTests(unittest.IsolatedAsyncioTestCase):
 
     def test_the_constructor_checks_its_zone(self) -> None:
         def build(**zone: object) -> BACnetServer:
-            return BACnetServer(DEVICE, interface="127.0.0.1", port=0,
-                                broadcast_address="127.0.0.1", **zone)
+            return BACnetServer.bip(DEVICE, interface="127.0.0.1", port=0,
+                                    broadcast_address="127.0.0.1", **zone)
 
         for offset in (14, -1, 1441, -1455):
             with self.subTest(offset=offset), self.assertRaises(ValueError):
@@ -194,7 +194,7 @@ class ClockZoneTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(TypeError):
             build(clock_zone_writable="yes")
         for name in ("utc_offset_minutes", "daylight_savings", "clock_zone_writable"):
-            parameter = inspect.signature(BACnetServer).parameters[name]
+            parameter = inspect.signature(BACnetServer.bip).parameters[name]
             self.assertIs(parameter.kind, inspect.Parameter.KEYWORD_ONLY)
         build(utc_offset_minutes=-1440, daylight_savings=True)
 
@@ -229,7 +229,7 @@ class ClockZoneTests(unittest.IsolatedAsyncioTestCase):
         assert method.returns is not None
         self.assertEqual(ast.unparse(method.returns), "Awaitable[None]")
         init = next(node for node in classes["BACnetServer"].body
-                    if isinstance(node, ast.FunctionDef) and node.name == "__init__")
+                    if isinstance(node, ast.FunctionDef) and node.name == "bip")
         keywords = {arg.arg: (ast.unparse(arg.annotation), ast.unparse(default))
                     for arg, default in zip(init.args.kwonlyargs, init.args.kw_defaults)
                     if default is not None}

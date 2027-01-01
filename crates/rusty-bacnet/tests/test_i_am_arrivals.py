@@ -56,7 +56,7 @@ def answering(instance):
 
 class Arrivals(unittest.IsolatedAsyncioTestCase):
     async def client(self):
-        client = rb.BACnetClient(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
+        client = rb.BACnetClient.bip(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
         await client.__aenter__()
 
         async def stop():
@@ -82,7 +82,7 @@ class Arrivals(unittest.IsolatedAsyncioTestCase):
         return address
 
     async def endpoint(self, instance, **options):
-        endpoint = rb.BipEndpoint(instance, interface="127.0.0.1", port=0, **options)
+        endpoint = rb.BACnetNode.bip(instance, interface="127.0.0.1", port=0, **options)
         await endpoint.start()
 
         async def close():
@@ -226,17 +226,17 @@ class IAmArrivalTests(Arrivals):
 
     async def test_an_outbound_i_am_is_left_out(self):
         # A foreign device's broadcast goes to its BBMD alone (Annex J.5),
-        # so nothing comes back to the endpoint's own address.
+        # so nothing comes back to the node's own address.
         def bbmd(data, source):
             if data[:2] == bytes([0x81, REGISTER_FOREIGN_DEVICE]):
                 return [bvll(0x00, b"\x00\x00")]
             return None
         server = self.peer(bbmd)
         endpoint = await self.endpoint(750, foreign_device=rb.ForeignDevice(server.address, ttl=60))
-        await accepted_registration(endpoint)
+        await accepted_registration(endpoint.client)
         own = await endpoint.local_address()
-        arrivals = await endpoint.i_am_arrivals()
-        frames = await endpoint.frames()
+        arrivals = await endpoint.client.i_am_arrivals()
+        frames = await endpoint.client.frames()
         await endpoint.broadcast_i_am()
         while True:
             frame = await asyncio.wait_for(anext(frames), 10)
@@ -252,10 +252,10 @@ class IAmArrivalTests(Arrivals):
     async def test_this_nodes_own_i_am_come_back_is_left_out(self):
         endpoint = await self.endpoint(720, broadcast_address="127.0.0.1")
         own = await endpoint.local_address()
-        arrivals = await endpoint.i_am_arrivals()
-        frames = await endpoint.frames()
+        arrivals = await endpoint.client.i_am_arrivals()
+        frames = await endpoint.client.frames()
         peer = self.peer()
-        # The endpoint's own I-Am goes out, and comes back to its socket as
+        # The node's own I-Am goes out, and comes back to its socket as
         # the broadcast to 127.0.0.1 it is: both frames are tapped.
         await endpoint.broadcast_i_am()
         seen = []
@@ -284,9 +284,9 @@ class IAmArrivalTests(Arrivals):
 
     async def test_loopback_refuses_limited_broadcast_and_still_sees_a_duplicate(self):
         endpoint = await self.endpoint(722)
-        client = await endpoint.client()
-        arrivals = await endpoint.i_am_arrivals()
-        frames = await endpoint.frames()
+        client = endpoint.client
+        arrivals = await endpoint.client.i_am_arrivals()
+        frames = await endpoint.client.frames()
         with self.assertRaisesRegex(rb.BacnetTransportError, r"127\.255\.255\.255.*\(the broadcast_address= keyword\)"):
             await client.who_is(scope="local", low=722, high=722)
 
@@ -307,8 +307,8 @@ class IAmArrivalTests(Arrivals):
 
     async def test_explicit_loopback_broadcast_remains_available(self):
         endpoint = await self.endpoint(723, broadcast_address="127.255.255.255")
-        client = await endpoint.client()
-        frames = await endpoint.frames()
+        client = endpoint.client
+        frames = await endpoint.client.frames()
         await client.who_is(scope="local", low=723, high=723)
         # Startup's What-Is-Network-Number may precede the requested broadcast.
         _, port = self.to(await endpoint.local_address())
@@ -322,15 +322,15 @@ class IAmArrivalTests(Arrivals):
                 self.fail("frame stream ended before the outbound Who-Is")
         await frames.aclose()
 
-    async def test_an_endpoint_sees_arrivals_on_the_socket_its_roles_share(self):
+    async def test_a_node_sees_arrivals_on_the_socket_its_roles_share(self):
         endpoint = await self.endpoint(730)
         other = await self.endpoint(731)
-        arrivals = await endpoint.i_am_arrivals()
+        arrivals = await endpoint.client.i_am_arrivals()
         device = self.peer()
         device.send(bvll(ORIGINAL_BROADCAST, local(i_am(4242))),
                     self.to(await endpoint.local_address()))
         oid = rb.ObjectIdentifier(rb.ObjectType.DEVICE, 731)
-        client = await endpoint.client()
+        client = endpoint.client
         value = await client.read_property(await other.local_address(), oid,
                                            rb.PropertyIdentifier.OBJECT_IDENTIFIER)
         self.assertEqual(value, rb.PropertyValue.object_identifier(oid))
@@ -343,7 +343,7 @@ class IAmArrivalTests(Arrivals):
         with self.assertRaises(StopAsyncIteration):
             await asyncio.wait_for(pending, 10)
         with self.assertRaises(RuntimeError):
-            await endpoint.i_am_arrivals()
+            await endpoint.client.i_am_arrivals()
 
     async def test_cancel_close_and_stop(self):
         client = await self.client()
@@ -371,9 +371,9 @@ class IAmArrivalTests(Arrivals):
             await client.i_am_arrivals()
 
     async def test_the_owner_is_not_kept_alive(self):
-        endpoint = rb.BipEndpoint(740, interface="127.0.0.1", port=0)
+        endpoint = rb.BACnetNode.bip(740, interface="127.0.0.1", port=0)
         await endpoint.start()
-        arrivals = await endpoint.i_am_arrivals()
+        arrivals = await endpoint.client.i_am_arrivals()
         pending = asyncio.ensure_future(anext(arrivals))
         del endpoint
         gc.collect()
@@ -381,9 +381,9 @@ class IAmArrivalTests(Arrivals):
             await asyncio.wait_for(pending, 10)
 
     async def test_arguments_and_inactive_owners_refuse(self):
-        endpoint = rb.BipEndpoint(741, interface="127.0.0.1", port=0)
-        client = rb.BACnetClient(interface="127.0.0.1", port=0)
-        for owner in (endpoint, client):
+        endpoint = rb.BACnetNode.bip(741, interface="127.0.0.1", port=0)
+        client = rb.BACnetClient.bip(interface="127.0.0.1", port=0)
+        for owner in (endpoint.client, client):
             for capacity in (0, 65537):
                 with self.assertRaises(ValueError):
                     owner.i_am_arrivals(capacity=capacity)
@@ -405,7 +405,7 @@ class RoutedArrivalTests(Arrivals):
             await asyncio.wait_for(self.router.close(), 10)
         self.addAsyncCleanup(close)
         self.ports = await self.router.ports()
-        self.routed_client = rb.BACnetClient(
+        self.routed_client = rb.BACnetClient.bip(
             interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
             foreign_device=rb.ForeignDevice(self.ports[0].address, ttl=60))
         await self.routed_client.__aenter__()
@@ -447,8 +447,8 @@ class RoutedArrivalTests(Arrivals):
         self.assertEqual(target, rb.RoutedTarget(5, mac(device.address), router=router))
 
     async def test_a_routed_record_names_the_device_to_read_through_its_router(self):
-        far = rb.BACnetServer(5006, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
-                              foreign_device=rb.ForeignDevice(self.ports[1].address, ttl=60))
+        far = rb.BACnetServer.bip(5006, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
+                                  foreign_device=rb.ForeignDevice(self.ports[1].address, ttl=60))
         far.add_analog_input(1, "Far temperature", 62, 12.5)
         await asyncio.wait_for(far.start(), 10)
 
@@ -472,16 +472,16 @@ class RoutedArrivalTests(Arrivals):
 
 
 class SeatedArrivalTests(Arrivals):
-    """The client an endpoint's ``client()`` returns: it reads the
-    endpoint's link and follows the endpoint's own-echo rule."""
+    """A node's client: it reads the node's link and leaves out the node's
+    own echoes."""
 
-    async def test_a_seated_client_leaves_out_the_endpoints_own_i_am(self):
+    async def test_a_nodes_client_leaves_out_the_nodes_own_i_am(self):
         endpoint = await self.endpoint(760, broadcast_address="127.0.0.1")
         own = await endpoint.local_address()
-        client = await endpoint.client()
-        streams = [await client.i_am_arrivals(), await endpoint.i_am_arrivals()]
-        frames = await endpoint.frames()
-        # Out, and back to the endpoint's socket as the broadcast to
+        client = endpoint.client
+        streams = [await client.i_am_arrivals(), await endpoint.client.i_am_arrivals()]
+        frames = await endpoint.client.frames()
+        # Out, and back to the node's socket as the broadcast to
         # 127.0.0.1 it is.
         await endpoint.broadcast_i_am()
         echoed = False
@@ -490,7 +490,7 @@ class SeatedArrivalTests(Arrivals):
             summary = rb.decode_frame(frame.octets, frame.link)
             echoed = summary.service == "i-am" and frame.direction == "inbound"
         peer = self.peer()
-        # Returned by a BBMD, then another instance at the endpoint's address.
+        # Returned by a BBMD, then another instance at the node's address.
         peer.send(bvll(FORWARDED, mac(own) + local(i_am(760))), self.to(own))
         peer.send(bvll(FORWARDED, mac(own) + local(i_am(9999))), self.to(own))
         for arrivals in streams:
@@ -498,30 +498,23 @@ class SeatedArrivalTests(Arrivals):
             self.assertEqual((record.object_identifier.instance, record.link_source), (9999, own))
             self.assertEqual((arrivals.own_echoes, arrivals.missed), (2, 0))
 
-    async def test_seated_and_endpoint_streams_end_with_their_owners(self):
+    async def test_every_stream_ends_with_the_node(self):
         endpoint = await self.endpoint(761)
         own = await endpoint.local_address()
-        client = await endpoint.client()
-        mine = await client.i_am_arrivals()
-        its = await endpoint.i_am_arrivals()
-        # The client's stop ends its stream and leaves the endpoint's.
-        pending = asyncio.ensure_future(anext(mine))
-        await client.stop()
-        with self.assertRaises(StopAsyncIteration):
-            await asyncio.wait_for(pending, 10)
+        first = await endpoint.client.i_am_arrivals()
         peer = self.peer()
         peer.send(bvll(ORIGINAL_BROADCAST, local(i_am(5))), self.to(own))
-        self.assertEqual((await self.next(its)).object_identifier.instance, 5)
-        # The endpoint's close ends both its stream and a new client's.
-        again = await (await endpoint.client()).i_am_arrivals()
-        waiting = [asyncio.ensure_future(anext(again)), asyncio.ensure_future(anext(its))]
+        self.assertEqual((await self.next(first)).object_identifier.instance, 5)
+        # The node's close ends that stream and a later one.
+        later = await endpoint.client.i_am_arrivals()
+        waiting = [asyncio.ensure_future(anext(stream)) for stream in (first, later)]
         await endpoint.close()
         for waiter in waiting:
             with self.assertRaises(StopAsyncIteration):
                 await asyncio.wait_for(waiter, 10)
         # Neither stream, still held, keeps the socket: its port binds again.
         exclusive(own).close()
-        self.assertEqual((mine.missed, its.missed, again.missed), (0, 0, 0))
+        self.assertEqual((first.missed, later.missed), (0, 0))
 
 
 @unittest.skipUnless(ipv6_loopback(), "this host has no IPv6 loopback")
@@ -534,12 +527,11 @@ class Bip6ArrivalTests(unittest.IsolatedAsyncioTestCase):
         client_port = free_udp6_port()
         while client_port == server_port:
             client_port = free_udp6_port()
-        server = rb.BACnetServer(1234, device_name="B/IPv6 arrivals", transport="ipv6",
-                                 ipv6_interface="::1", port=server_port)
+        server = rb.BACnetServer.ipv6(1234, device_name="B/IPv6 arrivals", interface="::1", port=server_port)
         await asyncio.wait_for(server.start(), 10)
         try:
-            async with rb.BACnetClient(transport="ipv6", ipv6_interface="::1", port=client_port,
-                                       ipv6_device_instance=4321) as client:
+            async with rb.BACnetClient.ipv6(interface="::1", port=client_port,
+                                            device_instance=4321) as client:
                 arrivals = await client.i_am_arrivals()
                 vmac = await asyncio.wait_for(client.resolve_vmac(f"[::1]:{server_port}"), 10)
                 await client.who_is(scope=vmac)
@@ -570,23 +562,22 @@ class ScArrivalTests(ClientScFixture):
         self.assertEqual(record.device_address, "02:00:00:00:00:04")
         self.assertFalse(record.forwarded)
 
-    async def test_an_sc_endpoints_client_gives_its_arrivals(self):
-        # ScEndpoint has no i_am_arrivals() of its own: its client's reads
-        # the endpoint's hub connection.
+    async def test_an_sc_nodes_client_gives_its_arrivals(self):
+        # The arrivals are the node's client's, over its hub connection.
         hub, _ = await self.serving_hub()
-        endpoint = rb.ScEndpoint(device_instance=4106, sc_hub=await hub.url(),
-                                 sc_vmac=b"\x02\0\0\0\0\x05",
-                                 sc_ca_cert=self.path("site.pem"),
-                                 sc_client_cert=self.path("client.pem"),
-                                 sc_client_key=self.path("client.key"),
-                                 sc_device_uuid=mtls.CLIENT_UUID)
+        endpoint = rb.BACnetNode.sc(device_instance=4106, hub=await hub.url(),
+                                    vmac=b"\x02\0\0\0\0\x05",
+                                    ca_cert=self.path("site.pem"),
+                                    client_cert=self.path("client.pem"),
+                                    client_key=self.path("client.key"),
+                                    device_uuid=mtls.CLIENT_UUID)
         await asyncio.wait_for(endpoint.start(), 10)
 
         async def close():
             await asyncio.wait_for(endpoint.close(), 5)
         self.addAsyncCleanup(close)
         self.assertFalse(hasattr(endpoint, "i_am_arrivals"))
-        client = await endpoint.client()
+        client = endpoint.client
         arrivals = await client.i_am_arrivals()
         await client.who_is()
         record = await asyncio.wait_for(anext(arrivals), 10)

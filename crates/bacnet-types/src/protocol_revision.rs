@@ -20,14 +20,13 @@
 //! |---|---|---|
 //! | 22 | 135-2020 | the default |
 //! | 23 | Addendum 135-2020cd: one required TLS 1.3 suite, signature and key exchange for BACnet/SC | nothing to declare; the BACnet/SC transport offers all three |
-//! | 24 | Addenda 135-2020bv, ca, cc and ce | Color and Color Temperature (types 63 and 64), the Lighting Output trims and the lighting colour links |
+//! | 24 | Addenda 135-2020bv, ca, cc and ce | Color and Color Temperature (types 63 and 64), the Lighting Output trims, the lighting colour links, the Schedule's Write_Every_Scheduled_Action and the BACnet/SC rows of the Network Port, whose certificate files and settings take writes: a server starts with such a port at this claim only when it can put them into effect (#2852) |
 //!
 //! Everything here is `no_std` and allocation-free, so a firmware Device
 //! builds its bit strings with the same code a hosted one does.
 
 use core::fmt;
 
-use crate::data_link::DataLink;
 use crate::enums::{ObjectType, PropertyIdentifier, ServiceSupported};
 use crate::primitives::ObjectIdentifier;
 
@@ -61,21 +60,6 @@ impl ProtocolRevision {
 
     /// The highest step of [`Self::LADDER`].
     pub const HIGHEST: Self = Self::R24;
-
-    /// The highest revision a device with a BACnet/SC data link can claim
-    /// for now (#2852): from revision 24 the Network Port object of such a
-    /// link needs the BACnet/SC properties of Addendum 135-2020cc, which
-    /// this stack's does not have.
-    ///
-    /// [`check_data_link`](Self::check_data_link) applies it wherever the
-    /// link is known: a server's and an endpoint's own transport at start,
-    /// and each port of a router whose application port hosts a device.
-    /// One case is out of its reach: a device on another link that only
-    /// declares a BACnet/SC port in its identity. That declaration is a
-    /// Network Port of type VIRTUAL, as a loopback's is, so nothing can
-    /// tell the two apart until #2852 gives the BACnet/SC port its own
-    /// properties.
-    pub const HIGHEST_WITH_SECURE_CONNECT: Self = Self::R23;
 
     /// Every revision a device built on this stack may claim, lowest first.
     pub const LADDER: &'static [Self] = &[Self::R22, Self::R23, Self::R24];
@@ -114,13 +98,28 @@ impl ProtocolRevision {
         if self.0 >= Self::R24.0 { 65 } else { 63 }
     }
 
-    /// The lowest step of the ladder that defines `object_type`, or `None`
-    /// for a standard type no step defines: one newer than the ladder, or
-    /// Network Security (38), which revision 22 removed. Clause 21 keeps
-    /// position 38 in both the object-type enumeration and the
-    /// supported-types string as a removed entry, so the string keeps its
-    /// length and that bit is never set. A proprietary type (128 and up)
-    /// belongs to its vendor, not to a revision, so every step takes it.
+    /// The lowest step of the ladder that takes something `revision`
+    /// introduced, or `None` past [`Self::HIGHEST`].
+    pub const fn lowest_step_from(revision: u16) -> Option<Self> {
+        let mut step = 0;
+        while step < Self::LADDER.len() {
+            if Self::LADDER[step].0 as u16 >= revision {
+                return Some(Self::LADDER[step]);
+            }
+            step += 1;
+        }
+        None
+    }
+
+    /// The lowest step of the ladder that defines `object_type`, read from
+    /// the revision its table entry is marked with
+    /// ([`ObjectType::introduced_in`]), or `None` for a standard type no
+    /// step defines: an unnamed one, one newer than the ladder, or Network
+    /// Security (38), which revision 22 removed. Clause 21 keeps position 38
+    /// in both the object-type enumeration and the supported-types string
+    /// as a removed entry, so the string keeps its length and that bit is
+    /// never set. A proprietary type (128 and up) belongs to its vendor, not
+    /// to a revision, so every step takes it.
     pub const fn introducing(object_type: ObjectType) -> Option<Self> {
         let raw = object_type.to_raw();
         if raw >= 128 {
@@ -129,14 +128,10 @@ impl ProtocolRevision {
         if raw == ObjectType::NETWORK_SECURITY.to_raw() {
             return None;
         }
-        let mut step = 0;
-        while step < Self::LADDER.len() {
-            if (raw as usize) < Self::LADDER[step].object_types_supported_bits() {
-                return Some(Self::LADDER[step]);
-            }
-            step += 1;
+        match object_type.introduced_in() {
+            Some(revision) => Self::lowest_step_from(revision),
+            None => None,
         }
-        None
     }
 
     /// Whether a device claiming this revision may hold an object of
@@ -155,38 +150,28 @@ impl ProtocolRevision {
     /// standard property arrived; an object's metadata rows carry no
     /// revision of their own.
     ///
-    /// By identifier, from Clause 21 of 135-2020 and the property lists of
-    /// the published addenda:
+    /// The revision is the one the identifier's table entry is marked with
+    /// ([`PropertyIdentifier::introduced_in`]). Every identifier 135-2020
+    /// numbers (0 to 507, named or not) is revision 22 without a look-up,
+    /// and so is the vendor range (512 to 4194303): a proprietary
+    /// identifier belongs to its vendor, not to a revision, so every step
+    /// takes it. Above that, an identifier the table doesn't name has no
+    /// step. When the ladder grows, a later property becomes servable under
+    /// a claim of its revision; until then it can't reach the wire under a
+    /// claim that does not define it.
     ///
-    /// | Identifiers | Numbered by | Revision |
-    /// |---|---|---|
-    /// | 0 to 507 | 135-2020 | 22 |
-    /// | 508 to 511 | Addendum 135-2020cc (Network Port) | 24 |
-    /// | 512 to 4194303 | a vendor | every step |
-    /// | 4194304 to 4194327 | Addendum 135-2020cc (BACnet/SC Network Port) | 24 |
-    /// | 4194328 to 4194332 | Addendum 135-2020ca, in its errata of 2023-01-05 | 24 |
-    /// | 4194333 | Addendum 135-2020bv (Schedule) | 24 |
-    /// | 4194334 to 4194337 | Addendum 135-2020ca, in its errata | 24 |
-    /// | 4194338 and up | revision 27 and later (Addenda bx, cj, cp and on) | `None` |
-    ///
-    /// A proprietary identifier belongs to its vendor, not to a revision,
-    /// so every step takes it. When the ladder grows, the last row gives
-    /// up the identifiers of the new step; until then a later property
-    /// can't reach the wire under a claim that does not define it.
-    ///
-    /// The table is by identifier alone, so it can't express an older
+    /// The look-up is by identifier alone, so it can't express an older
     /// identifier that a later addendum adds to an existing object type.
     /// No stock object has such a row today.
     pub const fn introducing_property(property: PropertyIdentifier) -> Option<Self> {
         match property.to_raw() {
             // 135-2020, and the vendor range.
             0..=507 | 512..=4_194_303 => Some(Self::R22),
-            // Addendum cc: Network Port, then its BACnet/SC properties.
-            508..=511 | 4_194_304..=4_194_327 => Some(Self::R24),
-            // Addenda ca and bv (write-every-scheduled-action, 4194333).
-            4_194_328..=4_194_337 => Some(Self::R24),
-            // Later than the ladder.
-            _ => None,
+            // The later identifiers, by their marks.
+            _ => match property.introduced_in() {
+                Some(revision) => Self::lowest_step_from(revision),
+                None => None,
+            },
         }
     }
 
@@ -195,20 +180,6 @@ impl ProtocolRevision {
         match Self::introducing_property(property) {
             Some(needs) => needs.0 <= self.0,
             None => false,
-        }
-    }
-
-    /// Refuse this claim for a device on `link`: past
-    /// [`Self::HIGHEST_WITH_SECURE_CONNECT`] on BACnet/SC (#2852). Every
-    /// other link takes every step.
-    pub const fn check_data_link(self, link: DataLink) -> Result<(), RevisionError> {
-        if matches!(link, DataLink::Sc) && self.0 > Self::HIGHEST_WITH_SECURE_CONNECT.0 {
-            Err(RevisionError::SecureConnectPort {
-                claimed: self,
-                highest: Self::HIGHEST_WITH_SECURE_CONNECT,
-            })
-        } else {
-            Ok(())
         }
     }
 
@@ -484,16 +455,6 @@ pub enum RevisionError {
         /// The claim the database keeps.
         claimed: ProtocolRevision,
     },
-    /// A device with a BACnet/SC port can't claim `claimed` yet: from
-    /// revision 24 such a port's Network Port object needs the BACnet/SC
-    /// properties of Addendum 135-2020cc, which this stack does not have
-    /// (#2852). The highest claim it can make is `highest`.
-    SecureConnectPort {
-        /// The refused claim.
-        claimed: ProtocolRevision,
-        /// The highest claim a device with a BACnet/SC port can make.
-        highest: ProtocolRevision,
-    },
 }
 
 impl fmt::Display for RevisionError {
@@ -571,17 +532,15 @@ impl fmt::Display for RevisionError {
                 "the claimed protocol revision stays {claimed} while a server or endpoint \
                  serves the database"
             ),
-            Self::SecureConnectPort { claimed, highest } => write!(
-                f,
-                "a device with a BACnet/SC port can't claim protocol revision {claimed} yet: \
-                 its Network Port object lacks the BACnet/SC properties that revision needs \
-                 (#2852); claim {highest} or lower"
-            ),
         }
     }
 }
 
 impl core::error::Error for RevisionError {}
+
+#[cfg(test)]
+#[path = "protocol_revision_tests.rs"]
+mod marks_tests;
 
 #[cfg(test)]
 mod tests {
@@ -725,42 +684,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_secure_connect_limit_names_both_revisions() {
-        use crate::data_link::DataLink;
-        assert_eq!(
-            ProtocolRevision::HIGHEST,
-            *ProtocolRevision::LADDER.last().unwrap()
-        );
-        for link in [
-            DataLink::Bip,
-            DataLink::Bip6,
-            DataLink::Mstp,
-            DataLink::Ethernet,
-        ] {
-            for step in ProtocolRevision::LADDER {
-                assert_eq!(step.check_data_link(link), Ok(()), "{link:?} {step}");
-            }
-        }
-        assert_eq!(ProtocolRevision::R22.check_data_link(DataLink::Sc), Ok(()));
-        assert_eq!(ProtocolRevision::R23.check_data_link(DataLink::Sc), Ok(()));
-        let refused = ProtocolRevision::R24
-            .check_data_link(DataLink::Sc)
-            .unwrap_err();
-        assert_eq!(
-            refused,
-            RevisionError::SecureConnectPort {
-                claimed: ProtocolRevision::R24,
-                highest: ProtocolRevision::R23,
-            }
-        );
-        let text = std::format!("{refused}");
-        assert!(
-            text.contains("24") && text.contains("23") && text.contains("#2852"),
-            "{text}"
-        );
-    }
-
     /// Clause 21 keeps position 38 as a removed entry: no step defines
     /// Network Security, and the refusal doesn't call it a newer type.
     #[test]
@@ -838,6 +761,19 @@ mod tests {
             (P::HIGH_END_TRIM, 4_194_335, R24),
             (P::LOW_END_TRIM, 4_194_336, R24),
             (P::TRIM_FADE_TIME, 4_194_337, R24),
+            // Addenda 135-2020bx (27), cj (28) and cp (29): past the ladder.
+            (P::DEVICE_ADDRESS_PROXY_ENABLE, 4_194_338, None),
+            (P::DEVICE_ADDRESS_PROXY_TABLE, 4_194_339, None),
+            (P::DEVICE_ADDRESS_PROXY_TIMEOUT, 4_194_340, None),
+            (P::DEFAULT_ON_VALUE, 4_194_341, None),
+            (P::LAST_ON_VALUE, 4_194_342, None),
+            (P::AUTHORIZATION_CACHE, 4_194_343, None),
+            (P::AUTHORIZATION_GROUPS, 4_194_344, None),
+            (P::AUTHORIZATION_POLICY, 4_194_345, None),
+            (P::AUTHORIZATION_SCOPE, 4_194_346, None),
+            (P::AUTHORIZATION_SERVER, 4_194_347, None),
+            (P::AUTHORIZATION_STATUS, 4_194_348, None),
+            (P::MAX_PROXIED_I_AMS_PER_SECOND, 4_194_349, None),
         ];
         for (property, raw, revision) in table {
             assert_eq!(property.to_raw(), raw, "{property}");

@@ -379,13 +379,15 @@ impl ReadRangeAck {
         // [3] resultFlags
         let (content, end) = decode_ctx_primitive(data, offset, 3, "ReadRange ACK result-flags")?;
         let (unused_bits, bits) = primitives::decode_bit_string(content)?;
-        if unused_bits != 5 || bits.len() != 1 || bits[0] & 0x1f != 0 {
-            return Err(Error::decoding(
-                offset,
-                "ReadRange ACK result-flags must contain three bits with zero padding",
-            ));
-        }
-        let b = bits[0];
+        let b = match *bits {
+            [octet] if unused_bits == 5 && octet & 0x1f == 0 => octet,
+            _ => {
+                return Err(Error::decoding(
+                    offset,
+                    "ReadRange ACK result-flags must contain three bits with zero padding",
+                ));
+            }
+        };
         let result_flags = (b & 0x80 != 0, b & 0x40 != 0, b & 0x20 != 0);
         offset = end;
 

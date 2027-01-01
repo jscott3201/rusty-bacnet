@@ -230,6 +230,7 @@ const CONSTRUCTED: &[(&str, D)] = &[
     ("0-BACnetEventParameter", D::EventParameter),
     ("0-BACnetFaultParameter", D::FaultParameter),
     ("0-BACnetFDTEntry", D::FdtEntry),
+    ("0-BACnetHealth", D::Health),
     ("0-BACnetHostNPort", D::HostNPort),
     ("0-BACnetLandingCallStatus", D::LandingCallStatus),
     ("0-BACnetLandingDoorStatus", D::LandingDoorStatus),
@@ -258,6 +259,16 @@ const CONSTRUCTED: &[(&str, D)] = &[
     ("0-BACnetPropertyAccessResult", D::PropertyAccessResult),
     ("0-BACnetRecipient", D::Recipient),
     ("0-BACnetRouterEntry", D::RouterEntry),
+    ("0-BACnetSCDirectConnection", D::ScDirectConnection),
+    (
+        "0-BACnetSCFailedConnectionRequest",
+        D::ScFailedConnectionRequest,
+    ),
+    ("0-BACnetSCHubConnection", D::ScHubConnection),
+    (
+        "0-BACnetSCHubFunctionConnection",
+        D::ScHubFunctionConnection,
+    ),
     ("0-BACnetScale", D::Scale),
     ("0-BACnetSetpointReference", D::SetpointReference),
     ("0-BACnetShedLevel", D::ShedLevel),
@@ -280,7 +291,6 @@ const UNMAPPED: &[(&str, &str)] = &[
         "0-BACnetAccumulatorRecord",
         "Logging_Record isn't modelled yet",
     ),
-    ("0-BACnetHealth", "a port health row added after 2020"),
     ("0-BACnetOptionalBinaryLightingPV", PRIORITY_ELEMENT),
     ("0-BACnetOptionalBitString", PRIORITY_ELEMENT),
     ("0-BACnetOptionalDate", PRIORITY_ELEMENT),
@@ -293,16 +303,10 @@ const UNMAPPED: &[(&str, &str)] = &[
     ("0-BACnetOptionalOctetString", PRIORITY_ELEMENT),
     ("0-BACnetOptionalTime", PRIORITY_ELEMENT),
     ("0-BACnetOptionalTimePattern", PRIORITY_ELEMENT),
-    ("0-BACnetSCDirectConnection", SC_ROW),
-    ("0-BACnetSCFailedConnectionRequest", SC_ROW),
-    ("0-BACnetSCHubConnection", SC_ROW),
-    ("0-BACnetSCHubFunctionConnection", SC_ROW),
 ];
 
 /// Used only as a Priority_Array element, where 2020 has BACnetPriorityValue.
 const PRIORITY_ELEMENT: &str = "a Priority_Array element type; ours is PriorityValue";
-/// Used only by the BACnet/SC port rows added after 2020.
-const SC_ROW: &str = "a BACnet/SC port row added after 2020";
 
 /// What the mapping makes of the file's names.
 struct Mapping {

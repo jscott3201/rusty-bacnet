@@ -1,13 +1,22 @@
 //! `bacnet mcp serve --stdio` as an agent host launches it: JSON-RPC on
-//! stdin and stdout, logs on stderr only (#2066). A live server needs an
-//! authorized profile; `--passive` alone needs none.
+//! stdin and stdout, logs on stderr only (#2066), and an exit soon after
+//! the host closes stdin (#3123). A live server needs an authorized
+//! profile; `--passive` alone needs none.
 #![cfg(feature = "mcp")]
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
+use bacnet_test_support::DEADLINE;
 use serde_json::{Value, json};
+
+/// How long the server may take to exit once the host closes its stdin
+/// (#3123): a host that removes the server's files next, as the release's
+/// bundle smoke test does, can't while it runs on Windows.
+const EXIT_BOUND: Duration = Duration::from_secs(5);
 
 /// A B/IP profile on loopback, as a person would write one.
 const PROFILE: &str = "version = 1\ntransport = \"bip\"\n\n[bip]\ninterface = \"127.0.0.1\"\n\
@@ -31,7 +40,8 @@ fn bacnet(config: Option<&Path>) -> Command {
 }
 
 /// Run the server with `args`, send `requests` (one JSON-RPC message a
-/// line), close stdin, and return its stdout lines and stderr.
+/// line), close stdin, and return its stdout lines and stderr, once it has
+/// exited 0 within [`EXIT_BOUND`] of the close.
 fn session(args: &[&str], config: Option<&Path>, requests: &[Value]) -> (Vec<String>, String) {
     let mut child = bacnet(config)
         .args(args)
@@ -41,8 +51,23 @@ fn session(args: &[&str], config: Option<&Path>, requests: &[Value]) -> (Vec<Str
         .spawn()
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
+    // Both streams are read on threads of their own, so every wait below
+    // is bounded and a full stderr pipe can't stall the server.
     let stdout = BufReader::new(child.stdout.take().unwrap());
-    let mut lines = stdout.lines();
+    let (sender, lines) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in stdout.lines() {
+            if sender.send(line.unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut stderr = child.stderr.take().unwrap();
+    let errors = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        stderr.read_to_end(&mut text).unwrap();
+        String::from_utf8_lossy(&text).into_owned()
+    });
     let mut out = Vec::new();
     for request in requests {
         writeln!(stdin, "{request}").unwrap();
@@ -50,7 +75,7 @@ fn session(args: &[&str], config: Option<&Path>, requests: &[Value]) -> (Vec<Str
         // A request with an id gets its answer before the next goes.
         if request.get("id").is_some() {
             loop {
-                let line = lines.next().expect("an answer").unwrap();
+                let line = lines.recv_timeout(DEADLINE).expect("an answer");
                 let done = serde_json::from_str::<Value>(line.trim_end_matches('\r'))
                     .is_ok_and(|v| v["id"] == request["id"]);
                 out.push(line);
@@ -61,10 +86,28 @@ fn session(args: &[&str], config: Option<&Path>, requests: &[Value]) -> (Vec<Str
         }
     }
     drop(stdin);
-    out.extend(lines.map(Result::unwrap));
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success(), "exit {:?}", output.status);
-    (out, String::from_utf8_lossy(&output.stderr).into_owned())
+    // Nothing else holds the server's stdout, so it ends as the server
+    // exits.
+    let closed = Instant::now();
+    loop {
+        match lines.recv_timeout(EXIT_BOUND.saturating_sub(closed.elapsed())) {
+            Ok(line) => out.push(line),
+            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!(
+                    "the server was still running {EXIT_BOUND:?} after its stdin closed: {:?}",
+                    errors.join()
+                );
+            }
+        }
+    }
+    reader.join().unwrap();
+    let status = child.wait().unwrap();
+    let stderr = errors.join().unwrap();
+    assert!(status.success(), "exit {status:?}: {stderr}");
+    (out, stderr)
 }
 
 /// A command that must refuse: its stderr, after checking it failed and
@@ -291,6 +334,39 @@ fn the_bundle_smoke_profile_serves_the_manifests_tools() {
     served.sort_unstable();
     listed.sort_unstable();
     assert_eq!(served, listed);
+}
+
+/// The bundle smoke test's own store on Windows (#3123): a directory made
+/// private as Python's `os.mkdir(path, 0o700)` and `tempfile.mkdtemp` make
+/// one there, open to SYSTEM, Administrators and OWNER RIGHTS alone, so the
+/// workspace inherits a direct OWNER RIGHTS entry. The server serves from
+/// it and exits once stdin closes.
+#[cfg(windows)]
+#[test]
+fn a_store_python_made_private_serves() {
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/release/mcpb");
+    let profile = std::fs::read_to_string(release.join("smoke-profile.toml")).unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let made = Command::new("icacls")
+        .arg(config.path())
+        .args([
+            "/inheritance:r",
+            "/grant:r",
+            "*S-1-5-18:(OI)(CI)F",
+            "*S-1-5-32-544:(OI)(CI)F",
+            "*S-1-3-4:(OI)(CI)F",
+        ])
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    std::fs::create_dir_all(config.path().join("profiles")).unwrap();
+    std::fs::write(config.path().join("profiles/site.toml"), profile).unwrap();
+    let (lines, _) = session(
+        &["mcp", "serve", "--stdio", "--profile", "site"],
+        Some(config.path()),
+        &requests(),
+    );
+    assert_json_rpc_only(&lines);
 }
 
 /// A refusal reads as plain text on stderr, as an agent host's log shows

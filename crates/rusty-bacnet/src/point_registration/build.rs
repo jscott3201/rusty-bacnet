@@ -1,4 +1,4 @@
-//! Build a [`Registration`], the same way for `BACnetServer` and the endpoints.
+//! Build a [`Registration`].
 //!
 //! Inside the build that [`keep_reporting`] runs, so before storage
 //! attaches: the object, its Value keywords, its initial value and its
@@ -58,7 +58,9 @@ impl Registration {
                             name,
                             EngineeringUnits::from_raw(*units),
                         )?;
-                        local_input(&mut object, PropertyValue::Real(*present_value))?;
+                        if let Some(initial) = present_value {
+                            local_input(&mut object, PropertyValue::Real(*initial))?;
+                        }
                         parameters.apply(&mut object)?;
                         Ok(object)
                     },

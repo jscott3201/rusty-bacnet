@@ -3,7 +3,8 @@ use super::audit_reporter::DeliveryCompletion;
 use super::event_recipient_route::ConfirmedRecipientRoute;
 use super::notification_transactions::AuditFailureTicket;
 use super::*;
-use bacnet_objects::audit::{AuditReporterStatus, AuditSendDelay};
+use bacnet_objects::audit::AuditSendDelay;
+use bacnet_objects::host::AuditReporterStatus;
 use bacnet_types::primitives::BACnetTimeStamp;
 use bacnet_types::sync::MutexExt;
 use std::collections::VecDeque;
@@ -77,7 +78,7 @@ pub(super) struct AuditBatchQueue {
     pub(super) finished: tokio::sync::Notify,
 }
 impl AuditBatchQueue {
-    pub(super) fn new(association: &bacnet_objects::audit::TargetAuditAssociation) -> Arc<Self> {
+    pub(super) fn new(association: &bacnet_objects::host::TargetAuditAssociation) -> Arc<Self> {
         Arc::new(Self {
             state: std::sync::Mutex::new(State {
                 lanes: association

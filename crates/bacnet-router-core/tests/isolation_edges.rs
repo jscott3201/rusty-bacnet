@@ -211,8 +211,10 @@ fn a_busy_or_unreachable_blocked_route_still_draws_reason_1() {
     );
 }
 
-/// A blocked frame whose SNET is a network of the other isolated port
-/// draws no reject at all: its origin would be reached through that port.
+/// A frame whose SNET is a network of the other isolated port draws no
+/// reject at all: its origin would be reached through that port. Since
+/// #2837 such a frame is dropped before isolation is asked, as any whose
+/// SNET lies behind another port is.
 #[test]
 fn an_origin_on_the_other_isolated_ports_network_gets_no_reject() {
     let mut router = with_routes(Options::HOSTED);
@@ -220,11 +222,17 @@ fn an_origin_on_the_other_isolated_ports_network_gets_no_reject() {
     frame.destination = Some(addr(2, &[7]));
     frame.source = Some(addr(2, &[9]));
     let (outcome, sent) = deliver(&mut router, &mut Permissive, 2, NODE, &bytes(&frame), at(1));
-    assert_eq!(outcome, Outcome::Discarded(Discard::Isolated));
+    assert_eq!(
+        outcome,
+        Outcome::Discarded(Discard::SourceBehindOtherPort {
+            snet: 2,
+            behind: PortId(1)
+        })
+    );
     assert!(sent.is_empty(), "{sent:?}");
     assert_eq!(
         router.counters(),
-        router_counts(|counts| counts.isolated_drops = 1)
+        router_counts(|counts| counts.source_behind_other_port_drops = 1)
     );
 }
 

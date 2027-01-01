@@ -19,11 +19,12 @@ use bacnet_encoding::constructed::{
     decode_authentication_factor_format, decode_authentication_policy, decode_bdt_entry,
     decode_calendar_entry, decode_cov_subscription, decode_daily_schedule, decode_date_range,
     decode_destination, decode_device_object_property_reference, decode_device_object_reference,
-    decode_event_parameter, decode_fdt_entry, decode_host_n_port, decode_name_value,
+    decode_event_parameter, decode_fdt_entry, decode_health, decode_host_n_port, decode_name_value,
     decode_object_property_reference_at, decode_port_permission, decode_prescale,
     decode_property_access_result, decode_read_access_specification, decode_recipient,
-    decode_scale, decode_shed_level, decode_special_event, decode_stage_limit_value,
-    decode_value_source, property_element, split_elements,
+    decode_sc_direct_connection, decode_sc_failed_connection_request, decode_sc_hub_connection,
+    decode_sc_hub_function_connection, decode_scale, decode_shed_level, decode_special_event,
+    decode_stage_limit_value, decode_value_source, property_element, split_elements,
 };
 use bacnet_encoding::primitives::decode_timestamp_choice;
 use bacnet_encoding::tags;
@@ -174,6 +175,11 @@ impl TypedElement for Element {
             Self::BdtEntry => "bdt_entry",
             Self::FdtEntry => "fdt_entry",
             Self::HostNPort => "host_n_port",
+            Self::ScHubConnection => "sc_hub_connection",
+            Self::ScHubFunctionConnection => "sc_hub_function_connection",
+            Self::ScDirectConnection => "sc_direct_connection",
+            Self::ScFailedConnectionRequest => "sc_failed_connection_request",
+            Self::Health => "health",
             // An element newer than the binding has no typed form here
             // (`decode_at` refuses it), so no read is ever tagged with it.
             _ => GENERIC_TAG,
@@ -291,6 +297,23 @@ impl TypedElement for Element {
             Self::BdtEntry => with(decode_bdt_entry(octets, offset), Decoded::BdtEntry),
             Self::FdtEntry => with(decode_fdt_entry(octets, offset), Decoded::FdtEntry),
             Self::HostNPort => with(decode_host_n_port(octets, offset), Decoded::HostNPort),
+            Self::ScHubConnection => with(
+                decode_sc_hub_connection(octets, offset),
+                Decoded::ScHubConnection,
+            ),
+            Self::ScHubFunctionConnection => with(
+                decode_sc_hub_function_connection(octets, offset),
+                Decoded::ScHubFunctionConnection,
+            ),
+            Self::ScDirectConnection => with(
+                decode_sc_direct_connection(octets, offset),
+                Decoded::ScDirectConnection,
+            ),
+            Self::ScFailedConnectionRequest => with(
+                decode_sc_failed_connection_request(octets, offset),
+                Decoded::ScFailedConnectionRequest,
+            ),
+            Self::Health => with(decode_health(octets, offset), Decoded::Health),
             _ => Err(Error::decoding(
                 offset,
                 "the binding has no typed form for this element",
@@ -412,3 +435,7 @@ mod single_tests;
 #[cfg(test)]
 #[path = "constructed_read_network_port_tests.rs"]
 mod network_port_tests;
+
+#[cfg(test)]
+#[path = "constructed_read_sc_port_tests.rs"]
+mod sc_port_tests;

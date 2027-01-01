@@ -9,6 +9,7 @@
 //! `stop()` raises what any call raises then, and the first call after a
 //! restart makes the handle again from what named it.
 
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use bacnet_ops::PropertyRef;
@@ -75,15 +76,7 @@ impl Core {
     where
         F: Future<Output = PyResult<R>>,
     {
-        // Boxed, as the deepest async chain in this crate runs through
-        // here: a station lookup down to a link's send. Unboxed, the
-        // crate needed rustc's whole default recursion limit, 128, when
-        // this was boxed (#2617), and boxed 109; the chain below has grown
-        // since, and boxed the crate now needs 115 (114 fails), as it did
-        // before this hold moved into `run`. Boxing it as a trait object
-        // needs the same. One allocation per Python Device call, off the
-        // Rust request path.
-        let (held, style) = Box::pin(self.hold()).await?;
+        let (held, style) = self.hold().await?;
         // The call's own clone goes before the lease does: `held`
         // outlives the call's future.
         let result = call(held.device.clone(), style).await;
@@ -112,7 +105,17 @@ impl Core {
 
 /// The handle `named` names on `client`.
 async fn make(client: OpsClient, named: &Named) -> PyResult<OpsDevice> {
-    super::device(&client, named).await
+    // A trait object, for rustc's recursion limit (see `lib.rs`): the
+    // lookup runs through bacnet-ops and bacnet-client down to a BACnet/SC
+    // direct dial, and proving `Send` for each Python call that makes or
+    // holds a handle walked all of it. Behind `dyn Future + Send` that
+    // proof starts again here, which took the crate's need from 118 to 99
+    // (#3026); `Box::pin` alone keeps the future's type, and needed 121.
+    // One allocation per handle made (when the client has none for it),
+    // off the request path.
+    let made: Pin<Box<dyn Future<Output = PyResult<OpsDevice>> + Send + '_>> =
+        Box::pin(super::device(&client, named));
+    made.await
 }
 
 /// One device, as a `BACnetClient` reaches it: what `await
@@ -155,7 +158,7 @@ impl PyDevice {
     }
 
     /// Run `call` on the handle, held for it, as a Python awaitable.
-    fn call<'py, F, R>(
+    pub(super) fn call<'py, F, R>(
         &self,
         py: Python<'py>,
         call: impl FnOnce(OpsDevice, AddressStyle) -> F + Send + 'static,
@@ -579,11 +582,14 @@ impl PyDevice {
     /// index)` tuple; each point once. A Present_Value is watched by
     /// SubscribeCOV on its object, any other property or element by
     /// SubscribeCOVProperty. Each point is read once, then subscribed for
-    /// `lifetime` seconds at a time (1 to 28800), renewed before each
+    /// `lifetime_ms` at a time (1000 to 28800000, whole seconds), renewed before each
     /// lifetime ends; a point the device won't subscribe, or every point
     /// with `subscribe=False`, is polled, with the device's other polled
-    /// points, every `poll_interval` seconds (1 to 3600). A keyword left
-    /// None takes the client's (`watch_lifetime`, `watch_poll_interval`,
+    /// points, every `poll_interval_ms` (1000 to 3600000). Devices behind one
+    /// router take turns, one request at a time, so while the points of many
+    /// devices there start, a poll there comes later: where that matters,
+    /// watch a few devices at a time. A keyword left
+    /// None takes the client's (`watch_lifetime_ms`, `watch_poll_interval_ms`,
     /// `watch_subscribe`); watches with equal settings share their
     /// subscriptions.
     ///
@@ -598,34 +604,44 @@ impl PyDevice {
     /// (`"gone"`, `why.kind == "moved"`), another device there too
     /// (`"replaced"`). An announcement alone moves nothing.
     ///
+    /// With `instance`, 0 to 4194302, a watch of a handle made from an
+    /// address takes values from that device at the address only: each read
+    /// asks for the proof too, the Object_Identifier of that instance's own
+    /// Device object. While another device answers there the points are
+    /// `"unreachable"` (`"replaced"`), with no value, and they go on once the
+    /// device is back.
+    ///
     /// The watch runs on its own until it ends: `close()` (or leaving
     /// `async with`), the object going away, or the client's `stop()`.
     /// Its iterator then raises StopAsyncIteration, and its subscriptions
     /// are cancelled, waiting up to 5 s for the device's answers. Raised: a
     /// bad argument TypeError or ValueError (one str, no points, more than
-    /// 4096, ALL, REQUIRED or OPTIONAL, a lifetime outside 1 to 28800, a
-    /// poll_interval outside 1 to 3600, a subscribe that isn't a bool)
+    /// 4096, ALL, REQUIRED or OPTIONAL, a timer that isn't an int of
+    /// milliseconds in range, a subscribe that isn't a bool, an instance
+    /// that isn't an int in range, or any for a handle that follows its own)
     /// before the Future is made; on await what any call raises on a
     /// stopped client, BacnetLookupError for a following handle whose
     /// device can't be placed, and RuntimeError when the client already
     /// holds watches of 256 different settings. Nothing is sent until the
     /// watch starts.
     #[pyo3(
-        signature = (points, *, lifetime=None, poll_interval=None, subscribe=None),
-        text_signature = "($self, points, *, lifetime=None, poll_interval=None, subscribe=None)"
+        signature = (points, *, instance=None, lifetime_ms=None, poll_interval_ms=None, subscribe=None),
+        text_signature = "($self, points, *, instance=None, lifetime_ms=None, poll_interval_ms=None, subscribe=None)"
     )]
     fn watch<'py>(
         &self,
         py: Python<'py>,
         points: &Bound<'py, PyAny>,
-        lifetime: Option<&Bound<'py, PyAny>>,
-        poll_interval: Option<&Bound<'py, PyAny>>,
+        instance: Option<&Bound<'py, PyAny>>,
+        lifetime_ms: Option<&Bound<'py, PyAny>>,
+        poll_interval_ms: Option<&Bound<'py, PyAny>>,
         subscribe: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let wanted = super::watch::points_arg(points)?;
-        let overrides = super::watch::Overrides::new(lifetime, poll_interval, subscribe)?;
+        let instance = super::watch::instance_arg(instance, self.follows())?;
+        let overrides = super::watch::Overrides::new(lifetime_ms, poll_interval_ms, subscribe)?;
         let core = Arc::clone(&self.core);
-        future_into_py(py, super::watch::open(core, wanted, overrides))
+        future_into_py(py, super::watch::open(core, wanted, instance, overrides))
     }
 
     /// The device instance: as known (`instance`), or from one read of the

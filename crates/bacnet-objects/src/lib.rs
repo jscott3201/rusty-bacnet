@@ -48,7 +48,9 @@ pub mod event_enrollment;
 pub mod event_log;
 pub mod file;
 pub mod group;
+pub mod host;
 pub(crate) mod io_core;
+pub(crate) mod latest_input;
 pub mod life_safety;
 pub mod lighting;
 pub mod load_control;
@@ -98,6 +100,8 @@ mod present_value_access_tests;
 #[cfg(test)]
 mod range_refusal_text_tests;
 
+#[cfg(test)]
+mod latest_input_tests;
 #[cfg(test)]
 mod local_input_tests;
 

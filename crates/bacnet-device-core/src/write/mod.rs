@@ -9,7 +9,7 @@
 //! locks an implementation may take.
 use bacnet_objects::command_source::CommandOrigin;
 use bacnet_objects::database::ObjectDatabase;
-use bacnet_objects::device::AuditWriteSource;
+use bacnet_objects::host::{AuditReporterRuntime, AuditWriteSource, DeviceRuntime};
 use bacnet_objects::traits::BACnetObject;
 use bacnet_services::write_property::WritePropertyRequest;
 use bacnet_types::enums::{ErrorClass, ErrorCode, PropertyIdentifier};
@@ -65,6 +65,9 @@ pub trait WriteCommitObserver: Send {
     fn before(&mut self, db: &ObjectDatabase, write: WriteTarget<'_>);
     /// Handle an eligible sealed policy assignment through atomic Audit admission.
     /// None keeps the ordinary object writer; Some owns the complete result.
+    /// A host also makes here a write that only it may make: the server's
+    /// change to a BACnet/SC port's settings, which the object's own write
+    /// refuses (#2852).
     fn commit_policy(
         &mut self,
         _db: &mut ObjectDatabase,
@@ -213,7 +216,7 @@ pub fn write_property(
     if request.property_identifier == PropertyIdentifier::AUDIT_NOTIFICATION_RECIPIENT
         && let Some(mut device) = db
             .get_mut(&oid)
-            .and_then(|object| object.device_authority_internal())
+            .and_then(|object| object.device_authority())
         && device.object_identifier() == oid
     {
         device.write_audit_recipient(

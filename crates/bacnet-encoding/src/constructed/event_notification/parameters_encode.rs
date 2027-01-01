@@ -21,13 +21,13 @@ pub const ALL_NOTIFICATION_FORMS: u32 = u32::MAX;
 /// [`ALL_NOTIFICATION_FORMS`].
 pub const fn notification_forms(event_types: &[EventType]) -> u32 {
     let mut forms = 0;
-    let mut at = 0;
-    while at < event_types.len() {
-        let number = event_types[at].to_raw();
+    let mut rest = event_types;
+    while let [event_type, after @ ..] = rest {
+        let number = event_type.to_raw();
         if number < u32::BITS {
             forms |= 1 << number;
         }
-        at += 1;
+        rest = after;
     }
     forms
 }

@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::analog::AnalogValueObject;
+use crate::host::{HostedDatabase, MembershipChanges};
 use crate::property_metadata::{
     PropertyConformance, PropertyMetadata, PropertyWriteCapability, check_revision,
 };
@@ -15,7 +16,7 @@ use bacnet_types::calendar::SpecificDate;
 use bacnet_types::constructed::BACnetObjectPropertyReference;
 use bacnet_types::enums::{EngineeringUnits, ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::{PropertyValue, Time};
-use bacnet_types::protocol_revision::ProtocolRevision;
+use bacnet_types::protocol_revision::{ProtocolRevision, RevisionError};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -109,6 +110,19 @@ impl BACnetObject for Newer {
         ));
         Cow::Owned(rows)
     }
+    fn check_claim(&self, claimed: ProtocolRevision) -> Result<(), RevisionError> {
+        self.wrapped().check_claim(claimed)
+    }
+    fn tell_claim(
+        &mut self,
+        claimed: ProtocolRevision,
+        token: &crate::traits::ClaimToken,
+    ) -> Result<(), RevisionError> {
+        match self.wrapped.as_mut() {
+            Some(wrapped) => wrapped.tell_claim(claimed, token),
+            None => Ok(()),
+        }
+    }
     fn schedule_runner(&mut self) -> Option<&mut dyn ScheduleRunner> {
         self.wrapped.as_mut()?.schedule_runner()
     }
@@ -149,7 +163,7 @@ fn a_refused_schedule_wrapper_leaves_quietly_and_keeps_its_slots() {
     let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R22);
     let wakes = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&wakes);
-    db.set_membership_waker_internal(Some(Arc::new(move || {
+    db.set_membership_waker(Some(Arc::new(move || {
         counter.fetch_add(1, Ordering::SeqCst);
     })));
     db.add(Box::new(
@@ -157,7 +171,7 @@ fn a_refused_schedule_wrapper_leaves_quietly_and_keeps_its_slots() {
     ))
     .unwrap();
     db.add(commanding_schedule()).unwrap();
-    assert!(db.take_membership_work_internal().is_empty());
+    assert!(db.take_membership_work().is_empty());
     let listed_before = db.database_revision();
 
     let returned: Returned = Arc::default();
@@ -173,7 +187,7 @@ fn a_refused_schedule_wrapper_leaves_quietly_and_keeps_its_slots() {
     assert!(db.object_list().all(|listed| listed != sch1()));
     assert_ne!(db.database_revision(), listed_before);
     assert!(
-        db.take_membership_work_internal().is_empty(),
+        db.take_membership_work().is_empty(),
         "nothing is owed to the Schedule's targets"
     );
     assert_eq!(wakes.load(Ordering::SeqCst), 0);
@@ -190,13 +204,13 @@ fn a_refused_schedule_wrapper_leaves_quietly_and_keeps_its_slots() {
     )
     .unwrap();
     db.add(original).unwrap();
-    assert!(db.take_membership_work_internal().is_empty());
+    assert!(db.take_membership_work().is_empty());
     assert_eq!(db.find_by_type(ObjectType::SCHEDULE), [sch1()]);
     assert!(db.object_list().any(|listed| listed == sch1()));
 
     // It still holds the slot on AV-1: only a removal gives it up.
     db.remove(&sch1()).unwrap().expect("SCH-1 is in");
-    assert_eq!(db.take_membership_work_internal().relinquishes, [owed()]);
+    assert_eq!(db.take_membership_work().relinquishes, [owed()]);
     assert_eq!(wakes.load(Ordering::SeqCst), 1);
 }
 
@@ -231,7 +245,7 @@ fn retiring_a_refused_schedule_queues_the_slots_it_holds() {
     let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R22);
     let wakes = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&wakes);
-    db.set_membership_waker_internal(Some(Arc::new(move || {
+    db.set_membership_waker(Some(Arc::new(move || {
         counter.fetch_add(1, Ordering::SeqCst);
     })));
     db.add(commanding_schedule()).unwrap();
@@ -239,44 +253,53 @@ fn retiring_a_refused_schedule_queues_the_slots_it_holds() {
     let refused = db
         .with_object_adapter(&sch1(), |slot| wrap(slot, &returned))
         .unwrap_err();
-    assert!(db.take_membership_work_internal().is_empty());
+    assert!(db.take_membership_work().is_empty());
     let (error, retired) = db.retire_refused(refused);
     assert!(matches!(error, Error::Revision(_)), "{error:?}");
     assert_eq!(retired.expect("the wrapper").object_identifier(), sch1());
-    assert_eq!(db.take_membership_work_internal().relinquishes, [owed()]);
+    assert_eq!(db.take_membership_work().relinquishes, [owed()]);
     assert_eq!(wakes.load(Ordering::SeqCst), 1);
     // It owes nothing more: added again and removed, nothing is queued.
     let original = returned.lock().unwrap().take().expect("the Schedule");
     db.add(original).unwrap();
     db.remove(&sch1()).unwrap();
-    assert!(db.take_membership_work_internal().is_empty());
+    assert!(db.take_membership_work().is_empty());
     // A refusal that took nothing out retires nothing.
     let nothing = AdapterRefused::from(Error::invalid_config("before the callback"));
     assert!(db.retire_refused(nothing).1.is_none());
 }
 
 /// `check_claim` refuses, before a swap, each thing the hook refuses after
-/// one: a row newer than the claim, a bare Channel holding a colour value
-/// below 24, and a bare Device built for another claim.
+/// one: a row newer than the claim, a Channel holding a colour value below
+/// 24, bare or wrapped (the value is read through the wrapper), and a bare
+/// Device built for another claim.
 #[test]
 fn the_pre_check_judges_what_the_hook_judges() {
     use crate::channel::ChannelObject;
+    use crate::database::test_wrapper::Plain;
     use crate::device::{DeviceConfig, DeviceObject};
     use crate::device_identity::DeviceIdentity;
-    use bacnet_types::protocol_revision::RevisionError;
     let (r22, r24) = (ProtocolRevision::R22, ProtocolRevision::R24);
     let newer = || Newer {
         wrapped: Some(commanding_schedule()),
         returned: Arc::default(),
     };
-    let mut channel = ChannelObject::new(3, "CH-3", 1).unwrap();
-    channel.set_protocol_revision(r24).unwrap();
-    let colour = PropertyValue::ApplicationData(vec![
-        0x1E, 0x44, 0x3F, 0, 0, 0, 0x44, 0x3E, 0x80, 0, 0, 0x1F,
-    ]);
-    channel
-        .write_property(PropertyIdentifier::PRESENT_VALUE, None, colour, None)
-        .unwrap();
+    let colour = || {
+        let mut channel = ChannelObject::new(3, "CH-3", 1).unwrap();
+        channel
+            .tell_claim(r24, &crate::traits::ClaimToken::new())
+            .unwrap();
+        let colour = PropertyValue::ApplicationData(vec![
+            0x1E, 0x44, 0x3F, 0, 0, 0, 0x44, 0x3E, 0x80, 0, 0, 0x1F,
+        ]);
+        channel
+            .write_property(PropertyIdentifier::PRESENT_VALUE, None, colour, None)
+            .unwrap();
+        channel
+    };
+    let channel = colour();
+    let mut wrapped: Box<dyn BACnetObject> = Box::new(colour());
+    Plain::wrap(&mut wrapped);
     let device = DeviceObject::new(DeviceConfig {
         identity: DeviceIdentity::new(7, 0)
             .unwrap()
@@ -285,11 +308,14 @@ fn the_pre_check_judges_what_the_hook_judges() {
     })
     .unwrap();
     type Expected = fn(&RevisionError) -> bool;
-    let cases: [(&(dyn BACnetObject + 'static), Expected); 3] = [
+    let cases: [(&(dyn BACnetObject + 'static), Expected); 4] = [
         (&newer(), |error| {
             matches!(error, RevisionError::Property { .. })
         }),
         (&channel, |error| {
+            matches!(error, RevisionError::ChannelValue { .. })
+        }),
+        (wrapped.as_ref(), |error| {
             matches!(error, RevisionError::ChannelValue { .. })
         }),
         (&device, |error| {
@@ -325,7 +351,7 @@ fn the_device_of_a_served_database_takes_no_adapter() {
     db.add(Box::new(device)).unwrap();
     db.add(commanding_schedule()).unwrap();
     assert_eq!(db.with_object_adapter(&oid, |_| ()).unwrap(), Some(()));
-    let serving = db.serve_internal();
+    let serving = db.serve();
     let refused = db
         .with_object_adapter(&oid, |_| panic!("the callback ran"))
         .unwrap_err();

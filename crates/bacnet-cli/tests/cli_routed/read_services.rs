@@ -8,7 +8,7 @@ use bacnet_types::constructed::{BACnetLogRecord, LogDatum};
 use bacnet_types::enums::{EventState, NotifyType, ObjectType, PropertyIdentifier, Reliability};
 use bacnet_types::primitives::{Date, ObjectIdentifier, PropertyValue, Time};
 
-use crate::support::alarm::FixedAlarm;
+use super::support::alarm::FixedAlarm;
 
 /// The lab objects refer to Notification Class 0 by default.
 pub(super) fn database() -> ObjectDatabase {

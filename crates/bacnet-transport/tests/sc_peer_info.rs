@@ -138,8 +138,10 @@ async fn exact_order_omitted_anchor_and_unparseable_extra_do_not_change_tls_acce
         info.leaf_sha256().as_slice(),
         aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &chain[0]).as_ref()
     );
-    ws.send(b"inspection complete").await.unwrap();
-    assert_eq!(ws.recv().await.unwrap(), b"done");
+    ws.send(bytes::Bytes::copy_from_slice(b"inspection complete"))
+        .await
+        .unwrap();
+    assert_eq!(ws.recv().await.unwrap()[..], *b"done");
     peer.await.unwrap();
     drop(ws);
     assert_eq!(info.certificates()[0].der(), chain[0].as_ref());

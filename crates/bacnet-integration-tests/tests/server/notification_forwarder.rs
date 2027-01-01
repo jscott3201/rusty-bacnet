@@ -5,6 +5,7 @@ use bacnet_encoding::constructed::{
 };
 use bacnet_objects::notification_forwarder::NotificationForwarderObject;
 use bacnet_services::alarm_event::EventNotificationRequest;
+use bacnet_test_support::bounded_for;
 use bacnet_types::bitstring::{DaysOfWeek, EventTransitionBits};
 use bacnet_types::constructed::{
     BACnetAddress, BACnetDestination, BACnetEventNotificationSubscription, BACnetRecipient,
@@ -12,6 +13,11 @@ use bacnet_types::constructed::{
 };
 use bacnet_types::enums::{EventState, EventType, NotifyType};
 use bacnet_types::primitives::{BACnetTimeStamp, Time};
+
+/// How long a forwarded copy may take (#2917): under the server's 3 s
+/// resend of a confirmed request it initiates (`cov_retry_timeout_ms`), so
+/// the resend of a copy the listener lost cannot stand in for it.
+const UNDER_THE_SERVER_RETRY: Duration = Duration::from_secs(2);
 
 fn at(mac: &[u8]) -> BACnetRecipient {
     BACnetRecipient::Address(BACnetAddress {
@@ -47,8 +53,8 @@ fn alarm(process_identifier: u32) -> EventNotificationRequest {
 #[tokio::test]
 async fn forwarder_relays_a_notification_between_clients_over_the_wire() {
     let mut server = make_server().await;
-    let mut sender = make_client().await;
-    let mut listener = make_client().await;
+    let sender = make_client().await;
+    let listener = make_client().await;
     let server_mac = server.local_mac().to_vec();
     let listener_mac = listener.local_mac().to_vec();
     let mut received = listener.event_notifications();
@@ -145,9 +151,8 @@ async fn forwarder_relays_a_notification_between_clients_over_the_wire() {
 
     let mut copies = Vec::new();
     for _ in 0..2 {
-        let copy = tokio::time::timeout(Duration::from_secs(5), received.recv())
+        let copy = bounded_for(UNDER_THE_SERVER_RETRY, received.recv())
             .await
-            .expect("forwarded copy arrives")
             .unwrap();
         assert_eq!(copy.source_mac.as_slice(), server_mac.as_slice());
         copies.push((

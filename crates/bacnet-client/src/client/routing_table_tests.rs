@@ -112,7 +112,7 @@ where
     F: FnOnce(mpsc::Sender<ReceivedNpdu>) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
-    let (mut client, inbound, mut outbound) = started().await;
+    let (client, inbound, mut outbound) = started().await;
     let (result, sent) = tokio::join!(client.routing_table(&ROUTER, wait), async {
         let sent = outbound.recv().await.expect("the query is sent");
         assert_eq!(sent.destination.as_slice(), ROUTER);
@@ -322,7 +322,7 @@ async fn the_entry_bound_keeps_the_first_entries() {
 
 #[tokio::test(start_paused = true)]
 async fn a_query_that_cannot_be_sent_is_refused_before_it_goes() {
-    let (mut client, _inbound, mut outbound) = started().await;
+    let (client, _inbound, mut outbound) = started().await;
     let empty = RoutingTableWait {
         max_entries: 0,
         ..RoutingTableWait::default()
@@ -387,7 +387,7 @@ async fn a_link_refusing_the_query_refuses_the_call() {
             .egress_limit(1486)
             .on_send(move |_| async move { Err(refusal()) })
             .build();
-        let mut client = BACnetClient::start(ClientConfig::default(), transport)
+        let client = BACnetClient::start(ClientConfig::default(), transport)
             .await
             .unwrap();
         let result = client
@@ -481,7 +481,7 @@ async fn rejects_for_a_dnet_are_ignored_and_the_others_end_the_call() {
 /// 2-entry table once, not both answers.
 #[tokio::test(start_paused = true)]
 async fn concurrent_queries_are_serialized() {
-    let (mut client, inbound, mut outbound) = started().await;
+    let (client, inbound, mut outbound) = started().await;
     let wait = RoutingTableWait::default();
     let (a, b, ()) = tokio::join!(
         client.routing_table(&ROUTER, wait),
@@ -519,7 +519,7 @@ async fn a_data_less_ack_answers_a_query_only_while_one_waits() {
     assert!(table.entries.is_empty());
     assert_eq!(table.acks, 1);
 
-    let (mut client, inbound, _outbound) = started().await;
+    let (client, inbound, _outbound) = started().await;
     let mut reports = client.network_reports();
     control(
         &inbound,
@@ -541,7 +541,7 @@ async fn a_data_less_ack_answers_a_query_only_while_one_waits() {
 /// a data-less ack afterwards is no report.
 #[tokio::test(start_paused = true)]
 async fn the_outstanding_query_clears_after_a_call_on_the_same_client() {
-    let (mut client, inbound, mut outbound) = started().await;
+    let (client, inbound, mut outbound) = started().await;
     let (result, ()) = tokio::join!(
         client.routing_table(&ROUTER, RoutingTableWait::default()),
         async {
@@ -571,7 +571,7 @@ async fn the_outstanding_query_clears_after_a_call_on_the_same_client() {
 /// routed) is no report, so the call stays silent.
 #[tokio::test(start_paused = true)]
 async fn a_data_less_ack_from_another_source_is_no_report() {
-    let (mut client, inbound, mut outbound) = started().await;
+    let (client, inbound, mut outbound) = started().await;
     let mut reports = client.network_reports();
     let (result, ()) = tokio::join!(
         client.routing_table(&ROUTER, RoutingTableWait::default()),
@@ -603,11 +603,13 @@ async fn a_data_less_ack_from_another_source_is_no_report() {
     client.stop().await.unwrap();
 }
 
-/// A link that closes mid-call ends the call at once as `ClientStopped`,
-/// not as silence after the whole wait.
+/// A link that closes mid-call, an end nobody asked for, ends the call at
+/// once with that end (#3173), not as silence after the whole wait, and a
+/// later call says so too, without waiting. Once the client is stopped, the
+/// stop is what a call reads, as a confirmed request's refusal does.
 #[tokio::test(start_paused = true)]
-async fn a_closed_link_ends_the_call_as_client_stopped() {
-    let (mut client, inbound, mut outbound) = started().await;
+async fn a_closed_link_ends_the_call_with_the_receive_end() {
+    let (client, inbound, mut outbound) = started().await;
     let started_at = tokio::time::Instant::now();
     let (result, ()) = tokio::join!(
         client.routing_table(&ROUTER, RoutingTableWait::default()),
@@ -616,25 +618,65 @@ async fn a_closed_link_ends_the_call_as_client_stopped() {
             drop(inbound);
         }
     );
-    assert!(
-        matches!(result, Err(RoutingTableError::ClientStopped)),
-        "{result:?}"
-    );
+    let link_closed = |result: &Result<RoutingTable, RoutingTableError>| {
+        matches!(
+            result,
+            Err(RoutingTableError::ReceiveEnded {
+                end: ReceiveEnd::LinkClosed
+            })
+        )
+    };
+    assert!(link_closed(&result), "{result:?}");
     assert!(started_at.elapsed() < Duration::from_secs(1));
-    // A later call on the stopped client says so too, without waiting.
-    assert!(matches!(
-        client
-            .routing_table(&ROUTER, RoutingTableWait::default())
-            .await,
-        Err(RoutingTableError::ClientStopped | RoutingTableError::Send(_))
-    ));
+    let later = (client.routing_table(&ROUTER, RoutingTableWait::default())).await;
+    assert!(link_closed(&later), "{later:?}");
     client.stop().await.unwrap();
+    let stopped = (client.routing_table(&ROUTER, RoutingTableWait::default())).await;
+    assert!(
+        matches!(stopped, Err(RoutingTableError::ClientStopped)),
+        "{stopped:?}"
+    );
+}
+
+/// A stop the host asks for mid-call, of the client or of its link, ends
+/// the call at once as `ClientStopped`.
+#[tokio::test(start_paused = true)]
+async fn a_stop_mid_call_ends_it_as_client_stopped() {
+    for link in [false, true] {
+        let transport = TestTransport::builder()
+            .local_mac(&[1])
+            .start(bacnet_transport::test_transport::StartMode::Fresh(16))
+            .build();
+        let sent = transport.sent();
+        let client = BACnetClient::start(ClientConfig::default(), transport)
+            .await
+            .unwrap();
+        let started_at = tokio::time::Instant::now();
+        let (result, ()) = tokio::join!(
+            client.routing_table(&ROUTER, RoutingTableWait::default()),
+            async {
+                sent.wait_for_len(1).await;
+                if link {
+                    client.transport().stop().await.unwrap();
+                } else {
+                    client.stop().await.unwrap();
+                }
+            }
+        );
+        assert!(
+            matches!(result, Err(RoutingTableError::ClientStopped)),
+            "link {link}: {result:?}"
+        );
+        assert!(started_at.elapsed() < Duration::from_secs(1));
+        let end = [ReceiveEnd::Stopped, ReceiveEnd::LinkStopped][usize::from(link)];
+        assert_eq!(client.receive_end(), Some(end));
+    }
 }
 
 /// Bounds too large for the clock are an argument error, nothing sent.
 #[tokio::test(start_paused = true)]
 async fn bounds_too_large_for_the_clock_are_refused() {
-    let (mut client, _inbound, mut outbound) = started().await;
+    let (client, _inbound, mut outbound) = started().await;
     for wait in [
         RoutingTableWait {
             total: Duration::MAX,
@@ -677,7 +719,7 @@ async fn a_lagging_collector_marks_the_table_truncated() {
             async { Ok(()) }
         })
         .build();
-    let mut client = BACnetClient::start(ClientConfig::default(), transport)
+    let client = BACnetClient::start(ClientConfig::default(), transport)
         .await
         .unwrap();
     for _ in 0..300 {
@@ -704,7 +746,7 @@ async fn a_lagging_collector_marks_the_table_truncated() {
 #[tokio::test(start_paused = true)]
 async fn a_parked_call_holds_the_query_gate_for_nobody() {
     use std::task::{Context, Waker};
-    let (mut client, inbound, mut outbound) = started().await;
+    let (client, inbound, mut outbound) = started().await;
     let wait = RoutingTableWait::default();
     let (go, gone) = tokio::sync::oneshot::channel();
     let mut parked = Box::pin(client.routing_table(&ROUTER, wait));

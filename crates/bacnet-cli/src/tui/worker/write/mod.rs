@@ -19,14 +19,15 @@
 
 mod manage;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use bacnet_client::client::BACnetClient;
 use bacnet_ops::limits::RequestLimits;
 use bacnet_tool::class::Class;
 use bacnet_tool::safety::audit::Audit;
-use bacnet_tool::safety::desk::{Caller, Desk, Sent, Waiting};
+use bacnet_tool::safety::certs::CertFiles;
+use bacnet_tool::safety::desk::{Caller, Desk, Sent, Unplanned, Waiting};
 use bacnet_tool::safety::ledger::Origin;
 use bacnet_tool::safety::lock::lock;
 use bacnet_tool::safety::{item_json, run_id};
@@ -40,7 +41,9 @@ use crate::tui::message::WorkerEvent;
 use crate::tui::profile::{Safety, Writes};
 use crate::tui::safety::audit::Context;
 use crate::tui::safety::ledger::{Entry, Ledger};
-use crate::tui::safety::{Change, Level, MAX_MINUTES, Outcome, SafetyCommand, SafetyEvent};
+use crate::tui::safety::{
+    Change, Level, MAX_MINUTES, Outcome, SafetyCommand, SafetyEvent, Unusable,
+};
 
 pub(crate) use bacnet_tool::safety::desk::PASSIVE;
 /// Where the device the command bar named as `instance` (on `network`, for
@@ -79,8 +82,9 @@ async fn placed<T: TransportPort + 'static>(
     }
 }
 
+pub(crate) use bacnet_tool::safety::desk::STALE;
 #[cfg(test)]
-pub(crate) use bacnet_tool::safety::desk::{STALE, UNKNOWN_PRE_IMAGE};
+pub(crate) use bacnet_tool::safety::desk::UNKNOWN_PRE_IMAGE;
 
 /// What the write session needs from the session's settings.
 #[derive(Debug, Clone)]
@@ -118,19 +122,27 @@ fn context(options: &SafetyOptions, local: &str) -> Context {
     }
 }
 
+/// The ledger file in `workspace` to list, without its lock: its entries,
+/// or none and why it can't be used (#2985).
+fn listed(workspace: Option<&Path>) -> (Vec<Entry>, Option<Unusable>) {
+    match workspace.map(Ledger::open) {
+        Some(Ok(ledger)) => (ledger.entries().to_vec(), None),
+        Some(Err(error)) => (Vec::new(), Some(Unusable::from(&error))),
+        None => (Vec::new(), None),
+    }
+}
+
 /// Open the ledger alone, to list it without a client (a passive session).
 pub(crate) async fn ready_offline(sink: &EventSink, options: &SafetyOptions) {
-    let ledger = options
-        .workspace
-        .as_deref()
-        .and_then(|dir| Ledger::open(dir).ok());
+    let (ledger, refused) = listed(options.workspace.as_deref());
     tell(
         sink,
         SafetyEvent::Ready {
             policy: options.policy.clone(),
             workspace: false,
             run: run_id().into(),
-            ledger: ledger.map(|l| l.entries().to_vec()).unwrap_or_default(),
+            ledger,
+            refused,
         },
     )
     .await;
@@ -145,7 +157,7 @@ pub(crate) async fn keep_offline(options: &SafetyOptions, level: Level) {
     };
     let audit = Audit::open(dir, context(options, "-"));
     let kept = lock(dir, "tui").and_then(|held| {
-        let mut ledger = Ledger::open(dir)?;
+        let mut ledger = Ledger::open(dir).map_err(|error| error.to_string())?;
         ledger.keep_all();
         ledger.save()?;
         drop(held);
@@ -182,13 +194,17 @@ async fn tell(sink: &EventSink, event: SafetyEvent) {
 type Armed = Option<(Instant, String)>;
 
 /// The TUI as the desk's caller: its level from the session's arming, its
-/// records carrying the session's reason, and the session's end.
+/// records carrying the session's reason, and the session's end. A person
+/// confirms each of its changes, so one for a person only may go.
 struct Session<'a> {
     options: &'a SafetyOptions,
     armed: &'a Armed,
     sink: &'a EventSink,
     /// Why there is no ledger, which comes before the level in a refusal.
     missing: Option<&'a str>,
+    /// Which Files each device's BACnet/SC ports name, as this session
+    /// read them (#3117).
+    certs: &'a CertFiles,
 }
 
 impl Session<'_> {
@@ -247,24 +263,40 @@ impl Caller for Session<'_> {
         Box::pin(tell(self.sink, SafetyEvent::Ledger(entries.to_vec())))
     }
 
+    /// A revert above the ledger's light `y` (an agent's entry, or one
+    /// above T1) is a write, so it needs the armed session too (#2968).
+    fn revert_refusal(&self, entry: &Entry, _at: &bacnet_ops::DeviceAddress) -> Option<String> {
+        let light = crate::tui::safety::revert::light(entry);
+        (!light && !self.armed()).then(|| "read-only: press W to arm a write session".into())
+    }
+
     /// The TUI may: an operator's revert after a restart asks a routed
     /// device's network, or the whole internetwork for an entry kept
     /// without an address, before giving up on it.
     fn may_look(&self) -> bool {
         true
     }
+
+    fn person(&self) -> bool {
+        true
+    }
+
+    fn cert_files(&self) -> Option<&CertFiles> {
+        Some(self.certs)
+    }
 }
 
-/// The locked desk, and the session's arming.
+/// The locked desk, the session's arming, and which Files each device's
+/// BACnet/SC ports name, as read this session.
 struct Runner<'a> {
     options: &'a SafetyOptions,
     desk: Desk,
     armed: Armed,
+    certs: CertFiles,
 }
 
-/// A lent job's run: each target's label and outcome, when it ends.
-pub(crate) type Running<'a> =
-    std::pin::Pin<Box<dyn Future<Output = Vec<(String, Outcome)>> + Send + 'a>>;
+/// A lent job's run: each target's result, when it ends.
+pub(crate) type Running<'a> = std::pin::Pin<Box<dyn Future<Output = Vec<Sent>> + Send + 'a>>;
 
 /// A job another front end runs on this session's desk: an attached
 /// agent's write or revert (#2185). It reports each target's outcome.
@@ -318,21 +350,21 @@ pub(crate) async fn run<T: TransportPort + 'static, J: Lent>(
             Origin::default(),
         ),
         armed: None,
+        certs: CertFiles::new(),
     };
     let caller = Session {
         options,
         armed: &None,
         sink,
         missing: None,
+        certs: &runner.certs,
     };
     runner.desk.settle_abandoned(&caller).await;
-    let ledger = match (runner.desk.ledger(), &options.workspace) {
-        (Some(ledger), _) => ledger.entries().to_vec(),
-        // Locked by another session: still list it.
-        (None, Some(dir)) => Ledger::open(dir)
-            .map(|l| l.entries().to_vec())
-            .unwrap_or_default(),
-        (None, None) => Vec::new(),
+    let (ledger, refused) = match runner.desk.ledger() {
+        Some(ledger) => (ledger.entries().to_vec(), None),
+        // Locked by another session: still list it, or say why it can't
+        // be used.
+        None => listed(options.workspace.as_deref()),
     };
     tell(
         sink,
@@ -341,6 +373,7 @@ pub(crate) async fn run<T: TransportPort + 'static, J: Lent>(
             workspace: options.workspace.is_some(),
             run: run_id().into(),
             ledger,
+            refused,
         },
     )
     .await;
@@ -360,9 +393,30 @@ pub(crate) async fn run<T: TransportPort + 'static, J: Lent>(
     // A job still queued is dropped unrun: its agent hears nothing was sent.
 }
 
-/// The outcomes as the app shows them.
-fn outcomes(sent: Vec<Sent>) -> Vec<(String, Outcome)> {
-    sent.into_iter().map(|s| (s.label, s.outcome)).collect()
+/// The reason a `declined` record gives for a confirmation its session's
+/// end cleared, by a reconnect or a disconnect (#3022).
+pub(crate) const SESSION_ENDED: &str = "session-ended";
+
+/// What a `declined` record says of `change`: a write's targets and tier;
+/// for a revert-all, every entry of it, those of the devices confirmed
+/// before this one and after it too (#2988), with the device declined; a
+/// device management request as its own record gives it, without its
+/// password (the app dropped it).
+fn declined(change: &Change) -> Value {
+    match change {
+        Change::Write(preview) => {
+            let items: Vec<Value> = preview.items.iter().map(item_json).collect();
+            json!({ "items": items, "tier": preview.gate.name() })
+        }
+        Change::Revert(revert) => {
+            let after = revert.rest.iter().flat_map(|group| &group.entries);
+            let all = revert.confirmed.iter().chain(&revert.group.entries);
+            let ids: Vec<u64> = all.chain(after).map(|e| e.id).collect();
+            let device = revert.group.device;
+            json!({ "revert": ids, "device": device, "tier": revert.gate().name() })
+        }
+        Change::Device(request) => request.audit_json(),
+    }
 }
 
 impl<'a> Runner<'a> {
@@ -374,6 +428,7 @@ impl<'a> Runner<'a> {
             armed: &self.armed,
             sink,
             missing: None,
+            certs: &self.certs,
         };
         let outcomes = job.run(&mut self.desk, &host).await;
         tell(sink, SafetyEvent::Ledger(self.desk.entries())).await;
@@ -389,6 +444,7 @@ impl<'a> Runner<'a> {
             armed: &self.armed,
             sink,
             missing: self.desk.missing(),
+            certs: &self.certs,
         }
     }
 
@@ -450,19 +506,13 @@ impl<'a> Runner<'a> {
                 }
                 tell(sink, SafetyEvent::Disarmed).await;
             }
-            SafetyCommand::Declined {
-                change: Change::Write(preview),
-            } => {
-                let items: Vec<Value> = preview.items.iter().map(item_json).collect();
-                let fields = json!({ "items": items, "tier": preview.gate.name() });
-                self.desk
-                    .record(&self.caller(sink), "declined", fields)
-                    .await;
-            }
-            SafetyCommand::Declined {
-                change: Change::Device(request),
-            } => {
-                let fields = request.audit_json();
+            SafetyCommand::Declined { change, ended } => {
+                let mut fields = declined(&change);
+                // One its session's end cleared says so (#3022); the
+                // person's own decline gives no reason, as before.
+                if ended {
+                    fields["why"] = json!(SESSION_ENDED);
+                }
                 self.desk
                     .record(&self.caller(sink), "declined", fields)
                     .await;
@@ -502,14 +552,17 @@ impl<'a> Runner<'a> {
                     .desk
                     .prepare(client, rate, &caller, &specs, batch, dangerous)
                     .await;
+                if let Err(Unplanned::Unrecordable { preview, why }) = &prepared {
+                    self.desk.not_sent(&caller, preview, why).await;
+                }
                 let event = match prepared {
                     Ok(preview) => SafetyEvent::Preview {
                         req,
                         preview: Box::new(preview),
                     },
-                    Err(reason) => SafetyEvent::Refused {
+                    Err(unplanned) => SafetyEvent::Refused {
                         req: Some(req),
-                        reason,
+                        reason: unplanned.into(),
                     },
                 };
                 tell(sink, event).await;
@@ -529,17 +582,17 @@ impl<'a> Runner<'a> {
                     armed: &self.armed,
                     sink,
                     missing: None,
+                    certs: &self.certs,
                 };
-                let sent = self
+                let outcomes = self
                     .desk
                     .execute(client, rate, &caller, &preview, dangerous)
                     .await;
                 // The ledger first, so the UI never shows a result without it.
                 tell(sink, SafetyEvent::Ledger(self.desk.entries())).await;
-                let outcomes = outcomes(sent);
                 tell(sink, SafetyEvent::Done { req, outcomes }).await;
             }
-            SafetyCommand::Revert { req } => {
+            SafetyCommand::Revert { req, entries } => {
                 let refusal = if self.options.passive {
                     Some(PASSIVE.to_string())
                 } else {
@@ -553,12 +606,36 @@ impl<'a> Runner<'a> {
                     armed: &self.armed,
                     sink,
                     missing: None,
+                    certs: &self.certs,
                 };
-                self.desk.revert(client, rate, &caller, |_| true).await;
-                let left = self.desk.entries();
-                let failed = left.len();
-                tell(sink, SafetyEvent::Ledger(left)).await;
-                tell(sink, SafetyEvent::Reverted { req, failed }).await;
+                // Only what was confirmed, as it was shown (#2968). One the
+                // ledger has changed since is left, audited and reported as
+                // stale, as an agent's is (#2988).
+                let held = self.desk.entries();
+                let stale: Vec<&Entry> = entries.iter().filter(|e| !held.contains(e)).collect();
+                if !stale.is_empty() {
+                    let ids: Vec<u64> = stale.iter().map(|e| e.id).collect();
+                    let detail = "the entries confirmed have changed";
+                    let fields = json!({ "why": "stale", "detail": detail, "revert": ids });
+                    self.desk.record(&caller, "declined", fields).await;
+                }
+                let mut left: Vec<Sent> = stale
+                    .iter()
+                    .map(|e| Sent {
+                        label: e.label(),
+                        outcome: Outcome::NotSent(STALE.into()),
+                        entry: Some(e.id),
+                        audit: None,
+                    })
+                    .collect();
+                let confirmed = |e: &Entry| entries.contains(e);
+                let done = self.desk.revert(client, rate, &caller, confirmed).await;
+                let told = |s: &Sent| s.outcome.applied() != Some(true) || s.audit.is_some();
+                left.extend(done.into_iter().map(Sent::from).filter(told));
+                let ledger = self.desk.entries();
+                let failed = ledger.len();
+                tell(sink, SafetyEvent::Ledger(ledger)).await;
+                tell(sink, SafetyEvent::Reverted { req, failed, left }).await;
             }
             SafetyCommand::Keep => {
                 let labels: Vec<String> = self.desk.entries().iter().map(Entry::label).collect();

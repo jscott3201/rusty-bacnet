@@ -24,7 +24,7 @@ use tokio::time::{Duration, timeout};
 #[tokio::test]
 async fn full_read_property_round_trip() {
     // Start the client
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .apdu_timeout_ms(2000)
@@ -122,7 +122,7 @@ async fn full_read_property_round_trip() {
 async fn who_is_broadcast() {
     // Verify that who_is sends a broadcast without error.
     // Use LOCALHOST as broadcast address since 255.255.255.255 isn't routable in tests.
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .broadcast_address(Ipv4Addr::LOCALHOST)
@@ -146,7 +146,7 @@ async fn who_is_broadcast() {
 #[tokio::test]
 async fn device_discovery_via_iam() {
     // Client that will discover devices
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .apdu_timeout_ms(2000)

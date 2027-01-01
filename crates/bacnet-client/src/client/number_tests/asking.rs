@@ -10,7 +10,7 @@ use super::local_routes::{
     PEER, REMOTE_NETWORK, ROUTER, THIS_NETWORK, i_am, relayed_from, send_to_client,
 };
 use super::*;
-use crate::client::{BACnetClient, Broadcast, ClientConfig};
+use crate::client::{BACnetClient, Broadcast, ClientConfig, ClientOptions};
 use crate::discovery::RoutedDeviceConfig;
 use bacnet_encoding::apdu::{Apdu, ComplexAck, SimpleAck};
 use bacnet_npdu::NetworkMessageType;
@@ -44,6 +44,15 @@ pub(super) async fn open_site(numbers: bool) -> Site {
 
 /// [`open_site`] with the client's `config`.
 pub(super) async fn open_site_with(numbers: bool, config: ClientConfig) -> Site {
+    open_site_from(numbers, config, ClientOptions::default()).await
+}
+
+/// [`open_site_with`], with the client's `options` too.
+pub(super) async fn open_site_from(
+    numbers: bool,
+    config: ClientConfig,
+    options: ClientOptions,
+) -> Site {
     let (inbound, receiver) = mpsc::channel(64);
     let (back, returns) = watch::channel(0);
     let mut transport = TestTransport::builder()
@@ -56,7 +65,9 @@ pub(super) async fn open_site_with(numbers: bool, config: ClientConfig) -> Site 
     let handle = transport.handle();
     let transport = transport.build();
     let sent = transport.sent();
-    let client = BACnetClient::start(config, transport).await.unwrap();
+    let client = BACnetClient::start_with_options(config, transport, options)
+        .await
+        .unwrap();
     Site {
         client,
         inbound,
@@ -94,19 +105,19 @@ impl Site {
     }
 
     /// The link is back.
-    fn link_returns(&self) {
+    pub(super) fn link_returns(&self) {
         self.back.send_modify(|count| *count += 1);
     }
 
     /// Give the client's tasks a turn, then the frames it has sent.
-    async fn settled(&self) -> Vec<SentFrame> {
+    pub(super) async fn settled(&self) -> Vec<SentFrame> {
         tokio::time::sleep(Duration::from_secs(1)).await;
         self.sent.frames()
     }
 
     /// Register Device `instance` as routed through `ROUTER` at `mac` on
     /// `network`.
-    async fn add_routed(&self, instance: u32, network: u16, mac: &[u8]) {
+    pub(super) async fn add_routed(&self, instance: u32, network: u16, mac: &[u8]) {
         let config = RoutedDeviceConfig {
             instance,
             router_mac: ROUTER.to_vec(),
@@ -139,7 +150,7 @@ pub(super) fn assert_ask(frame: &SentFrame) {
 }
 
 /// `frame` carries a Who-Is.
-fn assert_who_is(frame: &SentFrame) {
+pub(super) fn assert_who_is(frame: &SentFrame) {
     let Apdu::UnconfirmedRequest(request) = frame.apdu() else {
         panic!("an unconfirmed request: {frame:?}");
     };
@@ -151,7 +162,7 @@ fn assert_who_is(frame: &SentFrame) {
 /// client that only reads and writes by address never asks.
 #[tokio::test(start_paused = true)]
 async fn nothing_is_asked_at_start_or_for_requests_by_address() {
-    let mut site = open_site(true).await;
+    let site = open_site(true).await;
     assert!(site.settled().await.is_empty(), "no frame at start");
     site.link_returns();
 
@@ -215,7 +226,7 @@ async fn nothing_is_asked_at_start_or_for_requests_by_address() {
 /// does. A link that takes no Number controls is never asked.
 #[tokio::test(start_paused = true)]
 async fn the_first_who_is_goes_after_one_question_and_no_other_does() {
-    let mut site = open_site(true).await;
+    let site = open_site(true).await;
     site.client.who_is(Broadcast::Global, None).await.unwrap();
     let frames = site.sent.frames();
     assert_eq!(frames.len(), 2, "{frames:?}");
@@ -232,7 +243,7 @@ async fn the_first_who_is_goes_after_one_question_and_no_other_does() {
     frames[1..].iter().for_each(assert_who_is);
     site.client.stop().await.unwrap();
 
-    let mut site = open_site(false).await;
+    let site = open_site(false).await;
     site.client.who_is(Broadcast::Global, None).await.unwrap();
     let frames = site.settled().await;
     assert_eq!(frames.len(), 1, "{frames:?}");
@@ -245,7 +256,7 @@ async fn the_first_who_is_goes_after_one_question_and_no_other_does() {
 /// routed row or Who-Is asks nothing more.
 #[tokio::test(start_paused = true)]
 async fn the_first_routed_i_am_asks_once() {
-    let mut site = open_site(true).await;
+    let site = open_site(true).await;
     send_to_client(&site.inbound, &i_am(8), &PEER, None).await;
     assert!(
         site.settled().await.is_empty(),
@@ -268,7 +279,7 @@ async fn the_first_routed_i_am_asks_once() {
 /// `add_routed_device` asks too, once, while the number is unknown.
 #[tokio::test(start_paused = true)]
 async fn the_first_routed_registration_asks_once() {
-    let mut site = open_site(true).await;
+    let site = open_site(true).await;
     site.add_routed(10, REMOTE_NETWORK, &[4]).await;
     let frames = site.sent.frames();
     assert_eq!(frames.len(), 1, "asked before the call returned");
@@ -285,7 +296,7 @@ async fn the_first_routed_registration_asks_once() {
 /// that goes, and isn't counted: the next Who-Is asks again.
 #[tokio::test(start_paused = true)]
 async fn a_failed_question_holds_no_who_is_back_and_is_asked_again() {
-    let mut site = open_site(true).await;
+    let site = open_site(true).await;
     site.handle.fail_next_send();
     site.client.who_is(Broadcast::Global, None).await.unwrap();
     site.client.who_is(Broadcast::Global, None).await.unwrap();
@@ -304,7 +315,7 @@ async fn a_failed_question_holds_no_who_is_back_and_is_asked_again() {
 /// only while the number is still unknown: one question per return.
 #[tokio::test(start_paused = true)]
 async fn a_link_return_asks_again_after_a_first_question_while_unknown() {
-    let mut site = open_site(true).await;
+    let site = open_site(true).await;
     site.link_returns();
     assert!(site.settled().await.is_empty(), "nothing asked yet");
     site.client.who_is(Broadcast::Global, None).await.unwrap();
@@ -329,7 +340,7 @@ async fn a_link_return_asks_again_after_a_first_question_while_unknown() {
 /// it by instance goes to its MAC.
 #[tokio::test(start_paused = true)]
 async fn a_relayed_device_is_one_device_once_the_answer_comes() {
-    let mut site = open_site(true).await;
+    let site = open_site(true).await;
     send_to_client(&site.inbound, &i_am(9), &PEER, None).await;
     let echo = relayed_from(THIS_NETWORK, &PEER);
     send_to_client(&site.inbound, &i_am(9), &ROUTER, echo).await;
@@ -400,6 +411,11 @@ pub(super) struct Gated {
 }
 
 pub(super) async fn gated() -> Gated {
+    gated_with(ClientOptions::default()).await
+}
+
+/// [`gated`], with the client's `options`.
+pub(super) async fn gated_with(options: ClientOptions) -> Gated {
     let (inbound, receiver) = mpsc::channel(64);
     let (back, returns) = watch::channel(0);
     let entered = Arc::new(Semaphore::new(0));
@@ -422,7 +438,7 @@ pub(super) async fn gated() -> Gated {
         })
         .build();
     let sent = transport.sent();
-    let client = BACnetClient::start(ClientConfig::default(), transport)
+    let client = BACnetClient::start_with_options(ClientConfig::default(), transport, options)
         .await
         .unwrap();
     Gated {
@@ -448,7 +464,7 @@ impl Gated {
 /// both Who-Is.
 #[tokio::test(start_paused = true)]
 async fn two_who_is_at_once_ask_once() {
-    let mut site = gated().await;
+    let site = gated().await;
     let driver = async {
         site.entered.acquire().await.unwrap().forget();
         // Let the second Who-Is reach the question too.
@@ -480,7 +496,7 @@ async fn two_who_is_at_once_ask_once() {
 /// closes, before the held question even goes.
 #[tokio::test(start_paused = true)]
 async fn the_owner_neither_asks_twice_nor_stops_while_a_question_is_held() {
-    let mut site = gated().await;
+    let site = gated().await;
     let driver = async {
         site.entered.acquire().await.unwrap().forget();
         let routed = relayed_from(REMOTE_NETWORK, &[4]);
@@ -512,7 +528,7 @@ async fn the_owner_neither_asks_twice_nor_stops_while_a_question_is_held() {
 /// owner ask, and once that question went, the next Who-Is asks nothing.
 #[tokio::test(start_paused = true)]
 async fn a_who_is_given_up_mid_question_leaves_the_asking_whole() {
-    let mut site = gated().await;
+    let site = gated().await;
     let given_up = tokio::time::timeout(
         Duration::from_millis(100),
         site.client.who_is(Broadcast::Global, None),
@@ -535,7 +551,7 @@ async fn a_who_is_given_up_mid_question_leaves_the_asking_whole() {
 /// next Who-Is goes without another.
 #[tokio::test(start_paused = true)]
 async fn a_question_the_caller_sent_counts() {
-    let mut site = open_site(true).await;
+    let site = open_site(true).await;
     site.client.what_is_network_number(None).await.unwrap();
     site.client.who_is(Broadcast::Global, None).await.unwrap();
     let frames = site.settled().await;
@@ -550,7 +566,7 @@ async fn a_question_the_caller_sent_counts() {
 /// ask.
 #[tokio::test(start_paused = true)]
 async fn a_refused_who_is_asks_nothing() {
-    let mut site = open_site(true).await;
+    let site = open_site(true).await;
     for network in [0, u16::MAX] {
         let refused = site.client.who_is(Broadcast::Network(network), None).await;
         assert!(refused.is_err(), "network {network}");
@@ -571,7 +587,7 @@ async fn a_refused_who_is_asks_nothing() {
 #[tokio::test(start_paused = true)]
 async fn a_parked_who_is_holds_the_asking_for_nobody() {
     use std::task::{Context, Waker};
-    let mut site = gated().await;
+    let site = gated().await;
     let (go, gone) = tokio::sync::oneshot::channel();
     let mut parked = Box::pin(site.client.who_is(Broadcast::Global, None));
     let driver = async {

@@ -9,7 +9,10 @@
 //! path ([`Files`]), or, in the fuzz crate, the backends' in-memory mode
 //! (#2233), the same backends with the octets kept in memory. It loads what
 //! the storage holds through the backend, then builds the object on the same
-//! storage:
+//! storage. One of the four logs that keep an image and a journal (#2921)
+//! starts from its two slots with no journal beside them, as a 0.16 log's
+//! files are, and what loads is what `snapshot::log::recover` (or, for the
+//! Audit Log, `snapshot::audit_log::recover`) reads from those slots:
 //! - a load that succeeds names the expected object, and its snapshot saves
 //!   to fresh storage and loads back equal (compared by `Debug` text, so a
 //!   NaN matches itself);
@@ -46,7 +49,7 @@ use bacnet_objects::access_control::{
     AccessZoneObject, FileAccessRightsPersistence,
 };
 use bacnet_objects::analog::AnalogInputObject;
-use bacnet_objects::audit::{AuditLogObject, AuditLogPersistence, FileAuditLogPersistence};
+use bacnet_objects::audit::AuditLogObject;
 use bacnet_objects::channel::ChannelObject;
 use bacnet_objects::color::{
     ColorObject, ColorOutputPersistence, ColorOutputSnapshot, ColorTemperatureObject,
@@ -58,7 +61,7 @@ use bacnet_objects::lighting::LightingOutputObject;
 use bacnet_objects::load_control::{
     FileLoadControlPersistence, LoadControlObject, LoadControlPersistence, LoadControlSnapshot,
 };
-use bacnet_objects::log_persistence::{FileLogPersistence, LogPersistence};
+use bacnet_objects::log_persistence::{FileLogStorage, LockPolicy, LogStorage};
 use bacnet_objects::multistate::MultiStateInputObject;
 use bacnet_objects::notification_class::{
     FileNotificationClassPersistence, NotificationClass, NotificationClassPersistence,
@@ -69,12 +72,14 @@ use bacnet_objects::notification_forwarder::{
     NotificationForwarderPersistence,
 };
 use bacnet_objects::object_profile::{FileTagsPersistence, TagsPersistence, TagsSnapshot};
+use bacnet_objects::snapshot::{audit_log, log};
 use bacnet_objects::timer::TimerObject;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_objects::trend::{TrendLogMultipleObject, TrendLogObject};
 use bacnet_objects::write_config::{
     FileWriteConfigPersistence, WriteConfigPersistence, WriteConfigSnapshot,
 };
+use bacnet_types::constructed::{BACnetEventLogRecord, BACnetLogMultipleRecord, BACnetLogRecord};
 use bacnet_types::enums::{EngineeringUnits, EventType, ObjectType, PropertyIdentifier};
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
@@ -123,8 +128,10 @@ enum Kind {
 /// Where a check's storage lives. Each method opens one backend on it; a
 /// format's check opens only its own.
 pub trait Medium: Sized {
-    fn log(&self) -> FileLogPersistence;
-    fn audit(&self) -> FileAuditLogPersistence;
+    /// A log's storage. The four logs keep a journal beside their two
+    /// slots, which a check starts without: what the slots hold is what
+    /// loads.
+    fn log(&self) -> Arc<dyn LogStorage>;
     fn forwarder(&self) -> FileNotificationForwarderPersistence;
     fn class(&self) -> FileNotificationClassPersistence;
     fn tags(&self) -> FileTagsPersistence;
@@ -146,6 +153,11 @@ pub struct Files {
 
 impl Files {
     pub fn new(format: &Format, base: &Path) -> Self {
+        if format.is_log() {
+            // The journal an earlier check's log left: each check starts
+            // from the slots alone.
+            let _ = std::fs::remove_file(suffixed(base, ".journal"));
+        }
         Self {
             base: base.to_path_buf(),
             paths: format.files(base),
@@ -154,11 +166,8 @@ impl Files {
 }
 
 impl Medium for Files {
-    fn log(&self) -> FileLogPersistence {
-        FileLogPersistence::new(&self.base).unwrap()
-    }
-    fn audit(&self) -> FileAuditLogPersistence {
-        FileAuditLogPersistence::new(&self.base).unwrap()
+    fn log(&self) -> Arc<dyn LogStorage> {
+        Arc::new(FileLogStorage::new(&self.base, LockPolicy::WarnIfUnsupported).unwrap())
     }
     fn forwarder(&self) -> FileNotificationForwarderPersistence {
         FileNotificationForwarderPersistence::new(&self.base).unwrap()
@@ -210,22 +219,28 @@ impl Format {
     /// Restore from what `medium` holds; see the module docs.
     pub fn check<M: Medium>(&self, medium: &M) -> Outcome {
         match self.kind {
-            Kind::TrendLog => check_log(medium, oid(ObjectType::TREND_LOG), |size, storage| {
-                TrendLogObject::with_persistence(1, "TL", size, storage)
-                    .map(|log| (log.reopened(), Box::new(log) as Box<dyn BACnetObject>))
-            }),
-            Kind::TrendLogMultiple => check_log(
+            Kind::TrendLog => {
+                check_log::<BACnetLogRecord>(medium, oid(ObjectType::TREND_LOG), |size, storage| {
+                    TrendLogObject::with_storage(1, "TL", size, storage)
+                        .map(|log| (log.reopened(), Box::new(log) as Box<dyn BACnetObject>))
+                })
+            }
+            Kind::TrendLogMultiple => check_log::<BACnetLogMultipleRecord>(
                 medium,
                 oid(ObjectType::TREND_LOG_MULTIPLE),
                 |size, storage| {
-                    TrendLogMultipleObject::with_persistence(1, "TLM", size, storage)
+                    TrendLogMultipleObject::with_storage(1, "TLM", size, storage)
                         .map(|log| (log.reopened(), Box::new(log) as Box<dyn BACnetObject>))
                 },
             ),
-            Kind::EventLog => check_log(medium, oid(ObjectType::EVENT_LOG), |size, storage| {
-                EventLogObject::with_persistence(1, "EL", size, storage)
-                    .map(|log| (log.reopened(), Box::new(log) as Box<dyn BACnetObject>))
-            }),
+            Kind::EventLog => check_log::<BACnetEventLogRecord>(
+                medium,
+                oid(ObjectType::EVENT_LOG),
+                |size, storage| {
+                    EventLogObject::with_storage(1, "EL", size, storage)
+                        .map(|log| (log.reopened(), Box::new(log) as Box<dyn BACnetObject>))
+                },
+            ),
             Kind::AuditLog => check_audit(medium),
             Kind::NotificationForwarder => check_file(
                 medium,
@@ -365,6 +380,14 @@ impl Format {
         }
     }
 
+    /// One of the four logs that keep an image and a journal.
+    pub fn is_log(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::TrendLog | Kind::TrendLogMultiple | Kind::EventLog | Kind::AuditLog
+        )
+    }
+
     /// Restore from the files at `base`.
     pub fn check_files(&self, base: &Path) -> Outcome {
         self.check(&Files::new(self, base))
@@ -464,44 +487,50 @@ fn same<T: Debug>(left: &T, right: &T) -> bool {
     })
 }
 
-fn check_log<R: Debug + Send + Sync + 'static>(
+fn check_log<R: log::LogRecord + Debug>(
     medium: &impl Medium,
     oid: ObjectIdentifier,
-    build: impl Fn(u32, Arc<dyn LogPersistence<R>>) -> Result<(bool, Box<dyn BACnetObject>), Error>,
-) -> Outcome
-where
-    FileLogPersistence: LogPersistence<R>,
-{
-    let store = medium.log();
+    build: impl Fn(u32, Arc<dyn LogStorage>) -> Result<(bool, Box<dyn BACnetObject>), Error>,
+) -> Outcome {
     let before = medium.contents();
-    let loaded = LogPersistence::<R>::load(&store, oid);
+    let slot = |index: usize| before.get(index).and_then(|slot| slot.as_deref());
+    // What a start serves from the slots, with no journal beside them.
+    let loaded = log::recover::<R>(oid, [slot(0), slot(1)], &[]).map(|found| found.snapshot);
     if let Ok(Some(snapshot)) = &loaded {
         assert_eq!(
             snapshot.object_identifier, oid,
             "loaded another object's snapshot"
         );
-        let copy = medium.fresh().log();
         // No backend documents this; the harness holds it as the round trip
         // a restore owes, so a failure here is a finding to triage.
-        copy.commit(snapshot)
-            .unwrap_or_else(|error| panic!("a loaded snapshot doesn't commit again: {error:?}"));
-        let again = LogPersistence::<R>::load(&copy, oid).expect("the copy loads");
+        let copy = log::encode(snapshot)
+            .unwrap_or_else(|error| panic!("a loaded snapshot doesn't encode again: {error:?}"));
+        let again = log::decode::<R>(oid, &copy).expect("the copy loads");
+        assert!(same(&again, snapshot), "the copy loads {again:?}");
+        // `Debug` text prints every NaN alike: the copy's octets hold each
+        // float's bits.
         assert!(
-            same(&again.as_ref(), &Some(snapshot)),
-            "the copy loads {again:?}"
+            log::encode(&again).as_ref() == Ok(&copy),
+            "the copy encodes to other octets"
         );
     }
     let size = match &loaded {
         Ok(Some(snapshot)) => snapshot.buffer_size.clamp(1, 64),
         _ => 8,
     };
-    let built = build(size, Arc::new(store));
+    let built = build(size, medium.log());
     match (&loaded, built) {
         (Err(_), Ok(_)) => panic!("the log built although its storage didn't load"),
-        (_, Err(_)) => assert!(
-            medium.contents() == before,
-            "a refused restore changed the slots"
-        ),
+        (_, Err(_)) => {
+            // Opening makes a missing slot, with nothing in it.
+            let held = |slots: Vec<Option<Vec<u8>>>| -> Vec<Vec<u8>> {
+                slots.into_iter().map(Option::unwrap_or_default).collect()
+            };
+            assert!(
+                held(medium.contents()) == held(before),
+                "a refused restore changed the slots"
+            );
+        }
         (Ok(snapshot), Ok((reopened, log))) => {
             assert_eq!(reopened, snapshot.is_some(), "reopened() is wrong");
             if let Some(snapshot) = snapshot {
@@ -541,41 +570,62 @@ where
 }
 
 fn check_audit(medium: &impl Medium) -> Outcome {
-    let store = medium.audit();
     let before = medium.contents();
     let oid = oid(ObjectType::AUDIT_LOG);
-    let loaded = store.load(oid);
+    let slot = |index: usize| before.get(index).and_then(|slot| slot.as_deref());
+    // What a start serves from the slots, with no journal beside them.
+    let loaded = audit_log::recover(oid, [slot(0), slot(1)], &[]).map(|found| found.snapshot);
     if let Ok(Some(snapshot)) = &loaded {
         assert_eq!(
             snapshot.object_identifier, oid,
             "loaded another object's snapshot"
         );
-        let copy = medium.fresh().audit();
         // No backend documents this; the harness holds it as the round trip
-        // a restore owes, so a failure here is a finding to triage.
-        copy.commit(snapshot)
-            .unwrap_or_else(|error| panic!("a loaded snapshot doesn't commit again: {error:?}"));
-        let again = copy.load(oid).expect("the copy loads");
-        assert!(
-            same(&again.as_ref(), &Some(snapshot)),
-            "the copy loads {again:?}"
-        );
+        // a restore owes, so a failure here is a finding to triage. Only
+        // version 5 holds numbers that skip, and only a log writes it: the
+        // build below writes such a snapshot again, and is checked there.
+        let consecutive = snapshot.records.windows(2).all(|pair| {
+            pair[0].sequence_number.checked_add(1) == Some(pair[1].sequence_number)
+                || (pair[0].sequence_number == u64::MAX && pair[1].sequence_number == 1)
+        }) && snapshot
+            .records
+            .last()
+            .is_none_or(|last| last.sequence_number == snapshot.total_record_count);
+        if consecutive {
+            let copy = audit_log::encode(snapshot).unwrap_or_else(|error| {
+                panic!("a loaded snapshot doesn't encode again: {error:?}")
+            });
+            let again = audit_log::decode(oid, &copy).expect("the copy loads");
+            assert!(same(&again, snapshot), "the copy loads {again:?}");
+            // `Debug` text prints every NaN alike: the copy's octets hold
+            // each float's bits.
+            assert!(
+                audit_log::encode(&again).as_ref() == Ok(&copy),
+                "the copy encodes to other octets"
+            );
+        }
     }
     let capacity = match &loaded {
         Ok(Some(snapshot)) => snapshot.capacity,
         _ => 4,
     };
-    let built = AuditLogObject::new(1, "AL", capacity, Arc::new(store));
+    let built = AuditLogObject::new(1, "AL", capacity, medium.log(), LockPolicy::Require);
     let outcome = Outcome {
         loaded: matches!(loaded, Ok(Some(_))),
         built: built.is_ok(),
     };
     match (loaded, built) {
         (Err(_), Ok(_)) => panic!("the Audit Log built although its storage didn't load"),
-        (_, Err(_)) => assert!(
-            medium.contents() == before,
-            "a refused restore changed the slots"
-        ),
+        (_, Err(_)) => {
+            // Opening makes a missing slot, with nothing in it.
+            let held = |slots: Vec<Option<Vec<u8>>>| -> Vec<Vec<u8>> {
+                slots.into_iter().map(Option::unwrap_or_default).collect()
+            };
+            assert!(
+                held(medium.contents()) == held(before),
+                "a refused restore changed the slots"
+            );
+        }
         (Ok(None), Ok(_)) => {}
         (Ok(Some(snapshot)), Ok(log)) => {
             assert!(
@@ -588,7 +638,9 @@ fn check_audit(medium: &impl Medium) -> Outcome {
             assert_eq!(log.total_record_count(), snapshot.total_record_count);
             assert_eq!(log.buffer_size(), snapshot.capacity);
             assert_eq!(log.log_enable(), snapshot.log_enable);
-            assert_eq!(log.generation(), snapshot.generation);
+            // A start writes what it read again, one generation on, unless
+            // it read this build's image with nothing to add.
+            assert!(log.generation() >= snapshot.generation);
         }
     }
     outcome

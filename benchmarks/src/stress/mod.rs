@@ -11,6 +11,7 @@ pub mod clients;
 pub mod cov;
 pub mod device_scan;
 pub mod harness;
+pub mod logs;
 pub mod mixed;
 pub mod mstp;
 pub mod objects;
